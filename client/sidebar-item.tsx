@@ -4,6 +4,7 @@ import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 
 import { goalSnapshotRpc } from "../shared/snapshot";
+import { isWaitingForPerson } from "./goal-view";
 
 export function GoalAgentItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
   const snapshot = useRpc(goalSnapshotRpc);
@@ -17,7 +18,7 @@ export function GoalAgentItem({ currentScreen, openScreen }: PluginSidebarItemPr
   // The badge is the one number that matters: how much work is waiting for a
   // person. Everything else can wait for the screen.
   const waiting = data
-    ? data.goals.filter((goal) => ["pending-approval", "awaiting-confirmation", "blocked"].includes(goal.status)).length +
+    ? data.goals.filter((goal) => isWaitingForPerson(goal.status)).length +
       data.proposals.filter((proposal) => proposal.status === "pending-approval").length +
       data.approvals.length
     : 0;

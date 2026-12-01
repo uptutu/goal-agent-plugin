@@ -1,39 +1,123 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRpc } from "@getpaseo/plugin/client";
+import { SettingsAction, SettingsInput, SettingsSection, SettingsSelect, SettingsSwitch, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
-import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { ScrollView, Text, View } from "react-native";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
+
 import { settingsReadRpc, settingsSaveRpc } from "../shared/settings-rpc";
-import { useScreenStyles } from "./goal-composer";
+import { createGoalAgentTheme } from "./theme";
 
 export function SettingsScreen({ theme }: PluginScreenProps) {
   const read = useRpc(settingsReadRpc);
   const save = useRpc(settingsSaveRpc);
   const client = useQueryClient();
+  const toast = useToast();
+  const uiTheme = createGoalAgentTheme(theme);
   const query = useQuery({ queryKey: ["goal-agent", "settings"], queryFn: () => read({}) });
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [message, setMessage] = useState("");
-  const styles = useScreenStyles(theme);
-  useEffect(() => { if (query.data) setDraft(Object.fromEntries(Object.entries(query.data.values).map(([key, value]) => [key, String(value)]))); }, [query.data]);
-  if (query.isPending) return <Text>Loading settings…</Text>;
-  if (query.isError) return <Text>Could not load settings: {String(query.error)}</Text>;
+
+  useEffect(() => {
+    if (query.data) setDraft(Object.fromEntries(Object.entries(query.data.values).map(([key, value]) => [key, String(value)])));
+  }, [query.data]);
+
+  if (query.isPending) return <Text style={{ color: uiTheme.colors.muted, padding: 24 }}>Loading settings…</Text>;
+  if (query.isError) return <Text style={{ color: uiTheme.colors.danger, padding: 24 }}>Could not load settings: {String(query.error)}</Text>;
+
   const set = (key: string) => (value: string) => setDraft((current) => ({ ...current, [key]: value }));
   const submit = async () => {
     try {
-      const result = await save({ revision: query.data!.revision, values: {
-        stateDir: draft.stateDir ?? "", projectId: draft.projectId ?? "project_1", repoPath: draft.repoPath ?? "", defaultBranch: draft.defaultBranch ?? "main", provider: draft.provider ?? "",
-        verificationProfile: draft.verificationProfile ?? "default", automationMode: (draft.automationMode as "observe" | "propose" | "auto-low-risk") ?? "auto-low-risk",
-        nightlyTime: draft.nightlyTime ?? "03:00", timezone: draft.timezone ?? "UTC", vetoWindowMinutes: Number(draft.vetoWindowMinutes ?? 60),
-        mergeMethod: (draft.mergeMethod as "squash" | "merge" | "rebase") ?? "squash", rsiCooldownMinutes: Number(draft.rsiCooldownMinutes ?? 60), paused: draft.paused === "true",
-      } });
+      const result = await save({
+        revision: query.data!.revision,
+        values: {
+          stateDir: draft.stateDir ?? "",
+          projectId: draft.projectId ?? "project_1",
+          repoPath: draft.repoPath ?? "",
+          defaultBranch: draft.defaultBranch ?? "main",
+          provider: draft.provider ?? "",
+          verificationProfile: draft.verificationProfile ?? "default",
+          automationMode: (draft.automationMode as "observe" | "propose" | "auto-low-risk") ?? "auto-low-risk",
+          nightlyTime: draft.nightlyTime ?? "03:00",
+          timezone: draft.timezone ?? "UTC",
+          vetoWindowMinutes: Number(draft.vetoWindowMinutes ?? 60),
+          mergeMethod: (draft.mergeMethod as "squash" | "merge" | "rebase") ?? "squash",
+          rsiCooldownMinutes: Number(draft.rsiCooldownMinutes ?? 60),
+          paused: draft.paused === "true",
+        },
+      });
       setDraft(Object.fromEntries(Object.entries(result.values).map(([key, value]) => [key, String(value)])));
       setMessage("Saved operational settings. stateDir changes require the plugin settings CLI and a reload.");
+      toast.show("Settings saved.", { variant: "success" });
       await client.invalidateQueries({ queryKey: ["goal-agent"] });
-    } catch (error) { setMessage(String(error)); }
+    } catch (error) {
+      setMessage(String(error));
+      toast.error(String(error));
+    }
   };
-  return <ScrollView style={styles.screen} contentContainerStyle={styles.content}><Text style={styles.title}>Settings</Text>
-    <Text style={styles.muted}>The plugin is trusted, non-sandboxed code. Only confirmed specs and trusted repository commands are executed.</Text>
-    {([["stateDir", "State directory"], ["repoPath", "Repository path"], ["provider", "Provider/model"], ["nightlyTime", "Nightly time (HH:mm)"], ["timezone", "IANA timezone"], ["vetoWindowMinutes", "Veto window (minutes)"], ["rsiCooldownMinutes", "RSI cooldown (minutes)"], ["defaultBranch", "Default branch"], ["automationMode", "Mode: observe / propose / auto-low-risk"], ["mergeMethod", "Merge: squash / merge / rebase"], ["paused", "Paused: true / false"]] as const).map(([key, label]) => <View key={key}><Text style={styles.section}>{label}</Text><TextInput style={styles.input} value={draft[key] ?? ""} onChangeText={set(key)} /></View>)}
-    <Pressable onPress={submit}><Text style={styles.title}>Save</Text></Pressable>{message ? <Text>{message}</Text> : null}
-  </ScrollView>;
+
+  const input = (key: string, label: string, hint?: string) => (
+    <SettingsInput
+      key={`${key}-${query.data!.revision}`}
+      label={label}
+      hint={hint}
+      initialValue={draft[key] ?? ""}
+      onChangeText={set(key)}
+    />
+  );
+
+  return (
+    <ScrollView style={{ flex: 1, backgroundColor: uiTheme.colors.background }} contentContainerStyle={{ padding: 16, gap: 16, paddingBottom: 40 }}>
+      <View style={{ gap: 6 }}>
+        <Text style={{ color: uiTheme.colors.text, fontSize: 24, fontWeight: "700", letterSpacing: -0.5 }}>Project settings</Text>
+        <Text style={{ color: uiTheme.colors.muted, fontSize: 13, lineHeight: 19 }}>Control automation boundaries, RSI cadence, and nightly learning. The plugin is trusted, non-sandboxed code.</Text>
+      </View>
+
+      <SettingsSection title="Project">
+        {input("repoPath", "Repository path")}
+        {input("defaultBranch", "Default branch")}
+        {input("provider", "Provider / model")}
+        {input("verificationProfile", "Verification profile")}
+      </SettingsSection>
+
+      <SettingsSection title="Automation">
+        <SettingsSelect
+          label="Automation mode"
+          hint="High-risk actions always require a person."
+          value={(draft.automationMode as "observe" | "propose" | "auto-low-risk") ?? "auto-low-risk"}
+          options={[
+            { label: "Observe", value: "observe" },
+            { label: "Propose", value: "propose" },
+            { label: "Auto low risk", value: "auto-low-risk" },
+          ]}
+          onValueChange={(value) => set("automationMode")(value)}
+        />
+        {input("vetoWindowMinutes", "Veto window (minutes)")}
+        <SettingsSelect
+          label="Merge method"
+          value={(draft.mergeMethod as "squash" | "merge" | "rebase") ?? "squash"}
+          options={[
+            { label: "Squash", value: "squash" },
+            { label: "Merge", value: "merge" },
+            { label: "Rebase", value: "rebase" },
+          ]}
+          onValueChange={(value) => set("mergeMethod")(value)}
+        />
+      </SettingsSection>
+
+      <SettingsSection title="RSI and nightly learning">
+        {input("rsiCooldownMinutes", "RSI cooldown (minutes)")}
+        {input("nightlyTime", "Nightly time (HH:mm)")}
+        {input("timezone", "IANA timezone")}
+      </SettingsSection>
+
+      <SettingsSection title="Runtime">
+        {input("stateDir", "State directory", "Changes require the plugin settings CLI and a reload.")}
+        <SettingsSwitch label="Project paused" value={draft.paused === "true"} onValueChange={(value) => set("paused")(String(value))} />
+      </SettingsSection>
+
+      <SettingsAction label="Operational settings" actionLabel="Save settings" onPress={submit} />
+      {message ? <Text style={{ color: uiTheme.colors.muted, fontSize: 12, lineHeight: 18 }}>{message}</Text> : null}
+    </ScrollView>
+  );
 }

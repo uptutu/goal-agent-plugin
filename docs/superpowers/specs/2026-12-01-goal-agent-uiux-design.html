@@ -1,0 +1,689 @@
+<!DOCTYPE html>
+<!-- ==================================================================
+     LONG DOCUMENT TEMPLATE · parchment design system
+     多页 A4 白皮书/技术报告/年度总结
+     结构：封面 -> 目录 -> 执行摘要 -> 正文章节 -> 附录
+     ================================================================== -->
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>目标驱动 Agent 工作流 UIUX 设计</title>
+<meta name="author" content="alexkung">
+<meta name="description" content="Goal Agent 插件的 UIUX 设计规范：驾驶舱、目标工作台、执行、验收、RSI 与学习。">
+<meta name="keywords" content="Goal Agent, Paseo, UIUX, 目标管理, RSI, 证据验收">
+<meta name="generator" content="Kami">
+<style>
+  /* Regular weight */
+  @font-face {
+    font-family: "TsangerJinKai02";
+    src: url("../fonts/TsangerJinKai02-W04.ttf") format("truetype"),
+       url("https://cdn.jsdelivr.net/gh/tw93/Kami@main/assets/fonts/TsangerJinKai02-W04.ttf") format("truetype");
+    font-weight: 400;
+    font-style: normal;
+  }
+
+  /* Bold weight - W05 for all bold variants */
+  @font-face {
+    font-family: "TsangerJinKai02";
+    src: url("../fonts/TsangerJinKai02-W05.ttf") format("truetype"),
+       url("https://cdn.jsdelivr.net/gh/tw93/Kami@main/assets/fonts/TsangerJinKai02-W05.ttf") format("truetype");
+    font-weight: 500;
+    font-style: normal;
+  }
+
+  @page {
+    size: A4;
+    margin: 20mm 22mm 22mm 22mm;
+    background: #f5f4ed;
+
+    @top-right {
+      content: string(section-title);
+      font-family: "TsangerJinKai02", "Source Han Serif SC",
+                   "Noto Serif CJK SC", "Songti SC", Georgia, serif;
+      font-size: 8pt;
+      color: #6b6a64;
+    }
+
+    @bottom-center {
+      content: counter(page) "  ·  目标驱动 Agent 工作流 UIUX 设计";
+      font-family: "TsangerJinKai02", "Source Han Serif SC",
+                   "Noto Serif CJK SC", "Songti SC", Georgia, serif;
+      font-size: 9pt;
+      color: #6b6a64;
+    }
+  }
+
+  @page:first {
+    @top-right { content: ""; }
+    @bottom-center { content: ""; }
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --parchment: #f5f4ed;
+    --ivory:     #faf9f5;
+    --near-black:#141413;
+    --dark-warm: #3d3d3a;
+    --olive:     #504e49;
+    --stone:     #6b6a64;
+    --brand:     #1B365D;
+    --border:    #e8e6dc;
+    --border-soft:#e5e3d8;
+    --tag-bg:    #E4ECF5;
+    --serif: "TsangerJinKai02", "Source Han Serif SC", "Source Han Serif CN", "Noto Serif CJK SC", "Noto Serif SC", "Songti SC", "STSong", "SimSun", Georgia, serif;
+    --sans: var(--serif);
+
+    --rhythm-module:  14pt;
+    --rhythm-section: 18pt;
+  }
+
+  html, body { background: var(--parchment); }
+
+  @media screen {
+    body { max-width: 210mm; margin: 0 auto; padding: 20mm 22mm 22mm 22mm; }
+  }
+
+  body {
+    color: var(--near-black);
+    font-family: var(--serif);
+    font-size: 10.5pt;
+    line-height: 1.55;
+    letter-spacing: 0.3pt;
+    widows: 3;
+    orphans: 3;
+  }
+
+  .sans {
+    font-family: var(--sans);
+  }
+
+  /* ========== COVER ========== */
+  .cover {
+    min-height: 240mm;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 40mm 0 0 0;
+    break-after: page;
+  }
+  .cover-eyebrow {
+    font-family: var(--sans);
+    font-size: 10pt;
+    color: var(--brand);
+    letter-spacing: 1.5pt;
+    text-transform: uppercase;
+    font-weight: 500;
+    margin-bottom: 18pt;
+  }
+  .cover-title {
+    font-size: 36pt;
+    font-weight: 500;
+    color: var(--near-black);
+    line-height: 1.15;
+    letter-spacing: 0.3pt;
+    margin-bottom: 16pt;
+  }
+  .cover-sub {
+    font-family: var(--sans);
+    font-size: 14pt;
+    color: var(--olive);
+    line-height: 1.5;
+    max-width: 85%;
+    margin-bottom: 30pt;
+  }
+  .cover-meta {
+    font-family: var(--sans);
+    font-size: 10pt;
+    color: var(--stone);
+    line-height: 1.5;
+  }
+  .cover-meta strong {
+    color: var(--dark-warm);
+    font-weight: 500;
+  }
+
+  /* ========== TOC（目录）========== */
+  .toc { break-after: page; }
+  .toc h2 {
+    font-size: 22pt;
+    font-weight: 500;
+    margin-bottom: var(--rhythm-module);
+  }
+  .toc-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    padding: 6pt 0;
+    border-bottom: 0.3pt dotted var(--border);
+    font-size: 11pt;
+  }
+  .toc-item:last-of-type { border-bottom: none; }
+  .toc-num {
+    color: var(--brand);
+    font-weight: 500;
+    min-width: 30pt;
+  }
+  .toc-title {
+    flex: 1;
+    color: var(--near-black);
+    padding-left: 6pt;
+    text-decoration: none;
+    /* Stays a block: WeasyPrint 70.0 resolves target-counter to 0 on a flex
+       anchor, so the page numbers below must not sit in a flex container. */
+    display: block;
+  }
+  .toc-title[href]::after {
+    content: target-counter(attr(href), page);
+    color: var(--stone);
+    font-variant-numeric: tabular-nums;
+    float: right;
+  }
+
+  /* ========== HEADINGS ========== */
+  h1 {
+    font-size: 22pt;
+    font-weight: 500;
+    line-height: 1.2;
+    margin: 0 0 10pt 0;
+    color: var(--near-black);
+    break-after: avoid;
+    string-set: section-title content();
+  }
+
+  .running-title { string-set: section-title content(); }
+
+  h2 {
+    font-size: 16pt;
+    font-weight: 500;
+    line-height: 1.25;
+    margin: 24pt 0 8pt 0;
+    color: var(--near-black);
+    break-after: avoid;
+  }
+
+  h3 {
+    font-size: 13pt;
+    font-weight: 500;
+    line-height: 1.3;
+    margin: 18pt 0 6pt 0;
+    color: var(--dark-warm);
+    break-after: avoid;
+  }
+
+  .chapter-num {
+    font-family: var(--sans);
+    font-size: 10pt;
+    color: var(--brand);
+    letter-spacing: 1pt;
+    text-transform: uppercase;
+    margin-bottom: 6pt;
+  }
+
+  /* ========== PARAGRAPHS ========== */
+  p {
+    margin: 0 0 10pt 0;
+    line-height: 1.55;
+    color: var(--near-black);
+    widows: 2;
+    orphans: 2;
+  }
+
+  .lead {
+    font-size: 12pt;
+    line-height: 1.55;
+    color: var(--dark-warm);
+    margin-bottom: var(--rhythm-module);
+  }
+
+  .hl { color: var(--brand); font-weight: 500; }
+  strong { font-weight: 500; }
+
+  /* ========== LISTS ========== */
+  ul, ol {
+    margin: 6pt 0 10pt 0;
+    padding-left: 20pt;
+    line-height: 1.55;
+  }
+  ul li::marker { color: var(--brand); }
+  ol li::marker { color: var(--brand); font-weight: 500; }
+
+  /* ========== QUOTE ========== */
+  blockquote, .quote {
+    margin: 12pt 16pt;
+    padding: 4pt 0;
+    color: var(--olive);
+    line-height: 1.55;
+    break-inside: avoid;
+  }
+  blockquote .cite, .quote .cite {
+    display: block;
+    font-size: 9pt;
+    color: var(--stone);
+    margin-top: 4pt;
+  }
+
+  /* ========== CODE ========== */
+  /* Mono first for English glyphs, then CJK fallback so Chinese comments
+     inside code/pre render correctly. A mono-only chain causes missing
+     glyphs rendered as "?" or missing-glyph boxes in WeasyPrint when the system lacks
+     a mono font with CJK coverage. */
+  code {
+    font-family: "JetBrains Mono", "SF Mono", Consolas,
+                 "TsangerJinKai02", "Source Han Serif SC",
+                 "Noto Serif CJK SC", "Songti SC", monospace;
+    font-size: 9pt;
+    background: var(--ivory);
+    padding: 1pt 4pt;
+    border-radius: 2pt;
+    color: var(--dark-warm);
+  }
+  pre {
+    font-family: "JetBrains Mono", "SF Mono", Consolas,
+                 "TsangerJinKai02", "Source Han Serif SC",
+                 "Noto Serif CJK SC", "Songti SC", monospace;
+    font-size: 9pt;
+    line-height: 1.5;
+    background: var(--ivory);
+    border-radius: 4pt;
+    padding: 10pt 14pt;
+    margin: 10pt 0;
+    white-space: pre-wrap;
+    color: var(--near-black);
+    break-inside: avoid;
+  }
+  pre code { background: transparent; padding: 0; font-size: inherit; }
+
+  /* ========== TABLE (kami-table) ========== */
+  table, .kami-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 9.5pt;
+    margin: 12pt 0;
+    break-inside: avoid;
+  }
+  table th, .kami-table th {
+    text-align: left;
+    font-weight: 500;
+    color: var(--dark-warm);
+    padding: 6pt 8pt;
+    border-bottom: 0.6pt solid var(--border);
+    background: transparent;
+  }
+  table td, .kami-table td {
+    padding: 5pt 8pt;
+    border-bottom: 0.25pt solid var(--border);
+    vertical-align: top;
+  }
+  table.compact th, .kami-table.compact th { padding: 3pt 6pt; font-size: 8pt; }
+  table.compact td, .kami-table.compact td { padding: 2.5pt 6pt; font-size: 8pt; line-height: 1.4; }
+  table.financial td:not(:first-child), .kami-table.financial td:not(:first-child) {
+    text-align: right; font-variant-numeric: tabular-nums;
+  }
+  table.financial th:not(:first-child), .kami-table.financial th:not(:first-child) { text-align: right; }
+  table.striped tbody tr:nth-child(even) td, .kami-table.striped tbody tr:nth-child(even) td {
+    background: var(--ivory);
+  }
+  table .total td, .kami-table .total td {
+    font-weight: 500; border-top: 0.6pt solid var(--border); border-bottom: none; color: var(--near-black);
+  }
+
+  /* ========== CALLOUT ========== */
+  .callout {
+    background: var(--ivory);
+    padding: 10pt 14pt;
+    border-radius: 3pt;
+    margin: 12pt 0;
+    line-height: 1.55;
+    break-inside: avoid;
+  }
+  .callout blockquote,
+  .callout .quote {
+    margin: 6pt 0;
+    color: var(--olive);
+  }
+  .callout blockquote:first-child,
+  .callout .quote:first-child { margin-top: 0; }
+  .callout blockquote:last-child,
+  .callout .quote:last-child  { margin-bottom: 0; }
+
+  .takeaway {
+    background: var(--ivory);
+    border-radius: 4pt;
+    padding: 10pt 14pt;
+    margin: 14pt 0;
+    break-inside: avoid;
+  }
+  .takeaway-label {
+    font-family: var(--sans);
+    font-size: 9pt;
+    color: var(--brand);
+    letter-spacing: 0.5pt;
+    text-transform: uppercase;
+    margin-bottom: 4pt;
+  }
+
+  /* ========== TAG ========== */
+  .tag {
+    display: inline-block;
+    background: var(--tag-bg);
+    color: var(--brand);
+    font-family: var(--sans);
+    font-size: 9pt;
+    font-weight: 500;
+    padding: 1pt 6pt;
+    border-radius: 3pt;
+    margin-right: 4pt;
+  }
+
+  /* ========== FIGURE ========== */
+  figure {
+    margin: 14pt 0;
+    break-inside: avoid;
+  }
+  figure img {
+    max-width: 100%;
+    border-radius: 4pt;
+  }
+  /* Inline diagrams (e.g. a Mermaid-sourced SVG via scripts/mermaid_normalize.py):
+     center and cap width so the figure never bleeds past the text column. */
+  figure svg {
+    display: block;
+    margin: 0 auto;
+    max-width: 78%;
+    height: auto;
+  }
+  figcaption {
+    font-family: var(--sans);
+    font-size: 9pt;
+    color: var(--stone);
+    margin-top: 6pt;
+    text-align: center;
+  }
+
+  /* ========== EXECUTIVE SUMMARY ========== */
+  .exec-summary {
+    background: var(--ivory);
+    border-radius: 6pt;
+    padding: 16pt 20pt;
+    margin: 14pt 0;
+    break-inside: avoid;
+  }
+  .exec-summary h2 {
+    margin-top: 0;
+    font-size: 13pt;
+  }
+
+  /* ========== CHAPTER BREAK ========== */
+  .chapter { break-before: page; }
+</style>
+</head>
+<body>
+
+<section class="cover">
+  <div>
+    <div class="cover-eyebrow">UIUX 设计规范 · Paseo 插件</div>
+    <div class="cover-title">目标驱动 Agent 工作流<br>UIUX 设计</div>
+    <div class="cover-sub">让用户始终知道目标是什么、Agent 是否仍然对齐、当前进展与下一步该由谁行动</div>
+  </div>
+  <div class="cover-meta">
+    <strong>alexkung</strong><br>
+    版本 V1.0 · 2026-12-01<br>
+    goal-agent-plugin
+  </div>
+</section>
+
+<section class="toc">
+  <h2>目录</h2>
+  <div class="toc-item"><span class="toc-num">01</span><a class="toc-title" href="#ch-executive-summary">执行摘要</a></div>
+  <div class="toc-item"><span class="toc-num">02</span><a class="toc-title" href="#ch-intent">产品意图与用户任务</a></div>
+  <div class="toc-item"><span class="toc-num">03</span><a class="toc-title" href="#ch-architecture">方案选择与信息架构</a></div>
+  <div class="toc-item"><span class="toc-num">04</span><a class="toc-title" href="#ch-visual">视觉系统与组件语言</a></div>
+  <div class="toc-item"><span class="toc-num">05</span><a class="toc-title" href="#ch-workspace">驾驶舱与目标工作台</a></div>
+  <div class="toc-item"><span class="toc-num">06</span><a class="toc-title" href="#ch-flows">核心交互流程</a></div>
+  <div class="toc-item"><span class="toc-num">07</span><a class="toc-title" href="#ch-state">状态语义、RSI 与学习</a></div>
+  <div class="toc-item"><span class="toc-num">08</span><a class="toc-title" href="#ch-responsive">响应式、可访问性与异常状态</a></div>
+  <div class="toc-item"><span class="toc-num">09</span><a class="toc-title" href="#ch-implementation">数据需求、实现边界与验收</a></div>
+  <div class="toc-item"><span class="toc-num">10</span><a class="toc-title" href="#ch-appendix">附录</a></div>
+</section>
+
+<section class="chapter" id="ch-executive-summary">
+  <div class="chapter-num">01 · Executive Summary</div>
+  <h1>执行摘要</h1>
+  <p class="lead">这套界面不应把目标、执行、证据和学习拆成互不相干的报表，而应围绕一份已确认的目标契约组织信息。驾驶舱负责让用户快速发现需要介入的事件，目标工作台负责维护规格、澄清方向和理解进展，执行与验收页面则用可追溯的证据证明目标确实完成。</p>
+  <h2>核心结论</h2>
+  <ul>
+    <li>第一屏优先展示当前实施、RSI 冷却、等待本人和自动化模式，而不是提交数量或装饰性指标。</li>
+    <li>目标状态使用连续阶段脊柱表达，百分比只作为辅助，不能替代澄清、验收、审查和合并的真实语义。</li>
+    <li>待确认规格、风险授权、权限请求和验收争议必须进入“需要你”队列，并给出明确动作。</li>
+    <li>所有证据绑定 observed SHA；Not run 是显式状态，必须显示原因并参与合并闸门。</li>
+    <li>客户端保持 React Native / Paseo 原语约束，桌面使用侧栏，平板收缩为图标栏，手机使用底部导航。</li>
+  </ul>
+  <div class="takeaway">
+    <div class="takeaway-label">本文档回答的问题</div>
+    用户如何在十秒内发现需要介入的目标？Agent 如何证明自己仍然对齐已确认规格？执行、证据、RSI 和学习如何共享同一套状态语义？
+  </div>
+</section>
+
+<section class="chapter" id="ch-intent">
+  <div class="chapter-num">02 · Intent</div>
+  <h1>产品意图与用户任务</h1>
+  <p class="lead">界面的核心任务不是展示 Agent 很忙，而是帮助用户维持目标方向、识别风险并及时做出少数关键决定。用户打开页面时应该先回答“现在需要我做什么”，再回答“Agent 正在怎么做”。</p>
+  <p>目标驱动工作流包含外部循环与内部执行：用户提出目标、纠正方向、确认规格并处理风险，Agent 负责澄清、规划、实施、验证、审查、交付和学习。UI 必须同时容纳这两种节奏，既不能让用户被大量执行日志淹没，也不能让 Agent 在无人值守时脱离已确认的目标。</p>
+  <p>首要用户是管理一个项目和一串目标的项目负责人。他在两种场景中使用界面：快速巡检，确认是否有目标跑偏、阻塞或等待确认；深入处理，打开某个目标核对规格、验收证据和风险边界。次要用户是实施者，需要理解当前 worktree、Agent、HEAD 和停止条件。</p>
+  <h2>目标、非目标与反目标</h2>
+  <p>产品目标包括：让目标规格可读且可版本化；让当前进展与真实状态机一致；让证据和 Not run 原因可追溯；让 RSI 的冷却、扫描、无改进和退避状态可理解；让暂停、恢复、取消和风险审批始终可达。非目标包括多项目并发调度、成员级权限、自动回答 Agent 权限请求和用 LLM 自评替代客观证据。</p>
+  <p>反目标同样重要：不为了显得活跃而制造提交，不在失败后无限重试，不静默修改已确认规格，不把空字段当作未执行检查，不让高风险动作因为界面默认值而自动通过。任何视觉优化都不能削弱这些边界。</p>
+  <div class="callout">首要设计原则：先帮助用户做决定，再帮助用户理解细节。执行日志、内部 ID 和原始 JSON 都属于细节层。</div>
+</section>
+
+<section class="chapter" id="ch-architecture">
+  <div class="chapter-num">03 · Architecture</div>
+  <h1>方案选择与信息架构</h1>
+  <p class="lead">最终采用“驾驶舱 + 目标工作台”的混合结构。驾驶舱解决全局异常与当前实施，目标工作台解决单目标的规格、对话和进展；执行、验收、学习与设置是同一目标模型的不同视图，而不是独立模块。</p>
+  <h2>三种方案</h2>
+  <table>
+    <thead><tr><th>方案</th><th>优势</th><th>代价</th><th>结论</th></tr></thead>
+    <tbody>
+      <tr><td>驾驶舱 + 目标工作台</td><td>全局异常一眼可见，单目标可深入对齐</td><td>需要统一目标模型与导航</td><td>采用</td></tr>
+      <tr><td>纯目标工作台</td><td>适合精细管理少量目标</td><td>全局阻塞需要逐个进入目标发现</td><td>不单独采用</td></tr>
+      <tr><td>流水线看板</td><td>阶段进度直观</td><td>难以表达规格 revision、证据与风险闸门</td><td>不采用</td></tr>
+    </tbody>
+  </table>
+  <p>方案 A 是驾驶舱加目标工作台。顶部保留项目、RSI、等待本人和自动化模式，主区展示当前目标及状态脊柱，右侧集中放需要用户处理的事件；点击目标进入规格、澄清对话和进展详情。它最符合无人值守 RSI 的日常巡检，也能承载深入对齐。</p>
+  <p>方案 B 是纯目标工作台。左侧目标树，中间规格，右侧证据和 Agent 上下文。它对精细管理少量目标很有效，但全局异常不够一眼可见，用户必须逐个进入目标才能发现阻塞。方案 C 是分阶段流水线看板，进度直观，但难以表达规格 revision、证据关系和风险闸门，容易退化为普通 Kanban。</p>
+  <h2>六区导航</h2>
+  <p>主导航固定为六个区域：驾驶舱、目标、执行、验收、RSI 与学习、设置。驾驶舱是默认入口；目标页保留目标索引和详情；执行页聚焦当前 run；验收页聚焦证据与合并闸门；学习页聚焦 RSI 历史和夜间报告；设置页控制项目与自动化边界。</p>
+  <p>信息层级遵循“决定、状态、细节”三级。页面头部只放当前视图和主要动作；状态条回答项目正在发生什么；主体区域回答当前目标或证据细节；原始日志、完整 JSON、内部 ID 和长路径进入二级详情，不占据第一屏。</p>
+</section>
+
+<section class="chapter" id="ch-visual">
+  <div class="chapter-num">04 · Visual System</div>
+  <h1>视觉系统与组件语言</h1>
+  <p class="lead">视觉方向是安静的项目控制台，而不是科幻驾驶舱或通用 SaaS 卡片墙。颜色、边框、间距和字体都服务于同一件事：让目标契约、真实状态和人工介入点比装饰更醒目。</p>
+  <figure>
+    <img src="2026-12-01-goal-agent-uiux-overview.png" alt="Goal Agent 项目驾驶舱原型" style="width:62%">
+    <figcaption>图 1：驾驶舱把当前目标、阶段脊柱、需要你队列和 RSI 冷却放在同一视野内。</figcaption>
+  </figure>
+  <h2>颜色与字体</h2>
+  <p>实现时直接映射 Paseo 主题变量：背景使用 surface0，面板使用 surface1，主文字使用 foreground，次级文字使用 foregroundMuted，分隔线使用 border。强调色用于当前目标、主要动作和阶段进度；success、warning、destructive、info 只用于状态语义，不作为大面积装饰。</p>
+  <table class="compact">
+    <thead><tr><th>Paseo token</th><th>用途</th></tr></thead>
+    <tbody>
+      <tr><td>surface0 / surface1 / surface2</td><td>根背景、卡片与面板、输入与次级控制</td></tr>
+      <tr><td>foreground / foregroundMuted</td><td>主文字、标签与辅助信息</td></tr>
+      <tr><td>border</td><td>分隔线、边框与轨道</td></tr>
+      <tr><td>accent / accentForeground</td><td>主要动作、选中状态、焦点与按钮文字</td></tr>
+      <tr><td>statusSuccess / statusWarning / statusDanger</td><td>通过、等待与失败语义</td></tr>
+    </tbody>
+  </table>
+  <p>Paseo 没有独立 info token，信息态使用 accent 或 foregroundMuted。插件代码不写死颜色；明暗主题由宿主切换。原型中的主题按钮只用于预览，实际客户端直接读取 theme.colors 与 layout.compact。</p>
+  <p>字体使用系统无衬线字体，不引入新的 Web 字体依赖。页面标题约 24–30px，目标标题约 18–20px，区块标题约 15–16px，正文约 13–14px，元数据约 11–12px。SHA、分支、命令和时间戳使用等宽字体，但必须可换行或截断，不能撑破窄屏。</p>
+  <h2>布局与组件</h2>
+  <p>布局以 4px 为间距基数，常用 8、12、16、24、32。圆角按层级使用 8–14px，不用圆角大小制造强调。卡片只用于需要独立操作的对象，例如当前目标、需要你队列和设置分组；连续列表使用分隔线，避免所有内容都被装进相同阴影的卡片。</p>
+</section>
+
+<section class="chapter" id="ch-workspace">
+  <div class="chapter-num">05 · Workspace</div>
+  <h1>驾驶舱与目标工作台</h1>
+  <p class="lead">驾驶舱的第一屏应让用户在十秒内判断项目是否健康，以及自己是否需要行动。目标工作台则把“目标是什么、为什么、边界是什么、Agent 理解是否一致”放在同一个可审阅的契约中。</p>
+  <h2>驾驶舱</h2>
+  <p>驾驶舱顶部状态条固定展示当前实施、RSI 状态、等待本人数量和自动化模式。主区展示当前目标标题、一句话结果、六阶段状态脊柱和 Agent 当前动作；右侧“需要你”按待确认规格、风险授权、权限请求和验收争议排序，并直接提供处理动作。</p>
+  <p>目标列表保留标题、目标 ID、规格 revision、风险等级、状态和辅助进度。状态按真实状态机映射，不用自由文本。列表默认突出等待确认、阻塞和执行中，已合并、已拒绝和已取消进入历史筛选；空结果必须说明原因并提供清除筛选。</p>
+  <table>
+    <thead><tr><th>区域</th><th>必须回答</th><th>主要动作</th></tr></thead>
+    <tbody>
+      <tr><td>状态条</td><td>项目现在是否健康</td><td>刷新、查看设置</td></tr>
+      <tr><td>当前目标</td><td>Agent 在做什么，到哪一步</td><td>打开目标、查看执行</td></tr>
+      <tr><td>需要你</td><td>哪个决定必须由人做出</td><td>确认、审批、拒绝</td></tr>
+      <tr><td>RSI</td><td>下一轮何时开始，为何等待</td><td>查看历史、配置循环</td></tr>
+    </tbody>
+  </table>
+  <h2>目标工作台</h2>
+  <p>目标工作台由目标索引和详情组成。详情头部显示目标标题、状态、风险、规格 revision 与哈希，并提供暂停、恢复或取消等上下文动作。主标签页为“目标规格”“澄清对话”“进展与审计”，执行与证据通过明确链接进入专门视图，不把原始 JSON 当作规格展示。</p>
+  <p>规格页必须展示问题、期望结果、用户、非目标、约束、验收标准、允许路径、禁止路径、必需证据和人工审批触发条件。原始输入与 Agent 复述并列可见，假设和未验证信息单独标记；已确认规格显示哈希与确认时间，任何修改都提示将生成新 revision。</p>
+  <div class="takeaway"><div class="takeaway-label">目标详情的最低完整度</div>用户不打开代码或日志，也能判断这份规格是否值得确认，以及 Agent 当前实现是否仍然在这份规格之内。</div>
+</section>
+
+<section class="chapter" id="ch-flows">
+  <div class="chapter-num">06 · Interaction</div>
+  <h1>核心交互流程</h1>
+  <p class="lead">关键操作必须形成明确的请求、审阅、决定和结果反馈。确认规格、风险授权、暂停和停止执行不是普通按钮点击，而是会改变流水线状态的决定，因此需要展示影响范围并保留审计。</p>
+  <h2>创建、澄清与确认</h2>
+  <p>创建目标从一句结果描述开始。用户提交后进入澄清状态，Agent 每次最多提出五个会改变实现方式的问题；界面按对话展示问题、回答、复述、假设和验收标准。回答进入目标历史，不会静默覆盖已确认规格。awaiting-confirmation 状态才显示确认、请求修改和拒绝。</p>
+  <p>确认操作前，界面展示规格 revision、验收标准、路径边界、风险与假设。主按钮使用“确认规格”，次按钮使用“请求修改”，拒绝使用危险样式并要求原因。确认后显示调度状态；如果创建 worktree 或启动 Agent 失败，界面显示失败原因和重试或取消，不伪装成已开始。</p>
+  <h2>执行与验收</h2>
+  <p>执行页展示当前 run、attempt、worktree、base SHA、current HEAD、Agent 状态、当前步骤和停止条件。步骤列表区分已完成、进行中和待开始；日志只展示脱敏摘要，完整产物进入证据页。暂停和停止执行必须说明会保存当前 HEAD 与证据，不能直接丢弃工作区。</p>
+  <p>验收页先给通过、失败、Not run 和必需检查的摘要，再列出每条证据的标签、类型、状态、observed SHA、命令或摘要和原因。任何必需失败或 Not run 都显示合并阻断横幅。风险审批展示影响路径、待处理权限和授权范围，批准或拒绝都必须填写原因并记录 actor。</p>
+  <p>暂停目标与“停止执行”都映射到 goal.pause，后者只是暂停当前 run 的界面别名，不新增领域状态；两者都可恢复并保留 worktree、HEAD 与证据。取消目标进入 canceled，属于终止操作，保留历史但不自动删除 worktree。只有远端确认 mergedSha 后才归档临时 workspace，并保留 PR、证据与运行记录。</p>
+  <table>
+    <thead><tr><th>动作</th><th>前置信息</th><th>结果反馈</th></tr></thead>
+    <tbody>
+      <tr><td>确认规格</td><td>revision、验收、边界、风险、假设</td><td>已确认，等待调度</td></tr>
+      <tr><td>请求修改</td><td>修改方向或缺口</td><td>生成新 revision 并重新澄清</td></tr>
+      <tr><td>风险批准</td><td>路径、权限、范围、原因</td><td>记录审计并继续流水线</td></tr>
+      <tr><td>暂停 / 停止</td><td>当前 HEAD 与证据影响</td><td>安全点停止，保留现场</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="chapter" id="ch-state">
+  <div class="chapter-num">07 · State & Learning</div>
+  <h1>状态语义、RSI 与学习</h1>
+  <p class="lead">状态不是颜色，而是一组关于“系统现在相信什么、下一步允许做什么、谁需要行动”的契约。RSI 和学习视图必须把冷却、无改进、退避和规则升级讲清楚，避免用户把低频循环误认为卡死。</p>
+  <h2>状态分组</h2>
+  <p>目标状态分为推进、等待、异常和终止四组。推进组包括澄清、待确认、已批准、规划、就绪、执行、验收、审查、PR 已打开和合并中；等待组突出待确认与阻塞；异常组包括失败和暂停；终止组包括已合并、已拒绝和已取消。每组都有稳定文字、图标、颜色和可执行动作。</p>
+  <h2>状态到阶段脊柱的映射</h2>
+  <table class="compact">
+    <thead><tr><th>状态</th><th>阶段</th><th>列表与百分比规则</th></tr></thead>
+    <tbody>
+      <tr><td>draft、clarifying</td><td>澄清</td><td>进行中，0–16%</td></tr>
+      <tr><td>awaiting-confirmation、approved、planning、ready</td><td>规格</td><td>等待或推进，16–33%</td></tr>
+      <tr><td>running</td><td>执行</td><td>进行中，33–50%</td></tr>
+      <tr><td>verifying</td><td>验收</td><td>进行中，50–66%</td></tr>
+      <tr><td>reviewing</td><td>审查</td><td>进行中，66–83%</td></tr>
+      <tr><td>pr-open、merging</td><td>合并</td><td>进行中，83–100%</td></tr>
+      <tr><td>merged、rsi-cooldown</td><td>合并完成</td><td>历史，100%，RSI 单独显示</td></tr>
+      <tr><td>blocked、failed、paused</td><td>保留 resumeStatus 对应阶段</td><td>异常覆盖，不伪造新阶段</td></tr>
+      <tr><td>rejected、canceled</td><td>不适用</td><td>历史，不显示百分比</td></tr>
+    </tbody>
+  </table>
+  <p>百分比只由已完成阶段数除以六计算，不使用任务数量、token 或耗时。等待、异常和终止状态必须优先于百分比显示。</p>
+  <h2>RSI 与夜间学习</h2>
+  <p>RSI 视图展示 lastMergedAt、nextScanAt、lastStatus 和最近扫描结果。冷却中显示剩余时间与“合并后 1 小时再扫描”；no-action 说明本轮没有有证据的改进；backoff 显示失败原因与下次时间；暂停项目时保留时间戳但不启动新任务。</p>
+  <p>学习页以夜间报告为中心，展示摘要、Done right、教训候选和明日候选。每条教训显示 seenDates 数量、证据引用和状态；同一教训在三个不同日期出现后只生成升级子目标，并走正常 PR 与验收，不直接修改硬规则。</p>
+  <p>状态更新需要可感知但不喧闹。当前步骤变化使用温和的状态文本或轻量提示，不每十五秒闪烁；后台刷新显示最近更新时间；阻塞、失败和权限请求进入需要你队列并发出一次通知。所有动态变化遵守 reduced motion，不依赖颜色单独传达。</p>
+</section>
+
+<section class="chapter" id="ch-responsive">
+  <div class="chapter-num">08 · Responsive & Accessibility</div>
+  <h1>响应式、可访问性与异常状态</h1>
+  <p class="lead">同一套信息模型必须覆盖宽屏控制台和手机上的快速处理。窄屏不是把桌面三列硬压成一列，而是重新安排操作优先级：先看状态和需要你，再进入目标详情。</p>
+  <h2>响应式布局</h2>
+  <p>宽屏使用 218px 侧栏和双列主体；中等宽度收缩为 68px 图标栏，保留当前页面与通知；手机隐藏侧栏，使用六项底部导航，状态条和主体改为单列。规格、证据和设置表单在窄屏堆叠，确认与风险审批使用全屏或大比例底部面板。</p>
+  <table>
+    <thead><tr><th>宽度</th><th>导航</th><th>主体</th><th>操作面板</th></tr></thead>
+    <tbody>
+      <tr><td>≥ 1080px</td><td>完整侧栏</td><td>双列</td><td>对话框或侧面板</td></tr>
+      <tr><td>620–1079px</td><td>图标栏</td><td>单列或紧凑双列</td><td>对话框</td></tr>
+      <tr><td>&lt; 620px</td><td>底部导航</td><td>单列</td><td>全屏 / 底部面板</td></tr>
+    </tbody>
+  </table>
+  <h2>可访问性</h2>
+  <p>可点击目标至少为 44×44px，按钮、输入框和列表项保留可见焦点。状态同时使用文字、图标和颜色；表单标签持续可见，不只依赖 placeholder；错误信息与字段关联，并在提交后 Announce。屏幕阅读器应能读出目标状态、规格 revision、证据结果和 RSI 下一次扫描时间。</p>
+  <h2>加载、空与错误状态</h2>
+  <p>加载状态显示结构骨架和最近数据时间，不显示空白页面；查询失败显示“无法读取目标状态”和重试；空目标状态引导创建第一个目标；无待处理事项明确显示“现在没有需要你决定的事”；无证据显示尚未运行验收，不显示虚假的通过。</p>
+  <p>异常状态必须可恢复。状态文件损坏、外部副作用 unknown、Agent 权限请求、CI 失败和 HEAD 变化都进入阻塞或失败视图，并说明系统已经停止什么、用户可以做什么。界面不能提供任意 shell 执行，也不能把恢复操作包装成模糊的“重试一切”。</p>
+</section>
+
+<section class="chapter" id="ch-implementation">
+  <div class="chapter-num">09 · Implementation</div>
+  <h1>数据需求、实现边界与验收</h1>
+  <p class="lead">当前快照足以搭建驾驶舱骨架，但不足以完整呈现目标契约和审计。实现前需要扩展目标详情数据，明确 UI 组件边界，并用真实状态和窄屏验收，而不是只做静态截图。</p>
+  <h2>当前数据缺口</h2>
+  <p>现有 GoalRow 只有标题、状态、验收摘要、路径、规格哈希、revision、pendingSpec 和阻塞原因。UI 还需要 restatement、assumptions、clarificationQuestions、clarificationAnswers、完整 GoalSpec、workflow plan、PR URL、mergedSha、mergeReadyAt、riskApproval、approvals、events 和 artifactPath。建议增加 goal.getDetail RPC，避免把全部细节塞进列表快照。</p>
+  <table>
+    <thead><tr><th>数据</th><th>当前快照</th><th>UI 用途</th></tr></thead>
+    <tbody>
+      <tr><td>标题、状态、revision、hash</td><td>已有</td><td>目标索引与契约头部</td></tr>
+      <tr><td>复述、假设、澄清问答</td><td>部分缺失</td><td>规格审阅与方向对齐</td></tr>
+      <tr><td>workflow plan、PR URL</td><td>缺失</td><td>执行与交付详情</td></tr>
+      <tr><td>approvals、events、artifactPath</td><td>缺失或不完整</td><td>风险审批、审计与证据产物</td></tr>
+    </tbody>
+  </table>
+  <h2>运行、注意力与通知契约</h2>
+  <table class="compact">
+    <thead><tr><th>主题</th><th>设计决定</th></tr></thead>
+    <tbody>
+      <tr><td>需要你队列</td><td>使用 typed AttentionItem：spec-confirmation、risk-approval、agent-permission、acceptance-dispute。每项包含 goalId、runId、createdAt、reason 和允许动作，不解析自由文本。</td></tr>
+      <tr><td>风险与权限</td><td>风险批准不自动回答 Agent 权限。权限仍在 Paseo 中单独处理；批准范围绑定 goalId、specHash、路径集合与请求 ID，规格或路径变化后失效。</td></tr>
+      <tr><td>当前目标与 run</td><td>驾驶舱优先显示正在实施的目标，否则显示最近的等待或异常目标。执行与证据页选择该目标最新 attempt，历史 attempt 可展开。</td></tr>
+      <tr><td>stale HEAD</td><td>当远端分支 HEAD 与 reviewedSha 或证据 observedSha 不一致时判定为 stale。快照必须提供 remoteHeadSha，不能只比较本地 worktree。</td></tr>
+      <tr><td>执行遥测</td><td>插件持久化 run、step、HEAD 和脱敏摘要；Agent 实时状态与日志优先读取 Paseo API，不可用时回退到持久化摘要。</td></tr>
+      <tr><td>导航壳</td><td>六个区域是主插件屏幕内的 GoalShell 视图；设置同时保留 Paseo 宿主设置入口，但共享同一 SettingsScreen 与保存逻辑。</td></tr>
+      <tr><td>澄清历史</td><td>持久化有序 ClarificationMessage，包含 role、timestamp、text 与 specRevision。请求修改必须提供修改方向，不能只改状态。</td></tr>
+      <tr><td>通知</td><td>“需要你”队列是权威状态。Paseo 通知为尽力投递，使用持久化 eventId 去重，键为 goalId:kind:runId:eventId，重启后不重复广播。</td></tr>
+    </tbody>
+  </table>
+  <h2>实现边界</h2>
+  <p>客户端只能使用 React Native 原语和 Paseo UI，不得使用 DOM API、className、onClick 或 Web 专用组件。数据读取继续使用 TanStack Query；写操作使用 mutation 并失效相关查询。组件按 GoalShell、OverviewScreen、GoalWorkspace、GoalSpecView、ClarificationThread、ExecutionView、EvidenceView、LearningView 和 SettingsScreen 拆分。</p>
+  <h2>验收标准</h2>
+  <p>视觉与交互验收包括：十秒内能找到当前目标和需要你事项；所有状态有文字与图标；Not run 原因可见；确认规格前能看到 revision、验收和边界；暂停、恢复、取消和风险审批有结果反馈；390px 宽度无横向滚动；键盘与屏幕阅读器可完成主要流程。</p>
+  <p>工程验收还包括：未确认目标不能显示开始实施动作；列表不展示原始 JSON；证据绑定 HEAD 且 stale HEAD 有明确提示；RSI 时间来自持久化状态；设置保存冲突保留草稿；所有查询失败可重试；平台审计确认 client/ 下没有 DOM API。完成这些检查后，才把原型标记为已实现。</p>
+</section>
+
+<section class="chapter" id="ch-appendix">
+  <div class="chapter-num">10 · Appendix</div>
+  <h1>附录</h1>
+  <h2>A. 设计与实现资料</h2>
+  <ul>
+    <li>docs/superpowers/plans/2026-12-01-goal-driven-agent-workflow.md</li>
+    <li>docs/superpowers/specs/2026-12-01-goal-driven-agent-workflow-design.md</li>
+    <li>docs/superpowers/specs/2026-12-01-goal-agent-uiux-prototype.html</li>
+    <li>docs/superpowers/specs/2026-12-01-goal-agent-uiux-overview.png</li>
+    <li>client/screen.tsx</li>
+    <li>client/goal-composer.tsx</li>
+    <li>client/settings-screen.tsx</li>
+    <li>shared/model.ts</li>
+    <li>shared/snapshot.ts</li>
+    <li>Modern Web Guidance: responsive-design, css-layout, progress, accessibility</li>
+  </ul>
+  <h2>B. 术语表</h2>
+  <p><strong>目标契约</strong>：经过用户确认、带 revision 与哈希的目标规格，包含验收标准、路径边界和人工审批触发条件。</p>
+  <p><strong>observed SHA</strong>：证据实际观察到的提交哈希。审查、验收和合并必须引用同一个已确认 HEAD。</p>
+  <p><strong>RSI</strong>：递归自我改进循环。系统在合并后冷却，再根据 commit、issue、失败测试和用户纠正提出有证据的改进。</p>
+  <p><strong>Not run</strong>：检查未执行的显式状态，必须附原因，并阻止把缺失证据当作通过。</p>
+  <h2>C. 组件清单</h2>
+  <p>核心组件包括 StatusBadge、GoalSpine、ActionQueue、GoalSummaryRow、SpecBlock、EvidenceRow、RsiCooldown、StepList 和 TrustBoundary。StatusBadge 必须同时包含文字和图标或圆点；GoalSpine 表达真实阶段；ActionQueue 只放需要人决定的事件；EvidenceRow 始终显示状态、HEAD 和原因。</p>
+  <h2>D. 已确认的设计决定</h2>
+  <ol>
+    <li>采用驾驶舱与目标工作台结合的导航结构。</li>
+    <li>目标状态使用阶段脊柱，百分比只作辅助。</li>
+    <li>需要你队列只包含必须由人决定的事件。</li>
+    <li>客户端继续使用 React Native / Paseo 原语，不引入 DOM。</li>
+  </ol>
+</section>
+
+</body>
+
+</html>

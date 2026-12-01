@@ -1,0 +1,1025 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-type="software" data-radius="soft" data-buttons="solid" data-motion data-appearance="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="page-type" content="software">
+  <meta name="site-kind" content="software">
+  <meta name="theme-color" content="#101217">
+  <meta name="description" content="Goal Agent 目标驱动工作流界面原型：管理目标、规格、执行、证据、RSI 与学习。">
+  <meta property="og:title" content="Goal Agent · 目标驱动工作流 UIUX 原型">
+  <meta property="og:description" content="管理目标、规格、执行、证据、RSI 与学习。">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="2026-12-01-goal-agent-uiux-overview.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <title>Goal Agent · 目标驱动工作流 UIUX 原型</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --paseo-surface0: #101217;
+      --paseo-surface1: #171a21;
+      --paseo-surface2: #1d212a;
+      --paseo-border: #2c313b;
+      --paseo-foreground: #f3f5f7;
+      --paseo-foreground-muted: #9aa3b2;
+      --paseo-accent: #8aa4ff;
+      --paseo-accent-foreground: #101522;
+      --paseo-status-success: #55c795;
+      --paseo-status-warning: #f2b65d;
+      --paseo-status-danger: #f27d86;
+      --bg: var(--paseo-surface0);
+      --panel: var(--paseo-surface1);
+      --panel-2: var(--paseo-surface2);
+      --popover: color-mix(in srgb, var(--paseo-surface1) 92%, var(--paseo-foreground) 8%);
+      --ink: var(--paseo-foreground);
+      --muted: var(--paseo-foreground-muted);
+      --line: var(--paseo-border);
+      --line-strong: color-mix(in srgb, var(--paseo-border) 72%, var(--paseo-foreground) 28%);
+      --primary: var(--paseo-accent);
+      --primary-ink: var(--paseo-accent-foreground);
+      --primary-soft: color-mix(in srgb, var(--paseo-accent) 14%, transparent);
+      --success: var(--paseo-status-success);
+      --success-soft: color-mix(in srgb, var(--paseo-status-success) 13%, transparent);
+      --warning: var(--paseo-status-warning);
+      --warning-soft: color-mix(in srgb, var(--paseo-status-warning) 14%, transparent);
+      --danger: var(--paseo-status-danger);
+      --danger-soft: color-mix(in srgb, var(--paseo-status-danger) 13%, transparent);
+      --info: var(--paseo-accent);
+      --info-soft: var(--primary-soft);
+      --code-bg: color-mix(in srgb, var(--paseo-surface0) 88%, var(--paseo-foreground) 12%);
+      --radius: 14px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+      --font-mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+
+    html[data-appearance="light"] {
+      color-scheme: light;
+      --paseo-surface0: #f6f6f3;
+      --paseo-surface1: #ffffff;
+      --paseo-surface2: #eeeeea;
+      --paseo-border: #d8d8d2;
+      --paseo-foreground: #1b1c1a;
+      --paseo-foreground-muted: #64675f;
+      --paseo-accent: #315bc7;
+      --paseo-accent-foreground: #ffffff;
+      --paseo-status-success: #247a52;
+      --paseo-status-warning: #8a5200;
+      --paseo-status-danger: #b42318;
+    }
+
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: transparent; }
+    .skip-link { position: fixed; left: 16px; top: 8px; z-index: 50; transform: translateY(-160%); background: var(--panel); color: var(--ink); border: 2px solid var(--primary); padding: 10px 14px; border-radius: 8px; font-size: 13px; text-decoration: none; }
+    .skip-link:focus { transform: translateY(0); }
+    .skip-link:focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; }
+    body { font-family: var(--font-sans); color: var(--ink); }
+    button, input, textarea, select { font: inherit; }
+    button { cursor: pointer; }
+    button:disabled { cursor: not-allowed; opacity: .5; }
+    button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, a:focus-visible {
+      outline: 2px solid var(--primary);
+      outline-offset: 3px;
+    }
+    .stage { width: 100%; padding: 4px; container-type: inline-size; }
+    .app {
+      width: 100%;
+      min-height: 940px;
+      display: grid;
+      grid-template-columns: 218px minmax(0, 1fr);
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      overflow: hidden;
+      box-shadow: 0 12px 40px rgba(0,0,0,.14);
+    }
+
+    /* Navigation */
+    .sidebar {
+      grid-column: 1;
+      background: color-mix(in srgb, var(--panel) 88%, var(--bg));
+      border-right: 1px solid var(--line);
+      padding: 18px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 22px;
+      min-width: 0;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; padding: 2px 6px; }
+    .brand-mark {
+      width: 30px; height: 30px; border-radius: 9px;
+      display: grid; place-items: center;
+      background: var(--primary); color: var(--primary-ink);
+      font-weight: 800; font-size: 15px;
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, white 20%, transparent);
+    }
+    .brand-name { font-weight: 720; letter-spacing: -.02em; }
+    .brand-sub { color: var(--muted); font-size: 11px; margin-top: 1px; }
+    .project-switch {
+      border: 1px solid var(--line);
+      background: var(--panel-2);
+      border-radius: 12px;
+      padding: 6px 10px;
+      min-height: 44px;
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      width: 100%;
+      color: var(--ink);
+      text-align: left;
+    }
+    .project-glyph {
+      width: 30px; height: 30px; border-radius: 8px;
+      display: grid; place-items: center;
+      background: var(--primary-soft); color: var(--primary);
+      flex: 0 0 auto;
+    }
+    .project-meta { min-width: 0; flex: 1; }
+    .project-name { font-size: 13px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .project-branch { font-family: var(--font-mono); font-size: 10px; color: var(--muted); margin-top: 3px; }
+    .nav { display: flex; flex-direction: column; gap: 4px; }
+    .nav-item {
+      appearance: none; border: 0; background: transparent; color: var(--muted);
+      border-radius: 10px; padding: 10px 11px; display: flex; align-items: center; gap: 10px;
+      text-align: left; font-size: 13px; font-weight: 560; min-height: 40px;
+      transition: background .16s ease, color .16s ease;
+    }
+    .nav-item:hover { background: color-mix(in srgb, var(--panel-2) 80%, transparent); color: var(--ink); }
+    .nav-item[aria-current="page"] { background: var(--primary-soft); color: var(--primary); }
+    .nav-icon { width: 18px; height: 18px; flex: 0 0 auto; }
+    .nav-count {
+      margin-left: auto; min-width: 20px; height: 20px; padding: 0 6px;
+      display: grid; place-items: center; border-radius: 999px;
+      background: var(--warning-soft); color: var(--warning); font-size: 11px; font-weight: 700;
+    }
+    .sidebar-foot { margin-top: auto; display: grid; gap: 10px; }
+    .mode-card { border-top: 1px solid var(--line); padding: 14px 6px 2px; }
+    .mode-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+    .mode-name { color: var(--ink); font-weight: 650; }
+    .mode-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--success); display: inline-block; margin-right: 6px; }
+    .mode-help { color: var(--muted); font-size: 11px; line-height: 1.55; margin-top: 7px; }
+    .user-row { display: flex; align-items: center; gap: 9px; padding: 8px 6px 0; }
+    .avatar { width: 28px; height: 28px; border-radius: 50%; background: var(--panel-2); border: 1px solid var(--line); display: grid; place-items: center; font-size: 11px; color: var(--muted); }
+    .user-name { font-size: 12px; }
+    .user-role { font-size: 10px; color: var(--muted); }
+
+    /* Main shell */
+    .main { grid-column: 2; min-width: 0; display: flex; flex-direction: column; }
+    .topbar {
+      min-height: 66px; border-bottom: 1px solid var(--line);
+      display: flex; align-items: center; gap: 14px; padding: 0 24px;
+      background: color-mix(in srgb, var(--bg) 92%, var(--panel));
+    }
+    .breadcrumb { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; min-width: 0; }
+    .breadcrumb strong { color: var(--ink); font-weight: 620; }
+    .topbar-spacer { flex: 1; }
+    .icon-button {
+      width: 44px; height: 44px; border-radius: 9px; border: 1px solid var(--line);
+      background: transparent; color: var(--muted); display: grid; place-items: center;
+    }
+    .icon-button:hover { color: var(--ink); background: var(--panel-2); }
+    .button {
+      border: 1px solid var(--line); background: var(--panel-2); color: var(--ink);
+      border-radius: 9px; padding: 8px 12px; min-height: 44px;
+      display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+      font-size: 12px; font-weight: 650; white-space: nowrap;
+      transition: transform 150ms cubic-bezier(.2,.8,.2,1), background 150ms ease, border-color 150ms ease;
+    }
+    .button:hover { border-color: var(--line-strong); }
+    @media (hover: hover) and (pointer: fine) {
+      .button:hover { transform: translateY(-1px); }
+    }
+    .button:active { transform: translateY(1px) scale(.985); }
+    .button.primary { background: var(--primary); border-color: var(--primary); color: var(--primary-ink); }
+    .button.primary:hover { filter: brightness(1.06); }
+    .button.success, .button.danger { background: var(--panel-2); border-color: var(--line); color: var(--ink); }
+    .button.ghost { background: var(--panel-2); border-color: var(--line); color: var(--ink); }
+    .button.small { min-height: 44px; padding: 8px 12px; font-size: 12px; border-radius: 9px; }
+
+    .content { padding: 26px 24px 34px; display: grid; gap: 24px; align-content: start; }
+    .view { display: none; }
+    .view.active { display: grid; gap: 24px; }
+    .page-head { display: flex; align-items: flex-start; gap: 18px; }
+    .page-head-copy { min-width: 0; flex: 1; }
+    h1, h2, h3, h4, p { margin: 0; }
+    h1 { font-size: clamp(23px, 2.4vw, 30px); line-height: 1.15; letter-spacing: -.035em; font-weight: 720; }
+    .page-sub { color: var(--muted); font-size: 13px; line-height: 1.65; margin-top: 8px; max-width: 70ch; }
+    .head-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+
+    .status-strip {
+      display: grid; grid-template-columns: 1.25fr 1fr 1fr 1fr;
+      border: 1px solid var(--line); border-radius: 13px; overflow: hidden;
+      background: var(--panel);
+    }
+    .status-cell { padding: 13px 15px; border-right: 1px solid var(--line); min-width: 0; }
+    .status-cell:last-child { border-right: 0; }
+    .status-label { color: var(--muted); font-size: 11px; margin-bottom: 7px; display: flex; align-items: center; gap: 6px; }
+    .status-value { font-size: 13px; font-weight: 650; display: flex; align-items: center; gap: 7px; min-width: 0; }
+    .status-value .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .status-note { color: var(--muted); font-size: 10px; margin-top: 5px; font-family: var(--font-mono); }
+
+    .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex: 0 0 auto; }
+    .dot.success { background: var(--success); }
+    .dot.warning { background: var(--warning); }
+    .dot.danger { background: var(--danger); }
+    .dot.info { background: var(--info); }
+    .dot.primary { background: var(--primary); }
+    .dot.muted { background: var(--muted); }
+
+    .dashboard-grid { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(250px, .85fr); gap: 20px; align-items: start; }
+    .stack { display: grid; gap: 20px; min-width: 0; }
+    .section-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+    .section-head h2 { font-size: 15px; letter-spacing: -.015em; font-weight: 680; }
+    .section-head .count { color: var(--muted); font-size: 11px; }
+    .section-head .spacer { flex: 1; }
+    .text-link { border: 0; background: transparent; color: var(--primary); font-size: 12px; padding: 3px; min-height: 44px; display: inline-flex; align-items: center; }
+    .text-link:hover { text-decoration: underline; }
+
+    .goal-hero {
+      background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+      overflow: hidden;
+    }
+    .goal-hero-top { padding: 18px 18px 15px; display: flex; gap: 14px; align-items: flex-start; }
+    .goal-symbol {
+      width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center;
+      background: var(--primary-soft); color: var(--primary); flex: 0 0 auto;
+    }
+    .goal-hero-copy { min-width: 0; flex: 1; }
+    .goal-kicker { color: var(--muted); font-size: 11px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .goal-title { font-size: 18px; font-weight: 700; letter-spacing: -.025em; line-height: 1.35; margin-top: 6px; }
+    .goal-summary { color: var(--muted); font-size: 12px; line-height: 1.65; margin-top: 7px; max-width: 62ch; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 5px; border-radius: 999px;
+      padding: 4px 8px; font-size: 10px; font-weight: 680; line-height: 1;
+      border: 1px solid var(--line); color: var(--muted); background: var(--panel-2);
+      white-space: nowrap;
+    }
+    .badge.primary { color: var(--primary); background: var(--primary-soft); border-color: color-mix(in srgb, var(--primary) 25%, var(--line)); }
+    .badge.success { color: var(--success); background: var(--success-soft); border-color: color-mix(in srgb, var(--success) 25%, var(--line)); }
+    .badge.warning { color: var(--warning); background: var(--warning-soft); border-color: color-mix(in srgb, var(--warning) 25%, var(--line)); }
+    .badge.danger { color: var(--danger); background: var(--danger-soft); border-color: color-mix(in srgb, var(--danger) 25%, var(--line)); }
+    .badge.info { color: var(--info); background: var(--info-soft); border-color: color-mix(in srgb, var(--info) 25%, var(--line)); }
+
+    .spine-wrap { padding: 4px 18px 18px; }
+    .spine { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); position: relative; }
+    .spine::before {
+      content: ""; position: absolute; left: 8.33%; right: 8.33%; top: 12px; height: 1px;
+      background: var(--line-strong);
+    }
+    .spine-progress {
+      position: absolute; left: 8.33%; width: 41.6%; top: 12px; height: 1px;
+      background: var(--primary);
+    }
+    .spine-step { position: relative; display: grid; justify-items: center; gap: 8px; z-index: 1; text-align: center; }
+    .spine-node {
+      width: 25px; height: 25px; border-radius: 50%; display: grid; place-items: center;
+      background: var(--panel); border: 1px solid var(--line-strong); color: var(--muted);
+      font-family: var(--font-mono); font-size: 10px;
+    }
+    .spine-step.done .spine-node { background: var(--primary); border-color: var(--primary); color: var(--primary-ink); }
+    .spine-step.current .spine-node { background: var(--panel); border-color: var(--primary); color: var(--primary); box-shadow: 0 0 0 4px var(--primary-soft); }
+    .spine-label { font-size: 10px; color: var(--muted); }
+    .spine-step.current .spine-label, .spine-step.done .spine-label { color: var(--ink); }
+
+    .agent-strip {
+      border-top: 1px solid var(--line); background: color-mix(in srgb, var(--panel-2) 58%, var(--panel));
+      padding: 13px 18px; display: flex; align-items: center; gap: 11px;
+    }
+    .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--primary); box-shadow: 0 0 0 4px var(--primary-soft); flex: 0 0 auto; }
+    .agent-copy { min-width: 0; flex: 1; }
+    .agent-title { font-size: 12px; font-weight: 620; }
+    .agent-sub { color: var(--muted); font-size: 10px; margin-top: 3px; line-height: 1.5; white-space: normal; overflow: visible; text-overflow: clip; }
+    .sha { font-family: var(--font-mono); font-size: 10px; color: var(--muted); }
+
+    .attention-card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+    .attention-head { padding: 15px 16px 12px; display: flex; align-items: center; gap: 8px; }
+    .attention-head h2 { font-size: 15px; font-weight: 680; }
+    .attention-head .badge { margin-left: auto; }
+    .attention-item { padding: 14px 16px; border-top: 1px solid var(--line); display: grid; gap: 9px; }
+    .attention-title { font-size: 12px; font-weight: 650; line-height: 1.45; }
+    .attention-meta { color: var(--muted); font-size: 10px; line-height: 1.55; }
+    .attention-actions { display: flex; gap: 7px; flex-wrap: wrap; }
+    .empty-note { padding: 18px 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+
+    .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+    .panel-head { padding: 15px 16px 12px; display: flex; align-items: center; gap: 9px; }
+    .panel-head h2, .panel-head h3 { font-size: 14px; font-weight: 680; }
+    .panel-head .spacer { flex: 1; }
+    .panel-body { padding: 0 16px 16px; }
+
+    .goal-list { display: grid; }
+    .goal-row {
+      display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(110px, .7fr) minmax(120px, .7fr) auto;
+      gap: 14px; align-items: center; padding: 13px 16px; border-top: 1px solid var(--line);
+      background: transparent; color: var(--ink); text-align: left; border-left: 0; border-right: 0; border-bottom: 0;
+    }
+    .goal-row:hover { background: color-mix(in srgb, var(--panel-2) 55%, transparent); }
+    .goal-row-title { font-size: 12px; font-weight: 640; line-height: 1.4; }
+    .goal-row-meta { color: var(--muted); font-size: 10px; margin-top: 4px; }
+    .mini-progress { height: 4px; background: var(--line); border-radius: 99px; overflow: hidden; }
+    .mini-progress > span { display: block; height: 100%; background: var(--primary); border-radius: inherit; }
+    .mini-progress.success > span { background: var(--success); }
+    .mini-progress.warning > span { background: var(--warning); }
+    .row-end { color: var(--muted); font-size: 11px; display: flex; align-items: center; gap: 6px; }
+
+    .rsi-orbit {
+      display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 15px; align-items: center;
+      padding: 4px 16px 17px;
+    }
+    .ring {
+      width: 88px; height: 88px; border-radius: 50%; display: grid; place-items: center;
+      background: conic-gradient(var(--primary) 0 68%, var(--line) 68% 100%);
+      position: relative;
+    }
+    .ring::after { content: ""; position: absolute; inset: 7px; border-radius: 50%; background: var(--panel); }
+    .ring-copy { position: relative; z-index: 1; text-align: center; }
+    .ring-time { font-family: var(--font-mono); font-size: 17px; font-weight: 700; letter-spacing: -.04em; }
+    .ring-label { color: var(--muted); font-size: 9px; margin-top: 2px; }
+    .rsi-title { font-size: 13px; font-weight: 650; }
+    .rsi-copy { color: var(--muted); font-size: 11px; line-height: 1.6; margin-top: 6px; }
+    .rsi-flow { display: flex; align-items: center; gap: 6px; margin-top: 10px; color: var(--muted); font-size: 10px; flex-wrap: wrap; }
+    .rsi-flow .active { color: var(--primary); font-weight: 650; }
+
+    .learning-list { display: grid; }
+    .learning-item { padding: 12px 16px; border-top: 1px solid var(--line); display: grid; gap: 5px; }
+    .learning-item:first-child { border-top: 0; }
+    .learning-title { font-size: 12px; font-weight: 620; line-height: 1.5; }
+    .learning-meta { color: var(--muted); font-size: 10px; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+
+    /* Goal workspace */
+    .workspace-grid { display: grid; grid-template-columns: minmax(220px, .72fr) minmax(0, 1.7fr); gap: 20px; align-items: start; }
+    .goal-index { display: grid; gap: 4px; padding: 8px; }
+    .goal-index-item {
+      border: 1px solid transparent; background: transparent; color: var(--ink); border-radius: 10px;
+      padding: 11px; text-align: left; display: grid; gap: 6px;
+    }
+    .goal-index-item:hover { background: var(--panel-2); }
+    .goal-index-item.active { background: var(--primary-soft); border-color: color-mix(in srgb, var(--primary) 24%, var(--line)); }
+    .goal-index-title { font-size: 12px; font-weight: 640; line-height: 1.4; }
+    .goal-index-meta { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 10px; }
+    .detail-head { padding: 18px; border-bottom: 1px solid var(--line); display: flex; gap: 14px; align-items: flex-start; }
+    .detail-head .goal-title { font-size: 20px; }
+    .detail-tabs { display: flex; gap: 4px; padding: 0 16px; border-bottom: 1px solid var(--line); overflow-x: auto; }
+    .detail-tab { border: 0; background: transparent; color: var(--muted); padding: 12px 10px; font-size: 12px; border-bottom: 2px solid transparent; white-space: nowrap; }
+    .detail-tab[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--primary); }
+    .detail-pane { display: none; padding: 18px; }
+    .detail-pane.active { display: grid; gap: 18px; }
+    .contract-banner {
+      border: 1px solid color-mix(in srgb, var(--primary) 28%, var(--line));
+      background: var(--primary-soft); border-radius: 11px; padding: 13px 14px;
+      display: flex; align-items: center; gap: 11px;
+    }
+    .contract-banner-copy { min-width: 0; flex: 1; }
+    .contract-title { font-size: 12px; font-weight: 680; color: var(--primary); }
+    .contract-sub { color: var(--muted); font-size: 10px; margin-top: 4px; line-height: 1.5; }
+    .spec-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .spec-block { border-top: 1px solid var(--line); padding-top: 13px; }
+    .spec-block.full { grid-column: 1 / -1; }
+    .spec-label { color: var(--muted); font-size: 10px; margin-bottom: 7px; }
+    .spec-text { font-size: 12px; line-height: 1.7; }
+    .spec-list { margin: 0; padding-left: 17px; font-size: 12px; line-height: 1.8; color: var(--ink); }
+    .path-list { display: flex; gap: 6px; flex-wrap: wrap; }
+    .path-chip { font-family: var(--font-mono); font-size: 10px; color: var(--muted); background: var(--code-bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; }
+    .conversation { display: grid; gap: 12px; }
+    .message { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 9px; }
+    .message-avatar { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: var(--panel-2); color: var(--muted); font-size: 10px; }
+    .message.agent .message-avatar { background: var(--primary-soft); color: var(--primary); }
+    .message-body { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 12px; line-height: 1.65; background: color-mix(in srgb, var(--panel-2) 45%, var(--panel)); }
+    .message.agent .message-body { border-color: color-mix(in srgb, var(--primary) 22%, var(--line)); }
+    .message-author { color: var(--muted); font-size: 10px; margin-bottom: 4px; }
+    .composer { border: 1px solid var(--line); border-radius: 11px; padding: 10px; background: var(--panel-2); display: grid; gap: 9px; }
+    .composer textarea { resize: vertical; min-height: 64px; border: 0; outline: 0; background: transparent; color: var(--ink); font-size: 12px; line-height: 1.6; }
+    .composer-foot { display: flex; align-items: center; gap: 8px; }
+    .composer-hint { color: var(--muted); font-size: 10px; flex: 1; }
+
+    /* Execution */
+    .execution-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(250px, .8fr); gap: 20px; align-items: start; }
+    .step-list { display: grid; }
+    .step-item { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 11px; padding: 14px 16px; border-top: 1px solid var(--line); align-items: start; }
+    .step-item:first-child { border-top: 0; }
+    .step-node { width: 24px; height: 24px; border-radius: 50%; border: 1px solid var(--line-strong); display: grid; place-items: center; color: var(--muted); font-family: var(--font-mono); font-size: 10px; }
+    .step-item.done .step-node { background: var(--success-soft); border-color: color-mix(in srgb, var(--success) 35%, var(--line)); color: var(--success); }
+    .step-item.current .step-node { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); box-shadow: 0 0 0 4px var(--primary-soft); }
+    .step-title { font-size: 12px; font-weight: 650; }
+    .step-desc { color: var(--muted); font-size: 10px; line-height: 1.6; margin-top: 4px; }
+    .step-time { color: var(--muted); font-size: 10px; font-family: var(--font-mono); }
+    .terminal { background: var(--code-bg); border-top: 1px solid var(--line); padding: 14px 16px; font-family: var(--font-mono); font-size: 10px; line-height: 1.85; color: var(--muted); overflow-x: auto; }
+    .terminal .ok { color: var(--success); }
+    .terminal .run { color: var(--primary); }
+    .terminal .warn { color: var(--warning); }
+    .kv { display: grid; gap: 0; }
+    .kv-row { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 11px; }
+    .kv-row:first-child { border-top: 0; }
+    .kv-key { color: var(--muted); }
+    .kv-value { font-family: var(--font-mono); font-size: 10px; overflow-wrap: anywhere; }
+
+    /* Evidence */
+    .evidence-summary { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--panel); }
+    .evidence-stat { padding: 14px 16px; border-right: 1px solid var(--line); }
+    .evidence-stat:last-child { border-right: 0; }
+    .evidence-number { font-size: 22px; font-weight: 720; letter-spacing: -.04em; }
+    .evidence-stat-label { color: var(--muted); font-size: 10px; margin-top: 4px; }
+    .evidence-table { width: 100%; border-collapse: collapse; }
+    .evidence-table th { text-align: left; color: var(--muted); font-size: 10px; font-weight: 560; padding: 11px 14px; border-bottom: 1px solid var(--line); }
+    .evidence-table td { padding: 13px 14px; border-bottom: 1px solid var(--line); font-size: 11px; vertical-align: top; }
+    .evidence-table tr:last-child td { border-bottom: 0; }
+    .evidence-name { font-weight: 640; font-size: 12px; }
+    .evidence-desc { color: var(--muted); font-size: 10px; line-height: 1.55; margin-top: 4px; }
+    .evidence-reason { color: var(--warning); font-size: 10px; line-height: 1.55; margin-top: 5px; }
+    .gate-note { display: flex; gap: 10px; align-items: flex-start; padding: 13px 15px; border: 1px solid color-mix(in srgb, var(--warning) 28%, var(--line)); background: var(--warning-soft); border-radius: 11px; }
+    .gate-note-copy { font-size: 11px; line-height: 1.65; color: var(--ink); }
+    .gate-note-copy strong { color: var(--warning); }
+
+    /* Learning */
+    .learning-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(260px, .85fr); gap: 20px; align-items: start; }
+    .report-hero { padding: 18px; border-bottom: 1px solid var(--line); }
+    .report-date { color: var(--muted); font-size: 10px; font-family: var(--font-mono); }
+    .report-title { font-size: 18px; font-weight: 700; letter-spacing: -.02em; margin-top: 7px; }
+    .report-summary { color: var(--muted); font-size: 12px; line-height: 1.75; margin-top: 9px; }
+    .report-section { padding: 15px 18px; border-top: 1px solid var(--line); }
+    .report-section h3 { font-size: 12px; margin-bottom: 9px; }
+    .report-list { margin: 0; padding-left: 17px; color: var(--muted); font-size: 11px; line-height: 1.85; }
+    .report-list strong { color: var(--ink); font-weight: 620; }
+    .lesson-progress { display: flex; gap: 4px; margin-top: 8px; }
+    .lesson-day { height: 5px; flex: 1; border-radius: 99px; background: var(--line); }
+    .lesson-day.seen { background: var(--primary); }
+
+    /* Settings */
+    .settings-grid { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(250px, .75fr); gap: 20px; align-items: start; }
+    .form-section { padding: 17px 18px; border-top: 1px solid var(--line); display: grid; gap: 15px; }
+    .form-section:first-child { border-top: 0; }
+    .form-section h2 { font-size: 13px; }
+    .form-section-copy { color: var(--muted); font-size: 11px; line-height: 1.6; margin-top: -8px; }
+    .field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 13px; }
+    .field { display: grid; gap: 6px; }
+    .field.full { grid-column: 1 / -1; }
+    .field label { color: var(--muted); font-size: 10px; }
+    .field input, .field select, .field textarea {
+      width: 100%; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2);
+      color: var(--ink); padding: 9px 10px; font-size: 12px; min-height: 36px;
+    }
+    .field textarea { min-height: 76px; resize: vertical; }
+    .segmented { display: flex; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+    .segment { flex: 1; border: 0; border-right: 1px solid var(--line); background: transparent; color: var(--muted); padding: 9px 8px; font-size: 11px; }
+    .segment:last-child { border-right: 0; }
+    .segment[aria-pressed="true"] { background: var(--primary-soft); color: var(--primary); font-weight: 650; }
+    .settings-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 15px 18px; border-top: 1px solid var(--line); }
+    .safety-list { display: grid; gap: 11px; }
+    .safety-item { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 8px; font-size: 11px; line-height: 1.6; }
+    .safety-check { color: var(--success); }
+
+    /* Dialog and toast */
+    dialog {
+      width: min(560px, calc(100vw - 32px)); border: 1px solid var(--line-strong); border-radius: 16px;
+      background: var(--popover); color: var(--ink); padding: 0; box-shadow: 0 30px 100px rgba(0,0,0,.45);
+    }
+    dialog::backdrop { background: rgba(4, 6, 10, .66); backdrop-filter: blur(3px); }
+    .dialog-head { padding: 18px 20px 14px; border-bottom: 1px solid var(--line); display: flex; align-items: flex-start; gap: 12px; }
+    .dialog-head h2 { font-size: 18px; letter-spacing: -.02em; }
+    .dialog-head p { color: var(--muted); font-size: 11px; line-height: 1.6; margin-top: 5px; }
+    .dialog-body { padding: 18px 20px; display: grid; gap: 15px; }
+    .dialog-foot { padding: 14px 20px; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; gap: 8px; }
+    .toast {
+      position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 12px);
+      background: var(--popover); border: 1px solid var(--line-strong); color: var(--ink);
+      border-radius: 10px; padding: 10px 14px; font-size: 12px; box-shadow: 0 12px 40px rgba(0,0,0,.3);
+      opacity: 0; pointer-events: none; transition: opacity .18s ease, transform .18s ease; z-index: 20;
+    }
+    .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+    .mobile-nav { display: none; }
+
+    @container (max-width: 1080px) {
+      .app { grid-template-columns: 68px minmax(0, 1fr); }
+      .sidebar { padding: 18px 10px; align-items: center; }
+      .brand { padding: 2px; }
+      .brand-copy, .project-meta, .project-switch .chev, .nav-label, .nav-count, .mode-card, .user-copy { display: none; }
+      .project-switch { width: 44px; height: 44px; padding: 6px; justify-content: center; }
+      .nav { width: 100%; }
+      .nav-item { justify-content: center; padding: 10px; }
+      .user-row { padding: 8px 0 0; }
+      .status-strip { grid-template-columns: 1fr 1fr; }
+      .status-cell:nth-child(2) { border-right: 0; }
+      .status-cell:nth-child(-n+2) { border-bottom: 1px solid var(--line); }
+    }
+
+    @container (max-width: 820px) {
+      .dashboard-grid, .workspace-grid, .execution-grid, .learning-grid, .settings-grid { grid-template-columns: 1fr; }
+      .goal-row { grid-template-columns: minmax(0, 1fr) auto; }
+      .goal-row .progress-col, .goal-row .row-end { display: none; }
+      .evidence-summary { grid-template-columns: 1fr 1fr; }
+      .evidence-stat:nth-child(2) { border-right: 0; }
+      .evidence-stat:nth-child(-n+2) { border-bottom: 1px solid var(--line); }
+    }
+
+    @container (max-width: 620px) {
+      .stage { padding: 0; }
+      .app { grid-template-columns: 1fr; border-radius: 0; border-left: 0; border-right: 0; min-height: 940px; }
+      .sidebar { display: none; }
+      .main { grid-column: 1; padding-bottom: 66px; }
+      .topbar { padding: 0 15px; min-height: 58px; }
+      .breadcrumb .crumb-project { display: none; }
+      .content { padding: 20px 15px 26px; }
+      .page-head { flex-direction: column; }
+      .head-actions { justify-content: flex-start; }
+      .status-strip { grid-template-columns: 1fr; }
+      .status-cell { border-right: 0; border-bottom: 1px solid var(--line); }
+      .status-cell:last-child { border-bottom: 0; }
+      .spine-label { font-size: 9px; }
+      .goal-hero-top { padding: 15px; }
+      .spine-wrap { padding: 4px 10px 16px; }
+      .agent-strip { padding: 12px 15px; }
+      .spec-grid, .field-grid { grid-template-columns: 1fr; }
+      .spec-block.full, .field.full { grid-column: auto; }
+      .evidence-table th:nth-child(3), .evidence-table td:nth-child(3) { display: none; }
+      .mobile-nav {
+        position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
+        display: grid; grid-template-columns: repeat(6, 1fr); border-top: 1px solid var(--line);
+        background: color-mix(in srgb, var(--popover) 94%, transparent); backdrop-filter: blur(14px);
+        padding-bottom: env(safe-area-inset-bottom);
+      }
+      .mobile-nav button { border: 0; background: transparent; color: var(--muted); padding: 9px 2px 8px; display: grid; justify-items: center; gap: 3px; font-size: 9px; }
+      .mobile-nav button[aria-current="page"] { color: var(--primary); }
+      .mobile-nav svg { width: 18px; height: 18px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#overview-title">跳到主要内容</a>
+  <main class="stage" id="top">
+    <div class="app">
+      <aside class="sidebar" aria-label="主导航">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">G</div>
+          <div class="brand-copy">
+            <div class="brand-name">Goal Agent</div>
+            <div class="brand-sub">目标驱动工作流</div>
+          </div>
+        </div>
+
+        <button class="project-switch" type="button" aria-label="切换项目">
+          <span class="project-glyph" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7h18v13H3z"/><path d="M8 7V4h8v3"/><path d="M3 12h18"/></svg>
+          </span>
+          <span class="project-meta">
+            <span class="project-name">goal-agent-plugin</span>
+            <span class="project-branch">main · 单项目</span>
+          </span>
+          <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m8 10 4 4 4-4"/></svg>
+        </button>
+
+        <nav class="nav">
+          <button class="nav-item" type="button" data-view="overview" aria-current="page">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="4" rx="1.5"/><rect x="14" y="11" width="7" height="10" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
+            <span class="nav-label">驾驶舱</span>
+          </button>
+          <button class="nav-item" type="button" data-view="goals">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1"/></svg>
+            <span class="nav-label">目标</span><span class="nav-count">4</span>
+          </button>
+          <button class="nav-item" type="button" data-view="execution">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m8 7-5 5 5 5"/><path d="m16 7 5 5-5 5"/><path d="m14 4-4 16"/></svg>
+            <span class="nav-label">执行</span>
+          </button>
+          <button class="nav-item" type="button" data-view="evidence">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3 4.5 6v5.5c0 4.4 3.2 7.7 7.5 9.5 4.3-1.8 7.5-5.1 7.5-9.5V6z"/><path d="m8.5 12 2.3 2.3 4.8-5"/></svg>
+            <span class="nav-label">验收</span><span class="nav-count">1</span>
+          </button>
+          <button class="nav-item" type="button" data-view="learning">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20 13a8 8 0 1 1-9-9 6.5 6.5 0 0 0 9 9Z"/><path d="M17 3v4M15 5h4"/></svg>
+            <span class="nav-label">RSI 与学习</span>
+          </button>
+          <button class="nav-item" type="button" data-view="settings">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1A1.7 1.7 0 0 0 9 4.6 1.7 1.7 0 0 0 10 3V2.8h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z"/></svg>
+            <span class="nav-label">设置</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-foot">
+          <div class="mode-card">
+            <div class="mode-line"><span class="mode-name"><span class="mode-dot"></span>auto-low-risk</span><span class="badge success">受控</span></div>
+            <div class="mode-help">低风险自动合并；高风险、权限和验收争议交给本人。</div>
+          </div>
+          <div class="user-row">
+            <div class="avatar" aria-hidden="true">P</div>
+            <div class="user-copy"><div class="user-name">项目负责人</div><div class="user-role">paseo-client</div></div>
+          </div>
+        </div>
+      </aside>
+
+      <section class="main">
+        <header class="topbar">
+          <div class="breadcrumb"><span class="crumb-project">goal-agent-plugin</span><span aria-hidden="true">/</span><strong id="breadcrumb-current">驾驶舱</strong></div>
+          <div class="topbar-spacer"></div>
+          <button class="icon-button" type="button" id="theme-toggle" aria-label="切换 Paseo 明暗主题" title="切换 Paseo 明暗主题">
+            <svg id="theme-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20 13a8 8 0 1 1-9-9 6.5 6.5 0 0 0 9 9Z"/></svg>
+          </button>
+          <button class="icon-button" type="button" aria-label="通知">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/></svg>
+          </button>
+          <button class="button primary" type="button" data-open-create>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            创建目标
+          </button>
+        </header>
+
+        <div class="content">
+          <!-- Overview -->
+          <section class="view active" id="view-overview" aria-labelledby="overview-title">
+            <div class="page-head">
+              <div class="page-head-copy">
+                <h1 id="overview-title">项目驾驶舱</h1>
+                <p class="page-sub">先看需要你决定的事，再看 Agent 正在如何推进。所有进展都回到同一个已确认目标。</p>
+              </div>
+              <div class="head-actions"><button class="button ghost" type="button" data-goto="learning">查看 RSI 循环</button></div>
+            </div>
+
+            <div class="status-strip" aria-label="项目状态摘要">
+              <div class="status-cell">
+                <div class="status-label"><span class="dot primary"></span>当前实施</div>
+                <div class="status-value"><span class="truncate">让目标列表支持按状态筛选</span></div>
+                <div class="status-note">running · attempt 2</div>
+              </div>
+              <div class="status-cell">
+                <div class="status-label"><span class="dot success"></span>RSI</div>
+                <div class="status-value">冷却中</div>
+                <div class="status-note">next scan 14:00</div>
+              </div>
+              <div class="status-cell">
+                <div class="status-label"><span class="dot warning"></span>等待本人</div>
+                <div class="status-value">2 项</div>
+                <div class="status-note">1 spec · 1 risk</div>
+              </div>
+              <div class="status-cell">
+                <div class="status-label"><span class="dot info"></span>自动化模式</div>
+                <div class="status-value">auto-low-risk</div>
+                <div class="status-note">veto window 60m</div>
+              </div>
+            </div>
+
+            <div class="dashboard-grid">
+              <div class="stack">
+                <article class="goal-hero" aria-labelledby="current-goal-title">
+                  <div class="goal-hero-top">
+                    <div class="goal-symbol" aria-hidden="true">
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1"/></svg>
+                    </div>
+                    <div class="goal-hero-copy">
+                      <div class="goal-kicker"><span>goal_8f2c</span><span>·</span><span>product</span><span class="badge primary">执行中</span></div>
+                      <h2 class="goal-title" id="current-goal-title">让目标列表支持按状态筛选</h2>
+                      <p class="goal-summary">用户可以在目标页按“等待确认、执行中、阻塞、已合并”筛选，并保留当前筛选条件。</p>
+                    </div>
+                    <button class="button small" type="button" data-goto="goals">打开目标</button>
+                  </div>
+                  <div class="spine-wrap">
+                    <div class="spine" aria-label="目标进度：澄清、规格、执行、验收、审查、合并">
+                      <div class="spine-progress" aria-hidden="true"></div>
+                      <div class="spine-step done"><div class="spine-node">✓</div><div class="spine-label">澄清</div></div>
+                      <div class="spine-step done"><div class="spine-node">✓</div><div class="spine-label">规格</div></div>
+                      <div class="spine-step current"><div class="spine-node">3</div><div class="spine-label">执行</div></div>
+                      <div class="spine-step"><div class="spine-node">4</div><div class="spine-label">验收</div></div>
+                      <div class="spine-step"><div class="spine-node">5</div><div class="spine-label">审查</div></div>
+                      <div class="spine-step"><div class="spine-node">6</div><div class="spine-label">合并</div></div>
+                    </div>
+                  </div>
+                  <div class="agent-strip">
+                    <span class="pulse" aria-hidden="true"></span>
+                    <div class="agent-copy"><div class="agent-title">Agent 正在实现筛选状态与 URL 同步</div><div class="agent-sub">worktree goal/goal_8f2c · 已修改 4 个文件 · 等待测试命令完成</div></div>
+                    <span class="sha">a91c4e2</span>
+                    <button class="button small ghost" type="button" data-goto="execution">详情</button>
+                  </div>
+                </article>
+
+                <section aria-labelledby="goals-list-title">
+                  <div class="section-head"><h2 id="goals-list-title">目标</h2><span class="count">4 个进行中与最近完成</span><span class="spacer"></span><button class="text-link" type="button" data-goto="goals">查看全部</button></div>
+                  <div class="panel">
+                    <div class="goal-list">
+                      <button class="goal-row" type="button" data-goto="goals">
+                        <div><div class="goal-row-title">让目标列表支持按状态筛选</div><div class="goal-row-meta">goal_8f2c · 规格 r2 · 低风险</div></div>
+                        <div><span class="badge primary">执行中</span></div>
+                        <div class="progress-col"><div class="mini-progress"><span style="width: 52%"></span></div></div>
+                        <div class="row-end">查看 <span aria-hidden="true">→</span></div>
+                      </button>
+                      <button class="goal-row" type="button" data-open-confirm>
+                        <div><div class="goal-row-title">增加目标证据的 CSV 导出</div><div class="goal-row-meta">goal_71ad · 规格 r1 · 等待确认</div></div>
+                        <div><span class="badge warning">待确认</span></div>
+                        <div class="progress-col"><div class="mini-progress warning"><span style="width: 28%"></span></div></div>
+                        <div class="row-end">处理 <span aria-hidden="true">→</span></div>
+                      </button>
+                      <button class="goal-row" type="button" data-open-risk>
+                        <div><div class="goal-row-title">重构认证中间件</div><div class="goal-row-meta">goal_5c10 · 高风险 · 权限审批</div></div>
+                        <div><span class="badge danger">阻塞</span></div>
+                        <div class="progress-col"><div class="mini-progress warning"><span style="width: 36%"></span></div></div>
+                        <div class="row-end">处理 <span aria-hidden="true">→</span></div>
+                      </button>
+                      <button class="goal-row" type="button" data-goto="evidence">
+                        <div><div class="goal-row-title">修复夜间任务跨时区计算</div><div class="goal-row-meta">goal_44be · PR #42 · 已合并</div></div>
+                        <div><span class="badge success">已合并</span></div>
+                        <div class="progress-col"><div class="mini-progress success"><span style="width: 100%"></span></div></div>
+                        <div class="row-end">证据 <span aria-hidden="true">→</span></div>
+                      </button>
+                    </div>
+                  </div>
+                </section>
+              </div>
+
+              <div class="stack">
+                <section class="attention-card" aria-labelledby="attention-title">
+                  <div class="attention-head"><span class="dot warning"></span><h2 id="attention-title">需要你</h2><span class="badge warning">2</span></div>
+                  <div class="attention-item">
+                    <div class="attention-title">确认“CSV 导出”的目标规格</div>
+                    <div class="attention-meta">Agent 已复述目标并给出 3 条验收标准。确认后才会创建 worktree。</div>
+                    <div class="attention-actions"><button class="button success small" type="button" data-open-confirm>查看并确认</button><button class="button ghost small" type="button" data-goto="goals">请求修改</button></div>
+                  </div>
+                  <div class="attention-item">
+                    <div class="attention-title">认证中间件需要风险授权</div>
+                    <div class="attention-meta">变更触及 auth/permission 路径，自动合并已停止。Agent 正在等待权限处理。</div>
+                    <div class="attention-actions"><button class="button danger small" type="button" data-open-risk>审查风险</button><button class="button ghost small" type="button" data-open-risk>拒绝</button></div>
+                  </div>
+                </section>
+
+                <section class="panel" aria-labelledby="rsi-title">
+                  <div class="panel-head"><h2 id="rsi-title">RSI 循环</h2><span class="spacer"></span><span class="badge primary">冷却中</span></div>
+                  <div class="rsi-orbit">
+                    <div class="ring" role="img" aria-label="RSI 冷却剩余 32 分钟"><div class="ring-copy"><div class="ring-time">32m</div><div class="ring-label">剩余冷却</div></div></div>
+                    <div><div class="rsi-title">合并后 1 小时再扫描</div><div class="rsi-copy">上一轮“修复时区计算”已合并。系统会读取新 commit、失败测试和用户纠正，再决定是否创建子目标。</div><div class="rsi-flow"><span class="active">冷却</span><span>→</span><span>扫描</span><span>→</span><span>提案</span><span>→</span><span>执行</span></div></div>
+                  </div>
+                </section>
+
+                <section class="panel" aria-labelledby="learning-title">
+                  <div class="panel-head"><h2 id="learning-title">最近学习</h2><span class="spacer"></span><button class="text-link" type="button" data-goto="learning">全部</button></div>
+                  <div class="learning-list">
+                    <div class="learning-item"><div class="learning-title">时区测试必须覆盖夏令时切换</div><div class="learning-meta"><span class="badge warning">候选教训</span><span>Seen 2×</span></div></div>
+                    <div class="learning-item"><div class="learning-title">审查 HEAD 变化后重新跑验收</div><div class="learning-meta"><span class="badge success">已保留正例</span><span>Done right</span></div></div>
+                    <div class="learning-item"><div class="learning-title">今晚 03:00 生成项目日报</div><div class="learning-meta"><span class="dot info"></span><span>Asia/Shanghai</span></div></div>
+                  </div>
+                </section>
+              </div>
+            </div>
+          </section>
+
+          <!-- Goals -->
+          <section class="view" id="view-goals" aria-labelledby="goals-title">
+            <div class="page-head">
+              <div class="page-head-copy"><h1 id="goals-title">目标工作台</h1><p class="page-sub">目标不是一句提示词，而是一份可确认、可版本化、可验收的契约。Agent 的方向与进度都围绕它展开。</p></div>
+              <div class="head-actions"><button class="button primary" type="button" data-open-create>创建目标</button></div>
+            </div>
+
+            <div class="workspace-grid">
+              <aside class="panel" aria-label="目标列表">
+                <div class="panel-head"><h2>全部目标</h2><span class="spacer"></span><span class="count">4</span></div>
+                <div class="goal-index">
+                  <button class="goal-index-item active" type="button" data-index="filter"><span class="goal-index-title">让目标列表支持按状态筛选</span><span class="goal-index-meta"><span class="dot primary"></span>执行中 · r2</span></button>
+                  <button class="goal-index-item" type="button" data-index="export"><span class="goal-index-title">增加目标证据的 CSV 导出</span><span class="goal-index-meta"><span class="dot warning"></span>待确认 · r1</span></button>
+                  <button class="goal-index-item" type="button" data-index="auth"><span class="goal-index-title">重构认证中间件</span><span class="goal-index-meta"><span class="dot danger"></span>阻塞 · r1</span></button>
+                  <button class="goal-index-item" type="button" data-index="timezone"><span class="goal-index-title">修复夜间任务跨时区计算</span><span class="goal-index-meta"><span class="dot success"></span>已合并 · r1</span></button>
+                </div>
+              </aside>
+
+              <article class="panel" aria-labelledby="goal-detail-title">
+                <div class="detail-head">
+                  <div class="goal-symbol" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1"/></svg></div>
+                  <div class="goal-hero-copy"><div class="goal-kicker"><span>goal_8f2c</span><span>·</span><span>product</span><span class="badge primary">执行中</span><span class="badge">低风险</span></div><h2 class="goal-title" id="goal-detail-title">让目标列表支持按状态筛选</h2><p class="goal-summary">用户可以在目标页按状态筛选，并保留当前筛选条件。</p></div>
+                  <button class="button small ghost" type="button" id="pause-goal">暂停</button>
+                </div>
+                <div class="detail-tabs" role="tablist" aria-label="目标详情">
+                  <button class="detail-tab" type="button" role="tab" aria-selected="true" data-pane="spec">目标规格</button>
+                  <button class="detail-tab" type="button" role="tab" aria-selected="false" data-pane="conversation">澄清对话</button>
+                  <button class="detail-tab" type="button" role="tab" aria-selected="false" data-pane="activity">进展与审计</button>
+                </div>
+
+                <div class="detail-pane active" id="pane-spec" role="tabpanel">
+                  <div class="contract-banner">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3 4.5 6v5.5c0 4.4 3.2 7.7 7.5 9.5 4.3-1.8 7.5-5.1 7.5-9.5V6z"/><path d="m8.5 12 2.3 2.3 4.8-5"/></svg>
+                    <div class="contract-banner-copy"><div class="contract-title">规格 r2 已确认</div><div class="contract-sub">sha256:9f31c7a4e2… · 2026-12-01 10:24 · 后续变更必须生成新 revision 并重新确认。</div></div>
+                    <button class="button small ghost" type="button" data-open-confirm>查看变更</button>
+                  </div>
+                  <div class="spec-grid">
+                    <div class="spec-block full"><div class="spec-label">问题</div><div class="spec-text">目标增多后，用户无法快速找到等待自己处理或已经完成的条目。</div></div>
+                    <div class="spec-block"><div class="spec-label">期望结果</div><div class="spec-text">筛选状态立即可见，刷新后保持，并且空结果有明确说明。</div></div>
+                    <div class="spec-block"><div class="spec-label">非目标</div><ul class="spec-list"><li>不增加自定义筛选字段</li><li>不改变目标状态机</li></ul></div>
+                    <div class="spec-block full"><div class="spec-label">验收标准</div><ul class="spec-list"><li>按“等待确认”筛选后，只显示 awaiting-confirmation 目标。</li><li>刷新页面后筛选条件仍然保留。</li><li>空结果时显示“没有符合条件的目标”和清除筛选按钮。</li></ul></div>
+                    <div class="spec-block"><div class="spec-label">允许修改</div><div class="path-list"><span class="path-chip">client/**</span><span class="path-chip">shared/snapshot.ts</span></div></div>
+                    <div class="spec-block"><div class="spec-label">禁止修改</div><div class="path-list"><span class="path-chip">server/security/**</span><span class="path-chip">.env</span></div></div>
+                  </div>
+                </div>
+
+                <div class="detail-pane" id="pane-conversation" role="tabpanel">
+                  <div class="conversation">
+                    <div class="message user"><div class="message-avatar">你</div><div class="message-body"><div class="message-author">项目负责人 · 09:42</div>希望目标列表可以按状态筛选，最好刷新后也保留。</div></div>
+                    <div class="message agent"><div class="message-avatar">A</div><div class="message-body"><div class="message-author">Goal Agent · 09:43</div>我理解你希望快速找到“等待确认、执行中、阻塞、已合并”的目标。筛选条件需要保存在 URL 中，还是只保留在当前会话？</div></div>
+                    <div class="message user"><div class="message-avatar">你</div><div class="message-body"><div class="message-author">项目负责人 · 09:45</div>保存在 URL 中，方便分享。</div></div>
+                    <div class="message agent"><div class="message-avatar">A</div><div class="message-body"><div class="message-author">Goal Agent · 09:47</div>已复述：增加状态筛选，使用 URL query 保持状态；不扩展自定义字段，不改变状态机。验收将覆盖筛选正确性、刷新保留和空结果。</div></div>
+                  </div>
+                  <div class="composer"><textarea aria-label="回答澄清问题" placeholder="补充或纠正目标…"></textarea><div class="composer-foot"><span class="composer-hint">回答会进入目标历史，不会静默修改已确认规格。</span><button class="button primary small" type="button" data-toast="回答已记录，Agent 将继续澄清。">发送回答</button></div></div>
+                </div>
+
+                <div class="detail-pane" id="pane-activity" role="tabpanel">
+                  <div class="step-list">
+                    <div class="step-item done"><div class="step-node">✓</div><div><div class="step-title">目标规格确认</div><div class="step-desc">paseo-client 确认 r2，规格哈希已固定。</div></div><div class="step-time">10:24</div></div>
+                    <div class="step-item done"><div class="step-node">✓</div><div><div class="step-title">创建隔离 worktree</div><div class="step-desc">goal/goal_8f2c · base 4c1d8aa</div></div><div class="step-time">10:25</div></div>
+                    <div class="step-item current"><div class="step-node">3</div><div><div class="step-title">实施筛选状态与 URL 同步</div><div class="step-desc">Goal Agent 已修改 4 个文件，正在运行类型检查。</div></div><div class="step-time">现在</div></div>
+                    <div class="step-item"><div class="step-node">4</div><div><div class="step-title">验收与独立审查</div><div class="step-desc">等待实施 HEAD 稳定后执行。</div></div><div class="step-time">待开始</div></div>
+                  </div>
+                </div>
+              </article>
+            </div>
+          </section>
+
+          <!-- Execution -->
+          <section class="view" id="view-execution" aria-labelledby="execution-title">
+            <div class="page-head"><div class="page-head-copy"><h1 id="execution-title">执行现场</h1><p class="page-sub">展示 Agent 正在做什么、在哪个 worktree、对应哪个 HEAD，以及哪些步骤已经真正完成。</p></div><div class="head-actions"><button class="button ghost" type="button" data-goto="goals">返回目标</button><button class="button danger" type="button" id="stop-execution">停止执行</button></div></div>
+            <div class="execution-grid">
+              <div class="stack">
+                <section class="panel" aria-labelledby="workflow-title">
+                  <div class="panel-head"><h2 id="workflow-title">工作流</h2><span class="badge primary">attempt 2</span><span class="spacer"></span><span class="sha">a91c4e2</span></div>
+                  <div class="step-list">
+                    <div class="step-item done"><div class="step-node">✓</div><div><div class="step-title">读取项目规则与目标契约</div><div class="step-desc">AGENTS.md · LESSONS.md · spec r2</div></div><div class="step-time">10:25</div></div>
+                    <div class="step-item done"><div class="step-node">✓</div><div><div class="step-title">添加失败测试</div><div class="step-desc">覆盖状态筛选、URL 保留和空结果。</div></div><div class="step-time">10:41</div></div>
+                    <div class="step-item current"><div class="step-node">3</div><div><div class="step-title">实现筛选状态</div><div class="step-desc">client/screen.tsx · client/goal-view.ts</div></div><div class="step-time">现在</div></div>
+                    <div class="step-item"><div class="step-node">4</div><div><div class="step-title">运行 Red / Break / 类型检查</div><div class="step-desc">命令来自已确认规格，不使用任意 shell。</div></div><div class="step-time">待开始</div></div>
+                    <div class="step-item"><div class="step-node">5</div><div><div class="step-title">独立审查</div><div class="step-desc">新的审查 Agent 检查同一个 HEAD。</div></div><div class="step-time">待开始</div></div>
+                  </div>
+                  <div class="terminal" aria-label="Agent 输出摘要"><div><span class="run">$</span> npm run typecheck</div><div><span class="ok">✓</span> client/screen.tsx: no type errors</div><div><span class="ok">✓</span> client/goal-view.ts: no type errors</div><div><span class="warn">…</span> waiting for test command</div></div>
+                </section>
+              </div>
+              <div class="stack">
+                <section class="panel"><div class="panel-head"><h2>运行上下文</h2><span class="spacer"></span><span class="badge success">隔离</span></div><div class="panel-body"><div class="kv"><div class="kv-row"><span class="kv-key">worktree</span><span class="kv-value">goal/goal_8f2c</span></div><div class="kv-row"><span class="kv-key">base SHA</span><span class="kv-value">4c1d8aa7b2…</span></div><div class="kv-row"><span class="kv-key">current HEAD</span><span class="kv-value">a91c4e2f08…</span></div><div class="kv-row"><span class="kv-key">Agent</span><span class="kv-value">implementation-2</span></div><div class="kv-row"><span class="kv-key">provider</span><span class="kv-value">configured</span></div></div></div></section>
+                <section class="panel"><div class="panel-head"><h2>边界与停止条件</h2></div><div class="panel-body"><div class="safety-list"><div class="safety-item"><span class="safety-check">✓</span><span>只允许修改 client/** 和 shared/snapshot.ts。</span></div><div class="safety-item"><span class="safety-check">✓</span><span>不触碰 server/security/** 与 .env。</span></div><div class="safety-item"><span class="safety-check">✓</span><span>测试失败立即停止，不降低验收标准。</span></div><div class="safety-item"><span class="safety-check">✓</span><span>权限请求会阻塞流水线并通知本人。</span></div></div></div></section>
+              </div>
+            </div>
+          </section>
+
+          <!-- Evidence -->
+          <section class="view" id="view-evidence" aria-labelledby="evidence-title">
+            <div class="page-head"><div class="page-head-copy"><h1 id="evidence-title">验收与证据</h1><p class="page-sub">Agent 说完成不等于目标完成。每条证据都绑定具体 HEAD；未运行的检查必须明确显示原因。</p></div><div class="head-actions"><button class="button ghost" type="button" data-goto="execution">查看执行</button></div></div>
+            <div class="evidence-summary"><div class="evidence-stat"><div class="evidence-number" style="color:var(--success)">5</div><div class="evidence-stat-label">通过</div></div><div class="evidence-stat"><div class="evidence-number" style="color:var(--danger)">1</div><div class="evidence-stat-label">失败</div></div><div class="evidence-stat"><div class="evidence-number" style="color:var(--warning)">1</div><div class="evidence-stat-label">Not run</div></div><div class="evidence-stat"><div class="evidence-number">7</div><div class="evidence-stat-label">必需检查</div></div></div>
+            <div class="gate-note"><span class="dot warning" style="margin-top:5px"></span><div class="gate-note-copy"><strong>合并被阻断。</strong> 真实浏览器检查为 Not run，且独立审查发现 1 个问题。修复后必须重新验证并审查新的 HEAD。</div></div>
+            <section class="panel" aria-label="验收证据表">
+              <div class="panel-head"><h2>goal_44be · 修复夜间任务跨时区计算</h2><span class="spacer"></span><span class="sha">merged 7d2a91c</span></div>
+              <table class="evidence-table"><thead><tr><th scope="col">检查</th><th scope="col">状态</th><th scope="col">绑定 HEAD</th><th scope="col">说明</th></tr></thead><tbody>
+                <tr><td><div class="evidence-name">类型检查</div><div class="evidence-desc">npm run typecheck</div></td><td><span class="badge success">通过</span></td><td class="sha">7d2a91c</td><td>exit 0</td></tr>
+                <tr><td><div class="evidence-name">单元测试</div><div class="evidence-desc">npm test -- server/learning</div></td><td><span class="badge success">通过</span></td><td class="sha">7d2a91c</td><td>18 passed</td></tr>
+                <tr><td><div class="evidence-name">Red 证明</div><div class="evidence-desc">新测试在旧实现上失败</div></td><td><span class="badge success">通过</span></td><td class="sha">7d2a91c</td><td>预期失败已捕获</td></tr>
+                <tr><td><div class="evidence-name">Break 证明</div><div class="evidence-desc">故意破坏时区逻辑后测试失败</div></td><td><span class="badge success">通过</span></td><td class="sha">7d2a91c</td><td>测试可捕获回归</td></tr>
+                <tr><td><div class="evidence-name">独立审查</div><div class="evidence-desc">干净上下文审查</div></td><td><span class="badge danger">失败</span></td><td class="sha">7d2a91c</td><td>夏令时边界未覆盖</td></tr>
+                <tr><td><div class="evidence-name">真实使用</div><div class="evidence-desc">在 Paseo 中触发夜间报告</div></td><td><span class="badge warning">Not run</span></td><td class="sha">7d2a91c</td><td class="evidence-reason">未配置可用的 Paseo 宿主环境。</td></tr>
+                <tr><td><div class="evidence-name">PR 检查</div><div class="evidence-desc">GitHub required checks</div></td><td><span class="badge success">通过</span></td><td class="sha">7d2a91c</td><td>3 / 3 checks passed</td></tr>
+              </tbody></table>
+            </section>
+          </section>
+
+          <!-- Learning -->
+          <section class="view" id="view-learning" aria-labelledby="learning-view-title">
+            <div class="page-head"><div class="page-head-copy"><h1 id="learning-view-title">RSI 与学习</h1><p class="page-sub">让一次交付变成下一次更好的流程。RSI 只提出有证据的改进，夜审把反复出现的问题沉淀为规则候选。</p></div><div class="head-actions"><button class="button ghost" type="button" data-goto="settings">配置循环</button></div></div>
+            <div class="learning-grid">
+              <div class="stack">
+                <section class="panel" aria-labelledby="nightly-title">
+                  <div class="report-hero"><div class="report-date">2026-12-01 · Asia/Shanghai · 03:00</div><h2 class="report-title" id="nightly-title">今晚的项目梦境</h2><p class="report-summary">今天的主线交付集中在“可恢复性”和“证据完整性”。一次时区回归暴露了测试矩阵缺口；固定 HEAD 审查则被正确执行，值得保留。</p></div>
+                  <div class="report-section"><h3>Done right</h3><ul class="report-list"><li><strong>审查后 HEAD 变化时重新审查</strong>，没有复用旧结论。</li><li><strong>Not run 被明确记录</strong>，没有用空字段掩盖未执行检查。</li></ul></div>
+                  <div class="report-section"><h3>明日候选</h3><ul class="report-list"><li>为夜间任务补充夏令时边界测试。</li><li>把恢复对账状态接入驾驶舱异常队列。</li></ul></div>
+                </section>
+                <section class="panel" aria-labelledby="rsi-history-title"><div class="panel-head"><h2 id="rsi-history-title">RSI 历史</h2><span class="spacer"></span><span class="badge primary">冷却中</span></div><div class="learning-list"><div class="learning-item"><div class="learning-title">修复夜间任务跨时区计算</div><div class="learning-meta"><span class="badge success">已合并</span><span>PR #42</span><span>14:00 再扫描</span></div></div><div class="learning-item"><div class="learning-title">本轮没有新的低风险改进</div><div class="learning-meta"><span class="badge">no-action</span><span>1 小时后重扫</span></div></div><div class="learning-item"><div class="learning-title">扫描提供方不可用</div><div class="learning-meta"><span class="badge warning">backoff</span><span>下次 18:00</span></div></div></div></section>
+              </div>
+              <div class="stack">
+                <section class="panel" aria-labelledby="lessons-title"><div class="panel-head"><h2 id="lessons-title">LESSONS 候选</h2><span class="spacer"></span><span class="count">3</span></div><div class="learning-list"><div class="learning-item"><div class="learning-title">时区测试必须覆盖夏令时切换</div><div class="learning-meta"><span class="badge warning">候选</span><span>Seen 2×</span></div><div class="lesson-progress" aria-label="已出现 2 个不同日期，达到 3 个日期后升级"><span class="lesson-day seen"></span><span class="lesson-day seen"></span><span class="lesson-day"></span></div></div><div class="learning-item"><div class="learning-title">恢复逻辑不能重放已确认副作用</div><div class="learning-meta"><span class="badge warning">候选</span><span>Seen 1×</span></div><div class="lesson-progress" aria-label="已出现 1 个不同日期"><span class="lesson-day seen"></span><span class="lesson-day"></span><span class="lesson-day"></span></div></div><div class="learning-item"><div class="learning-title">证据必须绑定被审查的 HEAD</div><div class="learning-meta"><span class="badge success">已升级</span><span>Seen 4×</span></div><div class="lesson-progress" aria-label="已出现 4 个不同日期"><span class="lesson-day seen"></span><span class="lesson-day seen"></span><span class="lesson-day seen"></span></div></div></div></section>
+                <section class="panel"><div class="panel-head"><h2>升级规则</h2></div><div class="panel-body"><p class="page-sub" style="margin-top:0">同一教训在 3 个不同日期出现后，只生成规则升级子目标，并走正常 PR 与验收流程。</p></div></section>
+              </div>
+            </div>
+          </section>
+
+          <!-- Settings -->
+          <section class="view" id="view-settings" aria-labelledby="settings-title">
+            <div class="page-head"><div class="page-head-copy"><h1 id="settings-title">项目设置</h1><p class="page-sub">控制自动化边界、RSI 节奏和夜间学习。模式升级前展示最近证据与风险规则。</p></div><div class="head-actions"><span class="badge success">受信插件</span></div></div>
+            <div class="settings-grid">
+              <section class="panel" aria-label="设置表单">
+                <form id="settings-form">
+                  <div class="form-section"><h2>项目</h2><p class="form-section-copy">首版只调度一个项目；同一项目同时只有一个实施任务。</p><div class="field-grid"><div class="field full"><label for="repo-path">仓库路径</label><input id="repo-path" value="/home/alex/codes/goal-agent-plugin"></div><div class="field"><label for="branch">默认分支</label><input id="branch" value="main"></div><div class="field"><label for="provider">提供方 / 模型</label><input id="provider" value="Paseo configured provider"></div></div></div>
+                  <div class="form-section"><h2>自动化模式</h2><p class="form-section-copy">高风险动作在三种模式下都需要人工授权。</p><div class="segmented" role="group" aria-label="自动化模式"><button class="segment" type="button" aria-pressed="false">observe</button><button class="segment" type="button" aria-pressed="false">propose</button><button class="segment" type="button" aria-pressed="true">auto-low-risk</button></div><div class="field-grid"><div class="field"><label for="veto">否决窗口（分钟）</label><input id="veto" value="60"></div><div class="field"><label for="merge">合并方式</label><select id="merge"><option>squash</option><option>merge</option><option>rebase</option></select></div></div></div>
+                  <div class="form-section"><h2>RSI 与夜间学习</h2><div class="field-grid"><div class="field"><label for="cooldown">RSI 冷却（分钟）</label><input id="cooldown" value="60"></div><div class="field"><label for="timezone">时区</label><input id="timezone" value="Asia/Shanghai"></div><div class="field"><label for="nightly">夜间任务时间</label><input id="nightly" value="03:00"></div><div class="field"><label for="profile">验收配置</label><input id="profile" value="default"></div></div></div>
+                  <div class="settings-actions"><button class="button ghost" type="button" data-toast="设置草稿已保留。">取消</button><button class="button primary" type="submit">保存设置</button></div>
+                </form>
+              </section>
+              <div class="stack">
+                <section class="panel"><div class="panel-head"><h2>信任边界</h2></div><div class="panel-body"><div class="safety-list"><div class="safety-item"><span class="safety-check">✓</span><span>只执行已确认规格或可信仓库配置中的 argv 命令。</span></div><div class="safety-item"><span class="safety-check">✓</span><span>不自动回答 Agent 权限请求。</span></div><div class="safety-item"><span class="safety-check">✓</span><span>不记录凭据，证据输出默认脱敏。</span></div><div class="safety-item"><span class="safety-check">✓</span><span>高风险、验收争议和产品歧义必须人工处理。</span></div></div></div></section>
+                <section class="panel"><div class="panel-head"><h2>模式升级提示</h2></div><div class="panel-body"><p class="page-sub" style="margin-top:0">最近 7 天：12 次合并，1 次人工拦截，2 次 Not run。建议保持 auto-low-risk，并先补齐真实使用检查。</p><button class="button small ghost" type="button" data-goto="evidence" style="margin-top:12px">查看证据</button></div></section>
+              </div>
+            </div>
+          </section>
+        </div>
+      </section>
+    </div>
+
+    <nav class="mobile-nav" aria-label="移动端导航">
+      <button type="button" data-view="overview" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="4" rx="1.5"/><rect x="14" y="11" width="7" height="10" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>驾驶舱</button>
+      <button type="button" data-view="goals"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1"/></svg>目标</button>
+      <button type="button" data-view="execution"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m8 7-5 5 5 5"/><path d="m16 7 5 5-5 5"/><path d="m14 4-4 16"/></svg>执行</button>
+      <button type="button" data-view="evidence"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3 4.5 6v5.5c0 4.4 3.2 7.7 7.5 9.5 4.3-1.8 7.5-5.1 7.5-9.5V6z"/><path d="m8.5 12 2.3 2.3 4.8-5"/></svg>验收</button>
+      <button type="button" data-view="learning"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20 13a8 8 0 1 1-9-9 6.5 6.5 0 0 0 9 9Z"/></svg>学习</button>
+      <button type="button" data-view="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1A1.7 1.7 0 0 0 9 4.6 1.7 1.7 0 0 0 10 3V2.8h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z"/></svg>设置</button>
+    </nav>
+  </main>
+
+  <dialog id="create-dialog" aria-labelledby="create-title">
+    <div class="dialog-head"><div><h2 id="create-title">创建目标</h2><p>先描述你希望发生的变化。Agent 会澄清、复述并生成规格，确认前不会开始实现。</p></div></div>
+    <div class="dialog-body"><div class="field"><label for="goal-input">目标描述</label><textarea id="goal-input" placeholder="例如：让目标列表支持按状态筛选，刷新后保留筛选条件。"></textarea></div><div class="field"><label for="goal-source">来源</label><select id="goal-source"><option>手动输入</option><option>GitHub issue</option><option>本地文档</option></select></div></div>
+    <div class="dialog-foot"><button class="button ghost" type="button" data-close-dialog>取消</button><button class="button primary" type="button" data-toast="目标已创建，Agent 开始澄清。">开始澄清</button></div>
+  </dialog>
+
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title">
+    <div class="dialog-head"><div><h2 id="confirm-title">确认目标规格</h2><p>确认后规格哈希会被固定。任何变化都需要新 revision 并重新确认。</p></div></div>
+    <div class="dialog-body"><div class="contract-banner"><div class="contract-banner-copy"><div class="contract-title">增加目标证据的 CSV 导出</div><div class="contract-sub">spec r1 · 低风险 · 3 条验收标准</div></div></div><div class="spec-block"><div class="spec-label">Agent 复述</div><div class="spec-text">你希望把当前目标的验收证据导出为 CSV，包含检查名称、状态、HEAD 和 Not run 原因。</div></div><div class="spec-block"><div class="spec-label">验收标准</div><ul class="spec-list"><li>导出包含 passed、failed、not_run 三种状态。</li><li>Not run 必须包含原因。</li><li>导出内容绑定当前 run 的 HEAD。</li></ul></div><div class="spec-block"><div class="spec-label">假设</div><ul class="spec-list"><li>复用现有证据快照，不新增后端存储。</li><li>只导出当前目标，不导出全部项目。</li></ul></div></div>
+    <div class="dialog-foot"><button class="button danger" type="button" data-toast="规格已拒绝，目标不会进入实施。">拒绝</button><button class="button ghost" type="button" data-toast="已记录修改请求，Agent 将生成新 revision。">请求修改</button><button class="button success" type="button" data-toast="规格已确认，调度器可以开始实施。">确认规格</button></div>
+  </dialog>
+
+  <dialog id="risk-dialog" aria-labelledby="risk-title">
+    <div class="dialog-head"><div><h2 id="risk-title">审查风险授权</h2><p>认证与权限路径属于高风险。授权只覆盖当前目标与明确范围。</p></div></div>
+    <div class="dialog-body"><div class="gate-note"><span class="dot danger" style="margin-top:5px"></span><div class="gate-note-copy"><strong>自动合并已停止。</strong> Agent 请求修改认证中间件，并等待新的工具权限。</div></div><div class="field"><label for="risk-reason">授权或拒绝原因</label><textarea id="risk-reason" placeholder="说明允许的范围、限制和理由…"></textarea></div><div class="spec-block"><div class="spec-label">影响路径</div><div class="path-list"><span class="path-chip">server/auth/**</span><span class="path-chip">server/permission/**</span></div></div></div>
+    <div class="dialog-foot"><button class="button danger" type="button" data-toast="风险授权已拒绝，目标保持阻塞。">拒绝</button><button class="button success" type="button" data-toast="风险授权已记录，流水线将继续并保留审计。">批准当前范围</button></div>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    const labels = { overview: "驾驶舱", goals: "目标", execution: "执行", evidence: "验收", learning: "RSI 与学习", settings: "设置" };
+    const toast = document.getElementById("toast");
+    const themeToggle = document.getElementById("theme-toggle");
+    const themeIcon = document.getElementById("theme-icon");
+    function setAppearance(appearance) {
+      document.documentElement.dataset.appearance = appearance;
+      document.querySelector('meta[name="theme-color"]').content = appearance === "dark" ? "#101217" : "#f6f6f3";
+      themeIcon.innerHTML = appearance === "dark"
+        ? '<path d="M20 13a8 8 0 1 1-9-9 6.5 6.5 0 0 0 9 9Z"/>'
+        : '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>';
+      themeToggle.setAttribute("aria-label", appearance === "dark" ? "切换到 Paseo 浅色主题" : "切换到 Paseo 深色主题");
+    }
+    themeToggle.addEventListener("click", () => setAppearance(document.documentElement.dataset.appearance === "dark" ? "light" : "dark"));
+    let toastTimer;
+    function showToast(message) {
+      toast.textContent = message;
+      toast.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toast.classList.remove("show"), 2600);
+    }
+    function setView(view) {
+      document.querySelectorAll(".view").forEach((node) => node.classList.toggle("active", node.id === `view-${view}`));
+      document.querySelectorAll("[data-view]").forEach((node) => {
+        if (node.getAttribute("data-view") === view) node.setAttribute("aria-current", "page");
+        else node.removeAttribute("aria-current");
+      });
+      document.getElementById("breadcrumb-current").textContent = labels[view];
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+    document.querySelectorAll("[data-view]").forEach((button) => button.addEventListener("click", () => setView(button.dataset.view)));
+    document.querySelectorAll("[data-goto]").forEach((button) => button.addEventListener("click", () => setView(button.dataset.goto)));
+    document.querySelectorAll("[data-toast]").forEach((button) => button.addEventListener("click", () => showToast(button.dataset.toast)));
+
+    const createDialog = document.getElementById("create-dialog");
+    const confirmDialog = document.getElementById("confirm-dialog");
+    const riskDialog = document.getElementById("risk-dialog");
+    document.querySelectorAll("[data-open-create]").forEach((button) => button.addEventListener("click", () => createDialog.showModal()));
+    document.querySelectorAll("[data-open-confirm]").forEach((button) => button.addEventListener("click", () => confirmDialog.showModal()));
+    document.querySelectorAll("[data-open-risk]").forEach((button) => button.addEventListener("click", () => riskDialog.showModal()));
+    document.querySelectorAll("[data-close-dialog]").forEach((button) => button.addEventListener("click", () => button.closest("dialog").close()));
+    document.querySelectorAll("dialog").forEach((dialog) => dialog.addEventListener("click", (event) => { if (event.target === dialog) dialog.close(); }));
+
+    document.querySelectorAll(".detail-tab").forEach((tab) => tab.addEventListener("click", () => {
+      document.querySelectorAll(".detail-tab").forEach((node) => node.setAttribute("aria-selected", String(node === tab)));
+      document.querySelectorAll(".detail-pane").forEach((pane) => pane.classList.toggle("active", pane.id === `pane-${tab.dataset.pane}`));
+    }));
+
+    const indexCopy = {
+      filter: ["让目标列表支持按状态筛选", "执行中", "product", "用户可以在目标页按状态筛选，并保留当前筛选条件。"],
+      export: ["增加目标证据的 CSV 导出", "待确认", "product", "把当前目标的验收证据导出为 CSV，包含状态、HEAD 和 Not run 原因。"],
+      auth: ["重构认证中间件", "阻塞", "maintenance", "重构认证中间件，需要人工风险授权与权限处理。"],
+      timezone: ["修复夜间任务跨时区计算", "已合并", "maintenance", "夜间任务按项目时区计算日期键，并覆盖夏令时边界。"]
+    };
+    document.querySelectorAll("[data-index]").forEach((button) => button.addEventListener("click", () => {
+      document.querySelectorAll("[data-index]").forEach((node) => node.classList.toggle("active", node === button));
+      const [title, status, kind, summary] = indexCopy[button.dataset.index];
+      document.getElementById("goal-detail-title").textContent = title;
+      document.querySelector("#view-goals .goal-summary").textContent = summary;
+      const kicker = document.querySelector("#view-goals .goal-kicker");
+      kicker.innerHTML = `<span>goal_${button.dataset.index}</span><span>·</span><span>${kind}</span><span class="badge ${status === "已合并" ? "success" : status === "阻塞" ? "danger" : status === "待确认" ? "warning" : "primary"}">${status}</span>`;
+    }));
+
+    const pauseButton = document.getElementById("pause-goal");
+    pauseButton.addEventListener("click", () => {
+      const paused = pauseButton.textContent === "暂停";
+      pauseButton.textContent = paused ? "恢复" : "暂停";
+      pauseButton.classList.toggle("danger", paused);
+      pauseButton.classList.toggle("success", !paused);
+      showToast(paused ? "目标已暂停，当前执行会在安全点停止。" : "目标已恢复，调度器将继续当前流程。");
+    });
+    document.getElementById("stop-execution").addEventListener("click", () => showToast("已请求停止执行；系统会保存当前 HEAD 与证据。"));
+
+    document.querySelectorAll(".segment").forEach((segment) => segment.addEventListener("click", () => {
+      segment.parentElement.querySelectorAll(".segment").forEach((node) => node.setAttribute("aria-pressed", String(node === segment)));
+    }));
+    document.getElementById("settings-form").addEventListener("submit", (event) => { event.preventDefault(); showToast("设置已保存。变更会写入审计记录。"); });
+  </script>
+</body>
+</html>
