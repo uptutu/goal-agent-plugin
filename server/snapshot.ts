@@ -2,7 +2,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 import type { EventRow, EvidenceRow, ExecutionRow, GoalSnapshot, LessonRow, NightlyReportRow, RunSummary } from "../shared/snapshot";
-import type { ClarificationMessage } from "../shared/model";
+import type { ClarificationMessage, ClarificationQuestionnaire, ClarificationAnswer, GoalUnderstanding } from "../shared/model";
 import { RsiPolicySchema, type MaintenanceRun, type MemoryRecord, type PolicySuggestion, type RsiOpportunity, type RsiPolicy, type RsiReport, type SkillProposal } from "../shared/rsi-model";
 import { DomainError } from "./errors";
 
@@ -57,6 +57,10 @@ type StoredGoal = {
   clarificationQuestions?: string[];
   clarificationAnswers?: string[];
   clarificationMessages?: ClarificationMessage[];
+  questionnaire?: ClarificationQuestionnaire;
+  questionnaireAnswers?: ClarificationAnswer[];
+  clarificationPhase?: "idle" | "generating" | "answering" | "understanding" | "ready" | "blocked";
+  goalUnderstanding?: GoalUnderstanding;
   riskLevel?: "low" | "medium" | "high";
   kind?: "product" | "rsi" | "maintenance";
   mergedAt?: string;
@@ -151,6 +155,9 @@ export function readSnapshot(options: { stateDir?: string; globalMemoryDir?: str
     clarificationQuestions: goal.clarificationQuestions ?? [],
     clarificationAnswers: goal.clarificationAnswers ?? [],
     clarificationMessages: goal.clarificationMessages ?? [],
+    questionnaire: goal.questionnaire, questionnaireAnswers: goal.questionnaireAnswers ?? [],
+    clarificationPhase: goal.clarificationPhase ?? "idle",
+    goalUnderstanding: goal.goalUnderstanding,
     riskLevel: goal.riskLevel ?? "low",
     kind: goal.kind ?? "product",
     mergedAt: goal.mergedAt ?? null,

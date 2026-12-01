@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { GoalRecordSchema, type GoalRecord, type GoalSpec, type StoredEvent } from "../../shared/model";
+import { GoalRecordSchema, type ClarificationAnswer, type GoalRecord, type GoalSpec, type GoalUnderstanding, type StoredEvent } from "../../shared/model";
 import { DomainError } from "../errors";
 import { StateStore } from "../state/store";
 import { transitionGoal } from "./lifecycle";
@@ -64,15 +64,25 @@ export class GoalService {
     if (goal.status !== "clarifying") throw new DomainError("INVALID_TRANSITION", "Only clarifying goals can receive proposals");
     const next = transitionGoal(goal, { type: "set", status: "awaiting-confirmation" });
     next.pendingSpec = spec;
+    if (goal.questionnaire) {
+      next.goalUnderstanding = { restatement: goal.restatement ?? spec.title, spec, assumptions: goal.assumptions };
+      next.clarificationPhase = "ready";
+    }
     await this.store.write("goals", goalId, next);
     await this.audit("goal.propose", goalId, "ok", { assumption: "Proposal awaits explicit user confirmation" }, "goal-agent");
     return next;
   }
 
-  async confirm(goalId: string, spec: GoalSpec, actor: StoredEvent["actor"] = "paseo-client", reason?: string): Promise<GoalRecord> {
+  async confirm(goalId: string, spec: GoalSpec, actor: StoredEvent["actor"] = "paseo-client", reason?: string, understanding?: Pick<GoalUnderstanding, "restatement" | "assumptions">): Promise<GoalRecord> {
     const goal = await this.get(goalId);
     const next = transitionGoal(goal, { type: "confirm", spec });
     delete next.pendingSpec;
+    if (understanding) {
+      next.restatement = understanding.restatement.trim();
+      next.assumptions = understanding.assumptions.map((item) => item.trim()).filter(Boolean);
+    }
+    next.goalUnderstanding = { restatement: next.restatement ?? spec.title, spec, assumptions: next.assumptions };
+    next.clarificationPhase = "ready";
     await this.store.write("goals", goalId, next);
     await this.audit("goal.confirm", goalId, "ok", { specHash: next.specHash, specRevision: next.specRevision, ...(reason ? { reason } : {}) }, actor);
     return next;
@@ -109,9 +119,37 @@ export class GoalService {
   async requestChanges(goalId: string): Promise<GoalRecord> {
     const goal = await this.get(goalId);
     if (goal.status !== "awaiting-confirmation") throw new DomainError("INVALID_TRANSITION", "Only awaiting-confirmation goals can request changes");
-    const next = { ...goal, status: "clarifying" as const, pendingSpec: undefined };
+    const next = { ...goal, status: "clarifying" as const, pendingSpec: undefined, goalUnderstanding: undefined, clarificationPhase: goal.questionnaire ? "answering" as const : "idle" as const };
     await this.store.write("goals", goalId, next);
     await this.audit("goal.requestChanges", goalId);
+    return next;
+  }
+
+  async saveQuestionnaireAnswers(goalId: string, answers: ClarificationAnswer[]): Promise<GoalRecord> {
+    const goal = await this.get(goalId);
+    if (goal.status !== "clarifying" || !goal.questionnaire) throw new DomainError("INVALID_TRANSITION", "Goal is not accepting questionnaire answers");
+    const next = { ...goal, questionnaireAnswers: answers, clarificationPhase: "answering" as const };
+    await this.store.write("goals", goalId, next);
+    await this.audit("goal.saveQuestionnaireAnswers", goalId, "ok", { questionCount: answers.length });
+    return next;
+  }
+
+  async saveQuestionnaireDraft(goalId: string, answers: ClarificationAnswer[]): Promise<GoalRecord> {
+    const goal = await this.get(goalId);
+    if (goal.status !== "clarifying" || !goal.questionnaire) throw new DomainError("INVALID_TRANSITION", "Goal is not accepting questionnaire answers");
+    const known = new Map(goal.questionnaire.questions.map((question) => [question.id, question]));
+    const seen = new Set<string>();
+    for (const answer of answers) {
+      const question = known.get(answer.questionId);
+      if (!question || seen.has(answer.questionId)) throw new DomainError("INVALID_ANSWERS", `Unknown or duplicate question: ${answer.questionId}`);
+      seen.add(answer.questionId);
+      if (answer.skipped && question.required) throw new DomainError("INVALID_ANSWERS", `Required question cannot be skipped: ${answer.questionId}`);
+      const options = new Set(question.options.map((option) => option.id));
+      if (answer.selectedOptionIds.some((id) => !options.has(id))) throw new DomainError("INVALID_ANSWERS", `Unknown option for question ${answer.questionId}`);
+      if (answer.selectedOptionIds.length > 1 && question.kind === "single") throw new DomainError("INVALID_ANSWERS", `Single-choice question has multiple selections: ${answer.questionId}`);
+    }
+    const next = { ...goal, questionnaireAnswers: goal.questionnaire.questions.map((question) => answers.find((answer) => answer.questionId === question.id) ?? { questionId: question.id, selectedOptionIds: [], customResponse: "", skipped: !question.required }) };
+    await this.store.write("goals", goalId, next);
     return next;
   }
 

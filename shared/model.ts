@@ -26,6 +26,34 @@ export const GoalSpecSchema = z.object({
   requiredEvidence: z.array(z.string()), manualApprovalTriggers: z.array(z.string()),
 });
 export type GoalSpec = z.infer<typeof GoalSpecSchema>;
+export const ClarificationOptionSchema = z.object({
+  id: z.string().min(1), label: z.string().min(1),
+  benefits: z.string().min(1), costs: z.string().min(1), risks: z.string().min(1),
+});
+export type ClarificationOption = z.infer<typeof ClarificationOptionSchema>;
+export const ClarificationQuestionSchema = z.object({
+  id: z.string().min(1), title: z.string().min(1), firstPrinciples: z.string().min(1),
+  decisionImpact: z.string().min(1), kind: z.enum(["single", "multiple", "text"]),
+  options: z.array(ClarificationOptionSchema).min(2), recommendedOptionId: z.string().nullable(),
+  recommendationReason: z.string().min(1), reversibility: z.enum(["easy", "moderate", "hard"]),
+  required: z.boolean().default(true),
+}).refine((question) => question.recommendedOptionId === null || question.options.some((option) => option.id === question.recommendedOptionId), {
+  message: "Recommended option must reference an existing option",
+});
+export type ClarificationQuestion = z.infer<typeof ClarificationQuestionSchema>;
+export const ClarificationQuestionnaireSchema = z.object({
+  schemaVersion: z.literal(1), questions: z.array(ClarificationQuestionSchema).min(1).max(12),
+});
+export type ClarificationQuestionnaire = z.infer<typeof ClarificationQuestionnaireSchema>;
+export const ClarificationAnswerSchema = z.object({
+  questionId: z.string().min(1), selectedOptionIds: z.array(z.string()).default([]),
+  customResponse: z.string().default(""), skipped: z.boolean().default(false),
+});
+export type ClarificationAnswer = z.infer<typeof ClarificationAnswerSchema>;
+export const GoalUnderstandingSchema = z.object({
+  restatement: z.string().min(1), spec: GoalSpecSchema, assumptions: z.array(z.string()),
+});
+export type GoalUnderstanding = z.infer<typeof GoalUnderstandingSchema>;
 export const ClarificationMessageSchema = z.object({
   id: z.string().min(1),
   role: z.enum(["user", "agent"]),
@@ -46,6 +74,9 @@ export const GoalRecordSchema = z.object({
   resumeStatus: GoalStatusSchema.optional(), pendingSpec: GoalSpecSchema.optional(),
   clarificationAnswers: z.array(z.string()).default([]), lastClarificationAnswer: z.string().optional(),
   clarificationQuestions: z.array(z.string()).default([]), clarificationMessages: z.array(ClarificationMessageSchema).default([]),
+  questionnaire: ClarificationQuestionnaireSchema.optional(), questionnaireAnswers: z.array(ClarificationAnswerSchema).default([]),
+  clarificationPhase: z.enum(["idle", "generating", "answering", "understanding", "ready", "blocked"]).default("idle"),
+  clarificationRequestId: z.string().optional(), goalUnderstanding: GoalUnderstandingSchema.optional(),
   restatement: z.string().optional(), assumptions: z.array(z.string()).default([]),
   riskApproval: z.object({ decision: z.enum(["approve", "reject"]), reason: z.string(), at: iso }).optional(),
 });

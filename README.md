@@ -51,6 +51,12 @@ The console supports creating goals, answering clarification, confirming specifi
 canceling, risk decisions, execution status, evidence (`Not run` included), nightly reports, lessons, and
 operational settings. `stateDir` changes require the settings CLI and a plugin reload.
 
+Clarification uses a single questionnaire round. Every question is derived from first principles and includes
+its decision impact, option benefits/costs/risks, a recommendation with rationale, reversibility, and a custom
+answer field. Answers are submitted together so the Agent is called once to produce an editable goal
+understanding. The user can save answer drafts without calling the Agent, edit the restatement, assumptions,
+scope and acceptance criteria, and explicitly confirm before the specification hash is pinned and execution starts.
+
 ## Safety invariants
 
 - No implementation starts before `clarifying → awaiting-confirmation → approved`.

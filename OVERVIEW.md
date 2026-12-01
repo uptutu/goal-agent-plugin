@@ -7,6 +7,8 @@ overview, goals, execution, acceptance, RSI/learning, and settings.
   lessons, nightly reports, approvals, RSI reports, opportunities, project/global memory, skill proposals,
   policy suggestions, maintenance runs, RSI state, and operational metrics.
 - Goal RPCs: create, answer clarification, propose, confirm, pause/resume/cancel/reject, and risk decision.
+- Questionnaire RPCs: save an answer draft without a model call, or submit the complete validated answer set
+  for one understanding call. Confirmation accepts the user-edited restatement and assumptions with the spec.
 - Settings RPCs: read and optimistic save of operational project settings.
 - User mutations are audited as `paseo-client`; scheduler and delivery mutations are audited as `goal-agent`.
 - There is no arbitrary shell RPC and no permission-response RPC.

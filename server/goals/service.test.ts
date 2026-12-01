@@ -59,4 +59,30 @@ describe("GoalService", () => {
     const goal = await service.create({ projectId: "project_1", rawInput: "Add export" });
     await expect(service.approveRisk(goal.id, "approve", "looks safe")).rejects.toThrow(/blocked/i);
   });
+  it("persists a batch draft without approving or invoking the agent", async () => {
+    const goal = await service.create({ projectId: "project_1", rawInput: "Add export" });
+    const questionnaire = { schemaVersion: 1 as const, questions: [{ id: "q1", title: "Format?", firstPrinciples: "Interoperability", decisionImpact: "Changes export", kind: "single" as const, options: [{ id: "csv", label: "CSV", benefits: "Simple", costs: "No types", risks: "Limited" }, { id: "json", label: "JSON", benefits: "Typed", costs: "Complex", risks: "Limited" }], recommendedOptionId: "csv", recommendationReason: "Simple first", reversibility: "easy" as const, required: true }] };
+    await store.write("goals", goal.id, { ...goal, questionnaire, clarificationPhase: "answering" });
+    const answers = [{ questionId: "q1", selectedOptionIds: ["json"], customResponse: "JSON", skipped: false }];
+    expect((await service.saveQuestionnaireDraft(goal.id, answers)).status).toBe("clarifying");
+    expect((await service.get(goal.id)).questionnaireAnswers).toEqual(answers);
+    expect((await store.list<StoredEvent>("events")).some((event) => event.action === "goal.saveQuestionnaireAnswers")).toBe(false);
+  });
+  it("keeps user-edited understanding with the confirmed spec hash", async () => {
+    const goal = await service.create({ projectId: "project_1", rawInput: "Add export" });
+    await service.propose(goal.id, spec);
+    const edited = { ...spec, title: "Edited export" };
+    const confirmed = await service.confirm(goal.id, edited, "paseo-client", undefined, { restatement: "My edited understanding", assumptions: ["No XML"] });
+    expect(confirmed.restatement).toBe("My edited understanding");
+    expect(confirmed.assumptions).toEqual(["No XML"]);
+    expect(confirmed.goalUnderstanding?.spec.title).toBe("Edited export");
+    expect(confirmed.specHash).toMatch(/^[a-f0-9]{64}$/);
+  });
+  it("returns a ready understanding to the existing questionnaire for explicit rework", async () => {
+    const goal = await service.create({ projectId: "project_1", rawInput: "Add export" });
+    await service.propose(goal.id, spec);
+    const reworked = await service.requestChanges(goal.id);
+    expect(reworked.status).toBe("clarifying");
+    expect(reworked.goalUnderstanding).toBeUndefined();
+  });
 });

@@ -5,13 +5,13 @@ import type { GoalRecord, GoalSpec, ProjectConfig } from "./shared/model";
 import { ProjectConfigSchema } from "./shared/model";
 import { stateSettings } from "./shared/settings";
 import { goalSnapshotRpc } from "./shared/snapshot";
-import { goalCreateRpc, goalAnswerRpc, goalConfirmRpc, goalActionRpc, goalProposeRpc, riskApprovalRpc } from "./shared/rpc";
+import { goalCreateRpc, goalAnswerRpc, goalConfirmRpc, goalActionRpc, goalProposeRpc, goalQuestionnaireRpc, goalQuestionnaireDraftRpc, riskApprovalRpc } from "./shared/rpc";
 import { settingsReadRpc, settingsSaveRpc } from "./shared/settings-rpc";
 import { readSnapshot } from "./server/snapshot";
 import { StateStore, resolveStateDir } from "./server/state/store";
 import { migrateLegacyState } from "./server/state/migrations";
 import { GoalService } from "./server/goals/service";
-import { buildClarificationPrompt, parseClarificationResponse } from "./server/goals/clarification";
+import { buildClarificationPrompt, buildUnderstandingPrompt, parseClarificationResponse, validateQuestionnaireAnswers } from "./server/goals/clarification";
 import { transitionGoal } from "./server/goals/lifecycle";
 import { Scheduler } from "./server/scheduler";
 import { PaseoExecutor } from "./server/execution/paseo";
@@ -157,10 +157,20 @@ export default function contribute(server: PluginServerContext) {
   server.handle(goalAnswerRpc, async (input) => {
     const { goals: service } = requireState();
     const goal = await service.answerClarification(input.goalId, input.answer);
-    void clarify(goal);
+    await clarify(goal);
     return goal;
   });
-  server.handle(goalConfirmRpc, async (input) => requireState().goals.confirm(input.goalId, input.spec));
+  server.handle(goalQuestionnaireRpc, async (input) => {
+    const { goals: service } = requireState();
+    const goal = await service.get(input.goalId);
+    if (!goal.questionnaire) throw new DomainError("INVALID_TRANSITION", "Questionnaire is not ready");
+    validateQuestionnaireAnswers(goal.questionnaire, input.answers);
+    await service.saveQuestionnaireAnswers(input.goalId, input.answers);
+    await clarify(goal, input.answers);
+    return service.get(input.goalId);
+  });
+  server.handle(goalQuestionnaireDraftRpc, async (input) => requireState().goals.saveQuestionnaireDraft(input.goalId, input.answers));
+  server.handle(goalConfirmRpc, async (input) => requireState().goals.confirm(input.goalId, input.spec, "paseo-client", undefined, { restatement: input.restatement ?? input.spec.title, assumptions: input.assumptions ?? [] }));
   server.handle(goalProposeRpc, async (input) => requireState().goals.propose(input.goalId, input.spec));
   server.handle(goalActionRpc, async (input) => {
     const service = requireState().goals;
@@ -176,31 +186,46 @@ export default function contribute(server: PluginServerContext) {
     return goal;
   });
 
-  async function clarify(initial: GoalRecord): Promise<void> {
+  async function clarify(initial: GoalRecord, answers?: GoalRecord["questionnaireAnswers"]): Promise<void> {
     if (!store || !currentProject || currentProject.automationMode === "observe") return;
+    const requestId = randomUUID();
+    const phase = answers ? "understanding" as const : "generating" as const;
+    const claimed = await store.compareAndSwap<GoalRecord>("goals", initial.id, (current) => current?.status === "clarifying" && current?.clarificationPhase !== "generating" && current?.clarificationPhase !== "understanding", { ...initial, clarificationPhase: phase, clarificationRequestId: requestId });
+    if (!claimed) return;
     try {
-      const output = await runPrompt(paseo!, { cwd: currentProject.repoPath, provider: currentProject.provider, title: `Clarify ${initial.id}`, prompt: buildClarificationPrompt(initial, currentProject.repoPath) });
+      const source = { ...initial, questionnaireAnswers: answers ?? initial.questionnaireAnswers, clarificationPhase: phase, clarificationRequestId: requestId };
+      const output = await runPrompt(paseo!, { cwd: currentProject.repoPath, provider: currentProject.provider, title: `Clarify ${initial.id}`, prompt: answers && source.questionnaire ? buildUnderstandingPrompt(source, source.questionnaire) : buildClarificationPrompt(source, currentProject.repoPath) });
       const response = parseClarificationResponse(output);
+      const current = await store.read<GoalRecord>("goals", initial.id);
+      if (!current || current.clarificationRequestId !== requestId || ["awaiting-confirmation", "rejected", "canceled"].includes(current.status)) return;
       if (response.kind === "proposal") {
         await goals!.propose(initial.id, response.spec);
         const proposed = await goals!.get(initial.id);
         await store.write("goals", initial.id, {
           ...proposed,
+          clarificationPhase: "ready",
           restatement: response.restatement,
           assumptions: response.assumptions,
           clarificationMessages: [...(proposed.clarificationMessages ?? []), { id: randomUUID(), role: "agent", text: response.restatement, at: new Date().toISOString(), specRevision: proposed.specRevision }],
         });
-      } else {
+      } else if (response.kind === "questions") {
         const questioned = await goals!.get(initial.id);
         await store.write("goals", initial.id, {
           ...questioned,
+          clarificationPhase: "answering",
           clarificationQuestions: response.questions,
           clarificationMessages: [...(questioned.clarificationMessages ?? []), { id: randomUUID(), role: "agent", text: response.questions.join("\n"), at: new Date().toISOString(), specRevision: questioned.specRevision }],
+        });
+      } else {
+        await store.write("goals", initial.id, {
+          ...current, questionnaire: response.questionnaire, questionnaireAnswers: [], clarificationPhase: "answering",
+          clarificationMessages: [...(current.clarificationMessages ?? []), { id: randomUUID(), role: "agent", text: `Questionnaire: ${response.questionnaire.questions.map((question) => `${question.id}: ${question.title}`).join(" | ")}`, at: new Date().toISOString(), specRevision: current.specRevision }],
         });
       }
     } catch (error) {
       const goal = await goals!.get(initial.id);
-      if (!["awaiting-confirmation", "rejected", "canceled"].includes(goal.status)) {
+      if (!["awaiting-confirmation", "rejected", "canceled"].includes(goal.status) && goal.clarificationRequestId === requestId) {
+        await store.write("goals", goal.id, { ...goal, clarificationPhase: "blocked" });
         await store.write("goals", goal.id, transitionGoal(goal, { type: "block", reason: String(error) }));
       }
     }

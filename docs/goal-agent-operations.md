@@ -38,6 +38,21 @@ Pause, resume, cancel, and risk decisions are available in the console. Permissi
 and produce an audit notification; the plugin never answers them. After handling the request in Paseo,
 approve the blocked goal to re-wait the same Agent and continue verification.
 
+## Questionnaire alignment
+
+The clarification Agent returns the complete questionnaire in one response. The server rejects missing
+first-principles rationale, option comparisons, recommendation reasons, invalid recommended options, and
+duplicate IDs. Choice questions have at least two options; text questions also show two illustrative options
+and require a custom answer. Recommended options are prefilled, but the user can select alternatives or skip
+optional questions.
+
+Submitting the questionnaire validates every answer and makes one Agent call with the original goal,
+questionnaire and all answers. `Save questionnaire draft` persists answers without invoking the Agent.
+The resulting understanding opens in an editable confirmation view covering the restatement, assumptions,
+acceptance criteria, non-goals, constraints, paths and approval triggers. Only `Confirm and start` persists
+the edited spec and pins its hash. `Understanding is incorrect` returns to the existing questionnaire for
+another explicit submission; it does not generate a new questionnaire automatically.
+
 ## Risk rules
 
 Authentication, permissions, payments, migrations, production configuration, `.env`, credentials, private

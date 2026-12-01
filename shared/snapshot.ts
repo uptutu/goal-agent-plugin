@@ -1,6 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
-import { ClarificationMessageSchema } from "./model";
+import { ClarificationAnswerSchema, ClarificationMessageSchema, ClarificationQuestionnaireSchema, GoalUnderstandingSchema } from "./model";
 import { MaintenanceRunSchema, MemoryRecordSchema, PolicySuggestionSchema, RsiOpportunitySchema, RsiPolicySchema, RsiReportSchema, SkillProposalSchema } from "./rsi-model";
 
 // Read-only snapshot of the goal-agent state that lives beside the daemon home.
@@ -35,6 +35,9 @@ export const GoalRowSchema = z.object({
   clarificationQuestions: z.array(z.string()).default([]),
   clarificationAnswers: z.array(z.string()).default([]),
   clarificationMessages: z.array(ClarificationMessageSchema).default([]),
+  questionnaire: ClarificationQuestionnaireSchema.optional(), questionnaireAnswers: z.array(ClarificationAnswerSchema).default([]),
+  clarificationPhase: z.enum(["idle", "generating", "answering", "understanding", "ready", "blocked"]).default("idle"),
+  goalUnderstanding: GoalUnderstandingSchema.optional(),
   riskLevel: z.enum(["low", "medium", "high"]).default("low"),
   kind: z.enum(["product", "rsi", "maintenance"]).default("product"),
   mergedAt: z.string().nullable().default(null),

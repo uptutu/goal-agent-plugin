@@ -9,6 +9,7 @@ import { goalAnswerRpc } from "../shared/rpc";
 import { GoalDetail, GoalEvidence } from "./goal-composer";
 import { StatusBadge } from "./components";
 import type { GoalAgentTheme } from "./theme";
+import { GoalAlignment, GoalUnderstandingEditor } from "./goal-alignment-view";
 
 type Tab = "spec" | "conversation" | "activity";
 
@@ -34,8 +35,8 @@ export function GoalWorkspace({ goal, executions, evidence, events, onChanged, t
           </Pressable>
         ))}
       </View>
-      {tab === "spec" ? <GoalDetail goal={goal} onChanged={onChanged} theme={theme} /> : null}
-      {tab === "conversation" ? <ClarificationThread goal={goal} onChanged={onChanged} theme={theme} /> : null}
+      {tab === "spec" ? goal.status === "awaiting-confirmation" ? <GoalUnderstandingEditor goal={goal} onChanged={onChanged} theme={theme} /> : <GoalDetail goal={goal} onChanged={onChanged} theme={theme} /> : null}
+      {tab === "conversation" ? goal.status === "clarifying" && goal.questionnaire ? <GoalAlignment goal={goal} onChanged={onChanged} theme={theme} /> : <ClarificationThread goal={goal} onChanged={onChanged} theme={theme} /> : null}
       {tab === "activity" ? (
         <View style={styles.pane}>
           <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>Runs</Text>
