@@ -35,7 +35,7 @@ export function GoalsView({ data, theme, compact, selectedGoalId, onSelectGoal, 
         ))}
       </View>
       <View style={styles.workspaceHost}>
-        <GoalWorkspace goal={selected} executions={data.executions} evidence={data.evidence} events={data.events} onChanged={onChanged} theme={theme} />
+        <GoalWorkspace key={selected.id} goal={selected} executions={data.executions} evidence={data.evidence} events={data.events} onChanged={onChanged} theme={theme} />
       </View>
     </View>
   );

@@ -166,7 +166,8 @@ export default function contribute(server: PluginServerContext) {
     if (!goal.questionnaire) throw new DomainError("INVALID_TRANSITION", "Questionnaire is not ready");
     validateQuestionnaireAnswers(goal.questionnaire, input.answers);
     await service.saveQuestionnaireAnswers(input.goalId, input.answers);
-    await clarify(goal, input.answers);
+    const claimed = await clarify(goal, input.answers);
+    if (!claimed) throw new DomainError("GOAL_CHANGED", "Clarification is already running; reload before submitting again");
     return service.get(input.goalId);
   });
   server.handle(goalQuestionnaireDraftRpc, async (input) => requireState().goals.saveQuestionnaireDraft(input.goalId, input.answers));
@@ -182,53 +183,57 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(riskApprovalRpc, async (input) => {
     const goal = await requireState().goals.approveRisk(input.goalId, input.decision, input.reason);
-    if (goal.status === "clarifying") void clarify(goal);
+    if (goal.status === "clarifying" && goal.questionnaire && goal.questionnaireAnswers.length) await clarify(goal, goal.questionnaireAnswers);
+    else if (goal.status === "clarifying") void clarify(goal);
     return goal;
   });
 
-  async function clarify(initial: GoalRecord, answers?: GoalRecord["questionnaireAnswers"]): Promise<void> {
-    if (!store || !currentProject || currentProject.automationMode === "observe") return;
+  async function clarify(initial: GoalRecord, answers?: GoalRecord["questionnaireAnswers"]): Promise<boolean> {
+    if (!store || !currentProject || currentProject.automationMode === "observe") return false;
     const requestId = randomUUID();
     const phase = answers ? "understanding" as const : "generating" as const;
     const claimed = await store.compareAndSwap<GoalRecord>("goals", initial.id, (current) => current?.status === "clarifying" && current?.clarificationPhase !== "generating" && current?.clarificationPhase !== "understanding", { ...initial, clarificationPhase: phase, clarificationRequestId: requestId });
-    if (!claimed) return;
+    if (!claimed) return false;
     try {
       const source = { ...initial, questionnaireAnswers: answers ?? initial.questionnaireAnswers, clarificationPhase: phase, clarificationRequestId: requestId };
-      const output = await runPrompt(paseo!, { cwd: currentProject.repoPath, provider: currentProject.provider, title: `Clarify ${initial.id}`, prompt: answers && source.questionnaire ? buildUnderstandingPrompt(source, source.questionnaire) : buildClarificationPrompt(source, currentProject.repoPath) });
+      const understanding = Boolean(answers && source.questionnaire);
+      const output = await runPrompt(paseo!, { cwd: currentProject.repoPath, provider: currentProject.provider, title: `Clarify ${initial.id}`, prompt: understanding ? buildUnderstandingPrompt(source, source.questionnaire!) : buildClarificationPrompt(source, currentProject.repoPath) });
       const response = parseClarificationResponse(output);
       const current = await store.read<GoalRecord>("goals", initial.id);
-      if (!current || current.clarificationRequestId !== requestId || ["awaiting-confirmation", "rejected", "canceled"].includes(current.status)) return;
+      if (!current || current.clarificationRequestId !== requestId || ["awaiting-confirmation", "rejected", "canceled"].includes(current.status)) return true;
       if (response.kind === "proposal") {
-        await goals!.propose(initial.id, response.spec);
-        const proposed = await goals!.get(initial.id);
-        await store.write("goals", initial.id, {
-          ...proposed,
+        const next = transitionGoal(current, { type: "set", status: "awaiting-confirmation" });
+        next.pendingSpec = response.spec;
+        next.goalUnderstanding = { restatement: response.restatement, spec: response.spec, assumptions: response.assumptions };
+        const committed = await store.compareAndSwap<GoalRecord>("goals", initial.id, (stored) => stored?.status === "clarifying" && stored.clarificationRequestId === requestId, {
+          ...next,
           clarificationPhase: "ready",
           restatement: response.restatement,
           assumptions: response.assumptions,
-          clarificationMessages: [...(proposed.clarificationMessages ?? []), { id: randomUUID(), role: "agent", text: response.restatement, at: new Date().toISOString(), specRevision: proposed.specRevision }],
+          clarificationMessages: [...(current.clarificationMessages ?? []), { id: randomUUID(), role: "agent", text: response.restatement, at: new Date().toISOString(), specRevision: current.specRevision }],
         });
+        if (committed) await store.appendEvent({ schemaVersion: 1, id: randomUUID(), at: new Date().toISOString(), actor: "goal-agent", action: "goal.propose", goalId: initial.id, result: "ok", details: { assumption: "Proposal awaits explicit user confirmation" } });
       } else if (response.kind === "questions") {
-        const questioned = await goals!.get(initial.id);
-        await store.write("goals", initial.id, {
-          ...questioned,
+        await store.compareAndSwap<GoalRecord>("goals", initial.id, (stored) => stored?.status === "clarifying" && stored.clarificationRequestId === requestId, {
+          ...current,
           clarificationPhase: "answering",
           clarificationQuestions: response.questions,
-          clarificationMessages: [...(questioned.clarificationMessages ?? []), { id: randomUUID(), role: "agent", text: response.questions.join("\n"), at: new Date().toISOString(), specRevision: questioned.specRevision }],
+          clarificationMessages: [...(current.clarificationMessages ?? []), { id: randomUUID(), role: "agent", text: response.questions.join("\n"), at: new Date().toISOString(), specRevision: current.specRevision }],
         });
       } else {
-        await store.write("goals", initial.id, {
+        if (understanding) throw new DomainError("INVALID_SPEC", "Understanding must return a proposal, not another questionnaire");
+        await store.compareAndSwap<GoalRecord>("goals", initial.id, (stored) => stored?.status === "clarifying" && stored.clarificationRequestId === requestId, {
           ...current, questionnaire: response.questionnaire, questionnaireAnswers: [], clarificationPhase: "answering",
           clarificationMessages: [...(current.clarificationMessages ?? []), { id: randomUUID(), role: "agent", text: `Questionnaire: ${response.questionnaire.questions.map((question) => `${question.id}: ${question.title}`).join(" | ")}`, at: new Date().toISOString(), specRevision: current.specRevision }],
         });
       }
     } catch (error) {
       const goal = await goals!.get(initial.id);
-      if (!["awaiting-confirmation", "rejected", "canceled"].includes(goal.status) && goal.clarificationRequestId === requestId) {
-        await store.write("goals", goal.id, { ...goal, clarificationPhase: "blocked" });
-        await store.write("goals", goal.id, transitionGoal(goal, { type: "block", reason: String(error) }));
-      }
+      const blocked = transitionGoal(goal, { type: "block", reason: String(error) });
+      blocked.clarificationPhase = "blocked";
+      await store.compareAndSwap<GoalRecord>("goals", initial.id, (stored) => stored?.status === "clarifying" && stored.clarificationRequestId === requestId, blocked);
     }
+    return true;
   }
 
   async function boot(): Promise<void> {
