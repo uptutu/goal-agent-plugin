@@ -1,7 +1,8 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
-import type { EvidenceRow, ExecutionRow, GoalSnapshot, RunSummary } from "../shared/snapshot";
+import type { EventRow, EvidenceRow, ExecutionRow, GoalSnapshot, LessonRow, NightlyReportRow, RunSummary } from "../shared/snapshot";
+import type { ClarificationMessage } from "../shared/model";
 import { DomainError } from "./errors";
 
 /**
@@ -37,6 +38,7 @@ type StoredGoal = {
   source?: { kind?: string; number?: number };
   spec?: {
     goal?: string;
+    title?: string;
     acceptance_criteria?: Array<{
       id: string;
       criterion: string;
@@ -48,6 +50,16 @@ type StoredGoal = {
   specHash?: string;
   specRevision?: number;
   pendingSpec?: unknown;
+  rawInput?: string;
+  restatement?: string;
+  assumptions?: string[];
+  clarificationQuestions?: string[];
+  clarificationAnswers?: string[];
+  clarificationMessages?: ClarificationMessage[];
+  riskLevel?: "low" | "medium" | "high";
+  kind?: "product" | "rsi" | "maintenance";
+  mergedAt?: string;
+  resumeStatus?: string;
   blockedReason?: string;
   humanStopped?: boolean;
   createdAt?: string;
@@ -105,7 +117,7 @@ function toRunSummary(evidence: StoredEvidence): RunSummary {
 export function readSnapshot(options: { stateDir?: string } = {}): GoalSnapshot {
   const home = goalHome(options.stateDir);
   if (!home) return {
-    home: "", projectId: "project_1", goals: [], proposals: [], runs: [], evidence: [], executions: [], lessons: [], nightlyReports: [], approvals: [],
+    home: "", projectId: "project_1", goals: [], proposals: [], runs: [], evidence: [], executions: [], lessons: [], nightlyReports: [], approvals: [], events: [],
     rsiState: { nextScanAt: null, lastStatus: null, lastMergedAt: null },
     metrics: { builds: 0, merges: 0, proposals: 0, failedRuns: 0, averageMergeDurationMs: null, notRunChecks: 0 },
     loop: { running: false, pid: null, lastTickAt: null, lastIntakeAt: null, lastRsiAt: null, builds: 0, merges: 0, proposals: 0 }, readAt: new Date().toISOString(),
@@ -115,7 +127,7 @@ export function readSnapshot(options: { stateDir?: string } = {}): GoalSnapshot 
     id: goal.id,
     owner: goal.owner ?? null,
     status: goal.status,
-    title: goal.spec?.goal ?? goal.goalText ?? goal.id,
+    title: goal.spec?.goal ?? goal.spec?.title ?? goal.goalText ?? goal.id,
     source: goal.source?.kind ? `${goal.source.kind}#${goal.source.number ?? "?"}` : null,
     acceptance: (goal.spec?.acceptance_criteria ?? []).map((criterion) => ({
       id: criterion.id,
@@ -130,6 +142,17 @@ export function readSnapshot(options: { stateDir?: string } = {}): GoalSnapshot 
     specHash: goal.specHash ?? null,
     specRevision: goal.specRevision ?? 0,
     pendingSpec: goal.pendingSpec,
+    spec: goal.spec,
+    rawInput: goal.rawInput ?? goal.goalText ?? "",
+    restatement: goal.restatement ?? null,
+    assumptions: goal.assumptions ?? [],
+    clarificationQuestions: goal.clarificationQuestions ?? [],
+    clarificationAnswers: goal.clarificationAnswers ?? [],
+    clarificationMessages: goal.clarificationMessages ?? [],
+    riskLevel: goal.riskLevel ?? "low",
+    kind: goal.kind ?? "product",
+    mergedAt: goal.mergedAt ?? null,
+    resumeStatus: goal.resumeStatus ?? null,
     blockedReason: goal.blockedReason ?? null,
     humanStopped: goal.humanStopped ?? false,
   }));
@@ -165,8 +188,9 @@ export function readSnapshot(options: { stateDir?: string } = {}): GoalSnapshot 
 
   const evidence = readJsonDir<EvidenceRow>(join(home, "evidence"));
   const executions = readJsonDir<ExecutionRow>(join(home, "runs"));
-  const lessons = readJsonDir<unknown>(join(home, "lessons"));
-  const nightlyReports = readJsonDir<unknown>(join(home, "nightly"));
+  const lessons = readJsonDir<LessonRow>(join(home, "lessons"));
+  const nightlyReports = readJsonDir<NightlyReportRow>(join(home, "nightly"));
+  const events = readJsonDir<EventRow>(join(home, "events"));
   const approvals = readJsonDir<unknown>(join(home, "approvals"));
   const rsiRecords = readJsonDir<{ nextScanAt?: string; lastStatus?: string; lastMergedAt?: string }>(join(home, "rsi"));
   const currentRsi = rsiRecords.sort((a, b) => (b.nextScanAt ?? "").localeCompare(a.nextScanAt ?? ""))[0] ?? {};
@@ -184,6 +208,7 @@ export function readSnapshot(options: { stateDir?: string } = {}): GoalSnapshot 
     lessons,
     nightlyReports,
     approvals,
+    events,
     rsiState: { nextScanAt: currentRsi.nextScanAt ?? null, lastStatus: currentRsi.lastStatus ?? null, lastMergedAt: currentRsi.lastMergedAt ?? null },
     metrics: {
       builds: Number(loopState.builds ?? 0), merges: Number(loopState.merges ?? 0), proposals: Number(loopState.proposals ?? 0),

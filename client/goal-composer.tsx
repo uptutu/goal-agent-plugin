@@ -36,7 +36,7 @@ export function GoalComposer({ projectId, onGoalChanged, theme }: { projectId: s
         onPress={() => setOpen(true)}
         style={[styles.primaryButton, { backgroundColor: theme.colors.accent }]}
       >
-        <Icon name="Plus" size={15} color={theme.colors.onAccent} />
+        <Icon name="Plus" size={16} color={theme.colors.onAccent} />
         <Text style={[styles.primaryButtonText, { color: theme.colors.onAccent }]}>Create goal</Text>
       </Pressable>
       <Modal open={open} onOpenChange={setOpen} title="Create goal" icon={<Icon name="Target" size={18} color={theme.colors.accent} />}>
@@ -46,14 +46,14 @@ export function GoalComposer({ projectId, onGoalChanged, theme }: { projectId: s
             <TextInput
               value={rawInput}
               onChangeText={setRawInput}
-              placeholder="Describe the change you want to see"
+              placeholder="Describe the outcome"
               placeholderTextColor={theme.colors.muted}
               editable={!mutation.isPending}
               multiline
               accessibilityLabel="Desired outcome"
               style={[styles.input, { color: theme.colors.text, backgroundColor: theme.colors.control, borderColor: theme.colors.border }]}
             />
-            <Text style={[styles.help, { color: theme.colors.muted }]}>The agent will ask questions, restate the goal, and propose a specification. Nothing is implemented until you confirm it.</Text>
+            <Text style={[styles.help, { color: theme.colors.muted }]}>The agent will clarify the goal and propose a specification. Implementation starts only after confirmation.</Text>
             <View style={styles.actions}>
               <Pressable accessibilityRole="button" onPress={() => setOpen(false)} style={[styles.secondaryButton, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
                 <Text style={[styles.secondaryButtonText, { color: theme.colors.text }]}>Cancel</Text>
@@ -109,7 +109,7 @@ export function GoalDetail({ goal, onChanged, theme }: { goal: GoalRow; onChange
     onError: (error) => toast.error(String(error)),
   });
 
-  const spec = goal.pendingSpec as GoalSpec | undefined;
+  const spec = (goal.spec ?? goal.pendingSpec) as GoalSpec | undefined;
   const canPause = ["approved", "ready", "running", "verifying", "reviewing", "pr-open", "paused"].includes(goal.status);
   const isPaused = goal.status === "paused";
 
@@ -127,12 +127,19 @@ export function GoalDetail({ goal, onChanged, theme }: { goal: GoalRow; onChange
           <Text style={[styles.specText, { color: theme.colors.text }]}>{spec.desiredOutcome}</Text>
           <View style={styles.divider} />
           <Text style={[styles.label, { color: theme.colors.muted }]}>Acceptance</Text>
-          {spec.acceptanceCriteria.map((criterion) => (
+          {spec.acceptanceCriteria?.map((criterion) => (
             <View key={criterion.id} style={styles.criterion}>
-              <Icon name="CircleCheck" size={13} color={theme.colors.success} />
+              <Icon name="CircleCheck" size={16} color={theme.colors.success} />
               <Text style={[styles.specText, { color: theme.colors.text }]}>{criterion.description}</Text>
             </View>
           ))}
+          {spec.nonGoals?.length > 0 ? <><View style={styles.divider} /><Text style={[styles.label, { color: theme.colors.muted }]}>Non-goals</Text>{spec.nonGoals.map((item) => <Text key={item} style={[styles.specText, { color: theme.colors.muted }]}>• {item}</Text>)}</> : null}
+          {spec.constraints?.length > 0 ? <><View style={styles.divider} /><Text style={[styles.label, { color: theme.colors.muted }]}>Constraints</Text>{spec.constraints.map((item) => <Text key={item} style={[styles.specText, { color: theme.colors.muted }]}>• {item}</Text>)}</> : null}
+          <View style={styles.divider} />
+          <Text style={[styles.label, { color: theme.colors.muted }]}>Allowed paths</Text>
+          <Text style={[styles.specText, { color: theme.colors.muted }]}>{spec.allowedPaths?.join(", ") || "None specified"}</Text>
+          <Text style={[styles.label, { color: theme.colors.muted }]}>Forbidden paths</Text>
+          <Text style={[styles.specText, { color: theme.colors.muted }]}>{spec.forbiddenPaths?.join(", ") || "None specified"}</Text>
         </View>
       ) : null}
       <View style={styles.actions}>
@@ -193,7 +200,7 @@ export function GoalEvidence({ items, theme }: { items: Array<{ id: string; labe
         return (
           <View key={item.id} style={[styles.evidenceRow, { borderColor: theme.colors.border }]}>
             <View style={styles.evidenceHeading}>
-              <Icon name={item.status === "passed" ? "CircleCheck" : item.status === "failed" ? "CircleX" : "CircleAlert"} size={14} color={color} />
+              <Icon name={item.status === "passed" ? "CircleCheck" : item.status === "failed" ? "CircleX" : "CircleAlert"} size={16} color={color} />
               <Text style={[styles.evidenceLabel, { color: theme.colors.text }]}>{item.label}</Text>
               <Text style={[styles.evidenceStatus, { color }]}>{label}</Text>
             </View>
@@ -215,24 +222,24 @@ const styles = StyleSheet.create({
   dangerButtonText: { fontSize: 13, fontWeight: "600" },
   textButton: { minHeight: 44, justifyContent: "center", paddingHorizontal: 4 },
   form: { gap: 12 },
-  label: { fontSize: 12, fontWeight: "600" },
+  label: { fontSize: 12, fontWeight: "500" },
   input: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, padding: 12, fontSize: 14, minHeight: 48 },
   help: { fontSize: 12, lineHeight: 18 },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" },
   flexButton: { flex: 1 },
   detail: { gap: 12, marginTop: 12, width: "100%" },
   metaRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" },
-  meta: { fontSize: 11 },
+  meta: { fontSize: 12 },
   blocked: { fontSize: 13, lineHeight: 19 },
-  specCard: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, padding: 14, gap: 8 },
-  specTitle: { fontSize: 15, fontWeight: "600" },
+  specCard: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, padding: 16, gap: 12 },
+  specTitle: { fontSize: 16, fontWeight: "600" },
   specText: { fontSize: 13, lineHeight: 19 },
   divider: { height: StyleSheet.hairlineWidth, backgroundColor: "transparent", marginVertical: 4 },
   criterion: { flexDirection: "row", alignItems: "flex-start", gap: 7 },
-  riskForm: { gap: 10, width: "100%" },
-  evidenceList: { gap: 10 },
-  evidenceRow: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, padding: 12, gap: 6 },
+  riskForm: { gap: 12, width: "100%" },
+  evidenceList: { gap: 12 },
+  evidenceRow: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, padding: 16, gap: 8 },
   evidenceHeading: { flexDirection: "row", alignItems: "center", gap: 7 },
   evidenceLabel: { fontSize: 13, fontWeight: "600", flex: 1 },
-  evidenceStatus: { fontSize: 11, fontWeight: "600" },
+  evidenceStatus: { fontSize: 12, fontWeight: "600" },
 });

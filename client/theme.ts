@@ -37,7 +37,7 @@ export function createGoalAgentTheme(theme: PluginScreenProps["theme"]) {
       section: 16,
       body: 14,
       label: 12,
-      meta: 11,
+      meta: 12,
     },
   };
 }

@@ -26,6 +26,14 @@ export const GoalSpecSchema = z.object({
   requiredEvidence: z.array(z.string()), manualApprovalTriggers: z.array(z.string()),
 });
 export type GoalSpec = z.infer<typeof GoalSpecSchema>;
+export const ClarificationMessageSchema = z.object({
+  id: z.string().min(1),
+  role: z.enum(["user", "agent"]),
+  text: z.string().min(1),
+  at: iso,
+  specRevision: z.number().default(0),
+});
+export type ClarificationMessage = z.infer<typeof ClarificationMessageSchema>;
 export const GoalRecordSchema = z.object({
   schemaVersion: z.literal(1), id: z.string(), projectId: z.string(), revision: z.number().default(0),
   parentGoalId: z.string().optional(), kind: GoalKindSchema.default("product"), source: GoalSourceSchema.optional(),
@@ -37,7 +45,8 @@ export const GoalRecordSchema = z.object({
   mergedSha: z.string().optional(), mergedAt: iso.optional(), mergeReadyAt: iso.optional(), humanStopped: z.boolean().default(false),
   resumeStatus: GoalStatusSchema.optional(), pendingSpec: GoalSpecSchema.optional(),
   clarificationAnswers: z.array(z.string()).default([]), lastClarificationAnswer: z.string().optional(),
-  clarificationQuestions: z.array(z.string()).default([]), restatement: z.string().optional(), assumptions: z.array(z.string()).default([]),
+  clarificationQuestions: z.array(z.string()).default([]), clarificationMessages: z.array(ClarificationMessageSchema).default([]),
+  restatement: z.string().optional(), assumptions: z.array(z.string()).default([]),
   riskApproval: z.object({ decision: z.enum(["approve", "reject"]), reason: z.string(), at: iso }).optional(),
 });
 export type GoalRecord = z.infer<typeof GoalRecordSchema>;

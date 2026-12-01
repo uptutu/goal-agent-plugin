@@ -17,8 +17,8 @@ export function StatusBadge({ status, theme }: { status: string; theme: GoalAgen
   const color = theme.colors[meta.tone === "neutral" ? "muted" : meta.tone];
   return (
     <View style={[styles.badge, { borderColor: theme.colors.border, backgroundColor: theme.colors.control }]}>
-      <Icon name={toneIcon[meta.tone]} size={12} color={color} />
-      <Text style={[styles.badgeText, { color }]}>{meta.label}</Text>
+      <Icon name={toneIcon[meta.tone]} size={16} color={color} />
+      <Text style={[styles.badgeText, { color: theme.colors.text }]}>{meta.label}</Text>
     </View>
   );
 }
@@ -39,7 +39,7 @@ export function StageSpine({ status, theme }: { status: string; theme: GoalAgent
                 { borderColor: done || active ? theme.colors.accent : theme.colors.border, backgroundColor: theme.colors.surface },
               ]}
             >
-              {done ? <Icon name="Check" size={12} color={color} /> : <Text style={[styles.spineNumber, { color }]}>{index + 1}</Text>}
+              {done ? <Icon name="Check" size={16} color={color} /> : <Text style={[styles.spineNumber, { color }]}>{index + 1}</Text>}
             </View>
             <Text style={[styles.spineLabel, { color: done || active ? theme.colors.text : theme.colors.muted }]}>{stage}</Text>
           </View>
@@ -86,12 +86,12 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     alignSelf: "flex-start",
   },
-  badgeText: { fontSize: 11, fontWeight: "600" },
+  badgeText: { fontSize: 12, fontWeight: "500" },
   spine: { flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between" },
   spineStep: { alignItems: "center", gap: 6, flex: 1 },
   spineNode: { width: 24, height: 24, borderRadius: 12, borderWidth: 1, alignItems: "center", justifyContent: "center" },
-  spineNumber: { fontSize: 10, fontWeight: "600" },
-  spineLabel: { fontSize: 10, textAlign: "center" },
+  spineNumber: { fontSize: 12, fontWeight: "500" },
+  spineLabel: { fontSize: 12, textAlign: "center" },
   sectionHeader: { flexDirection: "row", alignItems: "center", gap: 12, marginBottom: 12 },
   sectionCopy: { flex: 1, gap: 3 },
   sectionTitle: { fontSize: 16, fontWeight: "600" },

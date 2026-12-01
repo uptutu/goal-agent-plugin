@@ -8,7 +8,7 @@ import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { settingsReadRpc, settingsSaveRpc } from "../shared/settings-rpc";
 import { createGoalAgentTheme } from "./theme";
 
-export function SettingsScreen({ theme }: PluginScreenProps) {
+export function SettingsScreen({ theme, embedded = false }: Pick<PluginScreenProps, "theme" | "layout"> & { embedded?: boolean }) {
   const read = useRpc(settingsReadRpc);
   const save = useRpc(settingsSaveRpc);
   const client = useQueryClient();
@@ -66,10 +66,10 @@ export function SettingsScreen({ theme }: PluginScreenProps) {
     />
   );
 
-  return (
-    <ScrollView style={{ flex: 1, backgroundColor: uiTheme.colors.background }} contentContainerStyle={{ padding: 16, gap: 16, paddingBottom: 40 }}>
+  const content = (
+    <View style={{ gap: 16 }}>
       <View style={{ gap: 6 }}>
-        <Text style={{ color: uiTheme.colors.text, fontSize: 24, fontWeight: "700", letterSpacing: -0.5 }}>Project settings</Text>
+        <Text style={{ color: uiTheme.colors.text, fontSize: 24, fontWeight: "600" }}>Project settings</Text>
         <Text style={{ color: uiTheme.colors.muted, fontSize: 13, lineHeight: 19 }}>Control automation boundaries, RSI cadence, and nightly learning. The plugin is trusted, non-sandboxed code.</Text>
       </View>
 
@@ -118,6 +118,9 @@ export function SettingsScreen({ theme }: PluginScreenProps) {
 
       <SettingsAction label="Operational settings" actionLabel="Save settings" onPress={submit} />
       {message ? <Text style={{ color: uiTheme.colors.muted, fontSize: 12, lineHeight: 18 }}>{message}</Text> : null}
-    </ScrollView>
+    </View>
   );
+
+  if (embedded) return content;
+  return <ScrollView style={{ flex: 1, backgroundColor: uiTheme.colors.background }} contentContainerStyle={{ padding: 16, gap: 16, paddingBottom: 40 }}>{content}</ScrollView>;
 }

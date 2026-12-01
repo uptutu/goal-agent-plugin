@@ -1,5 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
+import { ClarificationMessageSchema } from "./model";
 
 // Read-only snapshot of the goal-agent state that lives beside the daemon home.
 // U1 keeps the surface deliberately small: list, inspect, and loop health.
@@ -26,6 +27,17 @@ export const GoalRowSchema = z.object({
   specHash: z.string().nullable().default(null),
   specRevision: z.number().default(0),
   pendingSpec: z.unknown().optional(),
+  spec: z.unknown().optional(),
+  rawInput: z.string().default(""),
+  restatement: z.string().nullable().default(null),
+  assumptions: z.array(z.string()).default([]),
+  clarificationQuestions: z.array(z.string()).default([]),
+  clarificationAnswers: z.array(z.string()).default([]),
+  clarificationMessages: z.array(ClarificationMessageSchema).default([]),
+  riskLevel: z.enum(["low", "medium", "high"]).default("low"),
+  kind: z.enum(["product", "rsi", "maintenance"]).default("product"),
+  mergedAt: z.string().nullable().default(null),
+  resumeStatus: z.string().nullable().default(null),
   blockedReason: z.string().nullable().default(null),
   humanStopped: z.boolean().default(false),
 });
@@ -77,7 +89,41 @@ export const ExecutionRowSchema = z.object({
   id: z.string(), goalId: z.string(), attempt: z.number(), status: z.string(), baseSha: z.string().nullable().default(null),
   headSha: z.string().nullable().default(null), worktreePath: z.string().nullable().default(null), workspaceId: z.string().nullable().default(null),
   agentIds: z.array(z.string()).default([]), currentStep: z.string(), startedAt: z.string(), finishedAt: z.string().nullable().default(null), stopReason: z.string().nullable().default(null),
+  plan: z.array(z.object({ id: z.string(), title: z.string(), outcome: z.string(), dependsOn: z.array(z.string()), acceptanceIds: z.array(z.string()), stopCondition: z.string() })).default([]),
 });
+export const EventRowSchema = z.object({
+  id: z.string(),
+  at: z.string(),
+  actor: z.enum(["paseo-client", "goal-agent", "system"]),
+  action: z.string(),
+  goalId: z.string().nullable().default(null),
+  result: z.string(),
+  details: z.record(z.string(), z.unknown()).default({}),
+});
+
+export const LessonRowSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  rule: z.string(),
+  reason: z.string().default(""),
+  evidenceRefs: z.array(z.string()).default([]),
+  fixRefs: z.array(z.string()).default([]),
+  doneRight: z.array(z.string()).default([]),
+  seenDates: z.array(z.string()).default([]),
+  status: z.enum(["candidate", "promoted", "retired"]).default("candidate"),
+});
+
+export const NightlyReportRowSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  dateKey: z.string(),
+  summary: z.string(),
+  dream: z.string().default(""),
+  lessons: z.array(z.unknown()).default([]),
+  doneRight: z.array(z.string()).default([]),
+  promotionGoalIds: z.array(z.string()).default([]),
+});
+
 export const goalSnapshotRpc = defineRpc({
   name: "goal-agent.snapshot",
   input: z.object({}),
@@ -90,9 +136,10 @@ export const goalSnapshotRpc = defineRpc({
     loop: LoopStatusSchema,
     evidence: z.array(EvidenceRowSchema).default([]),
     executions: z.array(ExecutionRowSchema).default([]),
-    lessons: z.array(z.unknown()).default([]),
-    nightlyReports: z.array(z.unknown()).default([]),
+    lessons: z.array(LessonRowSchema).default([]),
+    nightlyReports: z.array(NightlyReportRowSchema).default([]),
     approvals: z.array(z.unknown()).default([]),
+    events: z.array(EventRowSchema).default([]),
     rsiState: z.object({ nextScanAt: z.string().nullable().default(null), lastStatus: z.string().nullable().default(null), lastMergedAt: z.string().nullable().default(null) }).default({ nextScanAt: null, lastStatus: null, lastMergedAt: null }),
     metrics: z.object({
       builds: z.number(), merges: z.number(), proposals: z.number(), failedRuns: z.number(),
@@ -109,3 +156,6 @@ export type ProposalRow = z.infer<typeof ProposalRowSchema>;
 export type RunSummary = z.infer<typeof RunSummarySchema>;
 export type LoopStatus = z.infer<typeof LoopStatusSchema>;
 export type GoalSnapshot = z.infer<typeof goalSnapshotRpc.output>;
+export type EventRow = z.infer<typeof EventRowSchema>;
+export type LessonRow = z.infer<typeof LessonRowSchema>;
+export type NightlyReportRow = z.infer<typeof NightlyReportRowSchema>;

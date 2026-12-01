@@ -131,9 +131,20 @@ export default function contribute(server: PluginServerContext) {
       const response = parseClarificationResponse(output);
       if (response.kind === "proposal") {
         await goals!.propose(initial.id, response.spec);
-        await store.write("goals", initial.id, { ...(await goals!.get(initial.id)), restatement: response.restatement, assumptions: response.assumptions });
+        const proposed = await goals!.get(initial.id);
+        await store.write("goals", initial.id, {
+          ...proposed,
+          restatement: response.restatement,
+          assumptions: response.assumptions,
+          clarificationMessages: [...(proposed.clarificationMessages ?? []), { id: randomUUID(), role: "agent", text: response.restatement, at: new Date().toISOString(), specRevision: proposed.specRevision }],
+        });
       } else {
-        await store.write("goals", initial.id, { ...(await goals!.get(initial.id)), clarificationQuestions: response.questions });
+        const questioned = await goals!.get(initial.id);
+        await store.write("goals", initial.id, {
+          ...questioned,
+          clarificationQuestions: response.questions,
+          clarificationMessages: [...(questioned.clarificationMessages ?? []), { id: randomUUID(), role: "agent", text: response.questions.join("\n"), at: new Date().toISOString(), specRevision: questioned.specRevision }],
+        });
       }
     } catch (error) {
       const goal = await goals!.get(initial.id);

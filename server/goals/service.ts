@@ -38,6 +38,7 @@ export class GoalService {
     const goal = GoalRecordSchema.parse({
       schemaVersion: 1, id, projectId: input.projectId, source: input.source ?? { kind: "manual" },
       status: "clarifying", rawInput: input.rawInput, specRevision: 0, createdAt: this.clock(),
+      clarificationMessages: [{ id: randomUUID(), role: "user", text: input.rawInput, at: this.clock(), specRevision: 0 }],
     });
     await this.store.write("goals", id, goal);
     await this.audit("goal.create", id);
@@ -47,7 +48,12 @@ export class GoalService {
   async answerClarification(goalId: string, answer: string): Promise<GoalRecord> {
     const goal = await this.get(goalId);
     if (goal.status !== "clarifying" || !answer.trim()) throw new DomainError("INVALID_TRANSITION", "Goal is not accepting clarification answers");
-    const next = { ...goal, lastClarificationAnswer: answer.trim(), clarificationAnswers: [...(goal.clarificationAnswers ?? []), answer.trim()] };
+    const next = {
+      ...goal,
+      lastClarificationAnswer: answer.trim(),
+      clarificationAnswers: [...(goal.clarificationAnswers ?? []), answer.trim()],
+      clarificationMessages: [...(goal.clarificationMessages ?? []), { id: randomUUID(), role: "user" as const, text: answer.trim(), at: this.clock(), specRevision: goal.specRevision }],
+    };
     await this.store.write("goals", goalId, next);
     await this.audit("goal.answerClarification", goalId);
     return next;
