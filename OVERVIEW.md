@@ -1,5 +1,15 @@
-Read-only console for the goal agent: goals awaiting approval, the proposal queue, per-goal gate and
-adversarial-round results, and loop health.
+# Goal agent console contract
 
-Approval and build actions are not exposed yet. They need the session principal so a click is
-attributed to a member (D5), which the read-only skeleton does not have.
+The plugin exposes a read-only snapshot plus validated goal and settings RPCs. The console has six areas:
+overview, goals, execution, acceptance, RSI/learning, and settings.
+
+- Snapshot: `goal-agent.snapshot` returns legacy goal/proposal/run summaries plus evidence, executions,
+  lessons, nightly reports, approvals, RSI state, and operational metrics.
+- Goal RPCs: create, answer clarification, propose, confirm, pause/resume/cancel/reject, and risk decision.
+- Settings RPCs: read and optimistic save of operational project settings.
+- User mutations are audited as `paseo-client`; scheduler and delivery mutations are audited as `goal-agent`.
+- There is no arbitrary shell RPC and no permission-response RPC.
+- The client uses React Native primitives and Paseo UI only; it does not use DOM APIs.
+
+Automation modes are `observe` (no code changes), `propose` (PR allowed, human merge), and
+`auto-low-risk` (all gates plus veto window required). High-risk changes always require a person.

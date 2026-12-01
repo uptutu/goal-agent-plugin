@@ -17,8 +17,9 @@ export function GoalAgentItem({ currentScreen, openScreen }: PluginSidebarItemPr
   // The badge is the one number that matters: how much work is waiting for a
   // person. Everything else can wait for the screen.
   const waiting = data
-    ? data.goals.filter((goal) => goal.status === "pending-approval").length +
-      data.proposals.filter((proposal) => proposal.status === "pending-approval").length
+    ? data.goals.filter((goal) => ["pending-approval", "awaiting-confirmation", "blocked"].includes(goal.status)).length +
+      data.proposals.filter((proposal) => proposal.status === "pending-approval").length +
+      data.approvals.length
     : 0;
 
   return (

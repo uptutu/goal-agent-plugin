@@ -1,18 +1,225 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { PaseoApi } from "@getpaseo/client";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-
-import { readSnapshot } from "./server/snapshot";
+import type { GoalRecord, GoalSpec, ProjectConfig } from "./shared/model";
+import { ProjectConfigSchema } from "./shared/model";
 import { stateSettings } from "./shared/settings";
 import { goalSnapshotRpc } from "./shared/snapshot";
+import { goalCreateRpc, goalAnswerRpc, goalConfirmRpc, goalActionRpc, goalProposeRpc, riskApprovalRpc } from "./shared/rpc";
+import { settingsReadRpc, settingsSaveRpc } from "./shared/settings-rpc";
+import { readSnapshot } from "./server/snapshot";
+import { StateStore, resolveStateDir } from "./server/state/store";
+import { migrateLegacyState } from "./server/state/migrations";
+import { GoalService } from "./server/goals/service";
+import { buildClarificationPrompt, parseClarificationResponse } from "./server/goals/clarification";
+import { transitionGoal } from "./server/goals/lifecycle";
+import { Scheduler } from "./server/scheduler";
+import { PaseoExecutor } from "./server/execution/paseo";
+import { WorkflowPipeline } from "./server/execution/pipeline";
+import { Verifier } from "./server/verification/verifier";
+import { GitDelivery, GitHubDelivery } from "./server/delivery";
+import { RsiController, type RsiCandidate } from "./server/rsi";
+import { NightlyRunner, localDateKey } from "./server/learning/nightly";
+import { recoverState } from "./server/recovery";
+import { readSource } from "./server/intake/source";
+import { createBootGate } from "./server/boot-gate";
+import { runAgentPrompt } from "./server/execution/wait";
+import { DomainError } from "./server/errors";
+
+async function runPrompt(paseo: PaseoApi, input: { cwd: string; provider: string; title: string; prompt: string }): Promise<string> {
+  const agent = await paseo.agents.create({ cwd: input.cwd, title: input.title, background: true, config: { provider: input.provider }, prompt: input.prompt });
+  return runAgentPrompt(agent);
+}
 
 export default function contribute(server: PluginServerContext) {
   const settings = server.registerSettings(stateSettings);
+  let cleanup = () => {};
+  let store: StateStore | null = null;
+  let goals: GoalService | null = null;
+  let currentProject: ProjectConfig | null = null;
+  let paseo: PaseoApi | null = null;
 
-  // Read-only on purpose: the console renders state, the gates change it.
-  server.handle(goalSnapshotRpc, async () => {
-    const current = await settings.read();
-    const stateDir = current.status === "ready" ? current.values.stateDir.trim() : "";
-    return readSnapshot({ stateDir: stateDir || undefined });
+  const projectFrom = (values: Record<string, unknown>): ProjectConfig => ProjectConfigSchema.parse({
+    id: values.projectId, repoPath: values.repoPath, defaultBranch: values.defaultBranch, provider: values.provider,
+    verificationProfile: values.verificationProfile, automationMode: values.automationMode, nightlyTime: values.nightlyTime,
+    timezone: values.timezone, vetoWindowMinutes: values.vetoWindowMinutes, mergeMethod: values.mergeMethod, rsiCooldownMinutes: values.rsiCooldownMinutes,
   });
 
-  return () => {};
+  const requireState = (): { store: StateStore; goals: GoalService } => {
+    if (!store || !goals) throw new DomainError("STATE_DIR_REQUIRED", "Configure stateDir and repoPath in plugin settings");
+    return { store, goals };
+  };
+
+  server.handle(goalSnapshotRpc, async (_input, context) => {
+    paseo ??= context.paseo;
+    bootGate.attach();
+    await bootGate.done();
+    const state = await settings.read();
+    const dir = state.status === "ready" ? resolveStateDir(String(state.values.stateDir)) : resolveStateDir();
+    return readSnapshot({ stateDir: dir });
+  });
+
+  server.handle(settingsReadRpc, async (_input, context) => {
+    bootGate.attach();
+    await bootGate.done();
+    const state = await settings.read();
+    if (state.status !== "ready") throw new DomainError("INVALID_INPUT", state.error);
+    const saved = store ? await store.read<ProjectConfig>("projects", String(state.values.projectId)) : null;
+    const values = { ...state.values, ...(saved ?? {}) };
+    return { revision: createHash("sha256").update(JSON.stringify(values)).digest("hex").slice(0, 16), values };
+  });
+
+  server.handle(settingsSaveRpc, async (input) => {
+    const state = await settings.read();
+    if (state.status !== "ready") throw new DomainError("INVALID_INPUT", state.error);
+    const expected = createHash("sha256").update(JSON.stringify({ ...state.values, ...(await store?.read("projects", String(state.values.projectId)) ?? {}) })).digest("hex").slice(0, 16);
+    if (input.revision !== expected) throw new DomainError("INVALID_INPUT", "Settings changed elsewhere; reload before saving");
+    const project = projectFrom(input.values);
+    const root = resolveStateDir(String(input.values.stateDir));
+    if (!root) throw new DomainError("STATE_DIR_REQUIRED", "Configure a state directory");
+    if (store && root !== store.root) throw new DomainError("INVALID_INPUT", "stateDir changes require a daemon restart and plugin settings command");
+    const active = store ?? new StateStore(root);
+    if (!store) {
+      await migrateLegacyState(root);
+      store = active;
+      goals = new GoalService({ store });
+    }
+    await active.write("projects", project.id, { ...project, paused: Boolean(input.values.paused) });
+    currentProject = project;
+    bootGate.reset();
+    bootGate.attach();
+    await bootGate.done();
+    const values = { ...state.values, ...input.values };
+    const revision = createHash("sha256").update(JSON.stringify(values)).digest("hex").slice(0, 16);
+    return { revision, values };
+  });
+
+  server.handle(goalCreateRpc, async (input) => {
+    const { goals: service } = requireState();
+    if (input.projectId !== currentProject?.id) throw new DomainError("INVALID_INPUT", "Only the configured single project accepts goals");
+    const source = input.source && input.source.kind !== "manual" ? await readSource(input.source, (argv) => runGitHub(argv, currentProject?.repoPath ?? process.cwd()).then((result) => { if (result.exitCode !== 0) throw new Error(result.stderr); return result.stdout; })) : null;
+    const goal = await service.create({ ...input, rawInput: source ? `${input.rawInput}\n\nSource: ${source.title}\n${source.url ?? ""}\n${source.text}`.trim() : input.rawInput });
+    void clarify(goal);
+    return goal;
+  });
+  server.handle(goalAnswerRpc, async (input) => {
+    const { goals: service } = requireState();
+    const goal = await service.answerClarification(input.goalId, input.answer);
+    void clarify(goal);
+    return goal;
+  });
+  server.handle(goalConfirmRpc, async (input) => requireState().goals.confirm(input.goalId, input.spec));
+  server.handle(goalProposeRpc, async (input) => requireState().goals.propose(input.goalId, input.spec));
+  server.handle(goalActionRpc, async (input) => {
+    const service = requireState().goals;
+    if (input.action === "pause") return service.pause(input.goalId);
+    if (input.action === "resume") return service.resume(input.goalId);
+    if (input.action === "cancel") return service.cancel(input.goalId);
+    if (input.action === "reject") return service.reject(input.goalId);
+    return service.requestChanges(input.goalId);
+  });
+  server.handle(riskApprovalRpc, async (input) => {
+    const goal = await requireState().goals.approveRisk(input.goalId, input.decision, input.reason);
+    if (goal.status === "clarifying") void clarify(goal);
+    return goal;
+  });
+
+  async function clarify(initial: GoalRecord): Promise<void> {
+    if (!store || !currentProject || currentProject.automationMode === "observe") return;
+    try {
+      const output = await runPrompt(paseo!, { cwd: currentProject.repoPath, provider: currentProject.provider, title: `Clarify ${initial.id}`, prompt: buildClarificationPrompt(initial, currentProject.repoPath) });
+      const response = parseClarificationResponse(output);
+      if (response.kind === "proposal") {
+        await goals!.propose(initial.id, response.spec);
+        await store.write("goals", initial.id, { ...(await goals!.get(initial.id)), restatement: response.restatement, assumptions: response.assumptions });
+      } else {
+        await store.write("goals", initial.id, { ...(await goals!.get(initial.id)), clarificationQuestions: response.questions });
+      }
+    } catch (error) {
+      const goal = await goals!.get(initial.id);
+      if (!["awaiting-confirmation", "rejected", "canceled"].includes(goal.status)) {
+        await store.write("goals", goal.id, transitionGoal(goal, { type: "block", reason: String(error) }));
+      }
+    }
+  }
+
+  async function boot(): Promise<void> {
+    if (!paseo) return;
+    const state = await settings.read();
+    if (state.status !== "ready") return;
+    const root = resolveStateDir(String(state.values.stateDir)) || store?.root || "";
+    const repoPath = String(state.values.repoPath || currentProject?.repoPath || "");
+    if (!root || !repoPath.trim()) return;
+    await migrateLegacyState(root);
+    store = new StateStore(root);
+    goals = new GoalService({ store });
+    const configured = projectFrom({ ...state.values, repoPath, ...(currentProject ?? {}) });
+    currentProject = (await store.read<ProjectConfig>("projects", configured.id)) ?? configured;
+    await store.write("projects", currentProject.id, { ...currentProject, paused: (await store.read<{ paused?: boolean }>("projects", currentProject.id))?.paused ?? state.values.paused });
+    const executor = new PaseoExecutor({ paseo: paseo!, isStopped: async (goalId) => {
+      const goal = await store!.read<GoalRecord>("goals", goalId);
+      return !goal || ["paused", "canceled", "rejected"].includes(goal.status);
+    }, notifier: async (notice) => {
+      await store!.appendEvent({ schemaVersion: 1, id: randomUUID(), at: new Date().toISOString(), actor: "goal-agent", action: "agent.notification", goalId: notice.goalId, result: "sent", details: { title: notice.title, body: notice.body } });
+    } });
+    const git = new GitDelivery({ cwd: currentProject.repoPath });
+    const github = new GitHubDelivery({ command: (argv, options) => runGitHub(argv, currentProject!.repoPath, options) });
+    const verifier = new Verifier();
+    const reviewer = async ({ cwd }: { cwd: string }) => runPrompt(paseo!, { cwd, provider: currentProject!.provider, title: "Independent goal review", prompt: `Independently review the current diff against the confirmed goal and acceptance. Read project rules. Do not modify code. Return PASS, FAIL or BLOCKED followed by evidence.` });
+    const pipeline = new WorkflowPipeline({ store, executor, verifier, git, github, reviewer });
+    await recoverState({ store, git, github, now: () => new Date().toISOString() });
+    const rsi = new RsiController({ store, goals, scanner: async (project, since) => scan(project, since), onGoalCreated: (goal) => clarify(goal) });
+    const nightly = new NightlyRunner(store, async ({ project, dateKey, events }) => ({
+      summary: `${dateKey}: ${events.length} audited events; ${events.filter((event) => event.result !== "ok").length} non-success outcomes.`,
+      dream: "Review failures and repeated corrections before adding more automation.",
+      candidates: [], doneRight: events.filter((event) => event.result === "ok").slice(-5).map((event) => `${event.action}: ${event.goalId ?? "project"}`),
+    }));
+    const scheduler = new Scheduler({ store, services: {
+      run: async (projectId, goal) => {
+        const project = (await store!.read<ProjectConfig>("projects", projectId))!;
+        if (projectId === currentProject!.id) {
+          const result = goal.status === "pr-open" || goal.status === "reviewing" ? await pipeline.resumePr(project, goal) : goal.status === "running" ? await pipeline.resumeExisting(project, goal) : await pipeline.run(project, goal);
+          if (result.status === "merged") {
+            const merged = await store!.read<GoalRecord>("goals", goal.id);
+            if (merged?.mergedAt) await rsi.onMerged(project.id, merged.mergedAt);
+          }
+        }
+      },
+      scan: async (projectId) => { await rsi.scanIfDue(await awaitStoreProject(projectId), new Date().toISOString()); },
+      nightly: async (projectId) => {
+        const project = await awaitStoreProject(projectId);
+        const now = new Date();
+        const key = localDateKey(now.toISOString(), project.timezone);
+        const time = new Intl.DateTimeFormat("en-GB", { timeZone: project.timezone, hour: "2-digit", minute: "2-digit", hour12: false }).format(now);
+        if (time >= project.nightlyTime) await nightly.run(project, key);
+      },
+    } });
+    async function awaitStoreProject(projectId: string): Promise<ProjectConfig> {
+      return (await store!.read<ProjectConfig>("projects", projectId)) ?? { ...currentProject!, id: projectId };
+    }
+    await scheduler.start();
+    cleanup = () => { void scheduler.stop(); };
+  }
+
+  async function scan(project: ProjectConfig, since?: string): Promise<RsiCandidate[]> {
+    try {
+      const text = await runPrompt(paseo!, { cwd: project.repoPath, provider: project.provider, title: "RSI evidence scan", prompt: `Read recent commits, issues, failed tests and user corrections since ${since ?? "the beginning"}. Read LESSONS.md. Return only a JSON array of evidence-backed low-risk candidates {title,rawInput,evidence:[...]}. Return [] when no improvement is justified. Do not modify code.` });
+      const parsed: unknown = JSON.parse(text.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""));
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter((item): item is RsiCandidate => Boolean(item && typeof item === "object" && typeof (item as RsiCandidate).rawInput === "string" && Array.isArray((item as RsiCandidate).evidence) && (item as RsiCandidate).evidence.length > 0)).slice(0, 1);
+    } catch (error) { throw error; }
+  }
+
+  server.addHook("agent.turn.before", async (_input, context) => {
+    paseo ??= context.paseo;
+    bootGate.attach();
+    await bootGate.done();
+  });
+  const bootGate = createBootGate(boot);
+  return () => cleanup();
+}
+
+import { runCommand } from "./server/security/command";
+async function runGitHub(argv: string[], cwd: string, options?: { timeoutMs?: number }) {
+  return runCommand(argv, { ...options, cwd });
 }

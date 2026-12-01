@@ -1,6 +1,6 @@
 {
   "id": "goal-agent",
   "requirements": {
-    "paseo": ">=0.8.0"
+    "paseo": ">=0.17.6"
   }
 }

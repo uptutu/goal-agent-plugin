@@ -1,25 +1,18 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
-import type { GoalSnapshot, RunSummary } from "../shared/snapshot";
+import type { EvidenceRow, ExecutionRow, GoalSnapshot, RunSummary } from "../shared/snapshot";
+import { DomainError } from "./errors";
 
 /**
  * The daemon sets PASEO_HOME for plugin processes, so the plugin reads the same
  * state the loop writes without a second copy. Read-only: the console must not
  * be able to mutate the queue behind the gates' back.
  */
-// The skeleton reads the checkout's dev state, because that is where the loop
-// writes today. A deployment overrides it with the plugin's `state` setting;
-// once the loop owns a home under the daemon's own PASEO_HOME this constant
-// disappears.
-const SKELETON_STATE_DIR = "/root/projects/paseo/.dev/paseo-home";
+import { resolveStateDir } from "./state/store";
 
 function goalHome(override?: string): string {
-  const explicit = override?.trim();
-  if (explicit) return explicit;
-  const env = process.env.GOAL_AGENT_STATE_DIR?.trim();
-  if (env) return env;
-  return SKELETON_STATE_DIR;
+  return resolveStateDir(override);
 }
 
 function readJsonDir<T>(dir: string): T[] {
@@ -29,9 +22,9 @@ function readJsonDir<T>(dir: string): T[] {
     .flatMap((name) => {
       try {
         return [JSON.parse(readFileSync(join(dir, name), "utf8")) as T];
-      } catch {
-        // A half-written record must not take the whole screen down.
-        return [];
+      } catch (error) {
+        if (error instanceof SyntaxError) throw new DomainError("STATE_CORRUPT", `Corrupt snapshot record: ${dir}/${name}`);
+        throw error;
       }
     });
 }
@@ -52,6 +45,11 @@ type StoredGoal = {
     boundaries?: { allow_paths?: string[]; forbid_paths?: string[] };
   };
   mergedSha?: string | null;
+  specHash?: string;
+  specRevision?: number;
+  pendingSpec?: unknown;
+  blockedReason?: string;
+  humanStopped?: boolean;
   createdAt?: string;
 };
 
@@ -106,6 +104,12 @@ function toRunSummary(evidence: StoredEvidence): RunSummary {
 
 export function readSnapshot(options: { stateDir?: string } = {}): GoalSnapshot {
   const home = goalHome(options.stateDir);
+  if (!home) return {
+    home: "", projectId: "project_1", goals: [], proposals: [], runs: [], evidence: [], executions: [], lessons: [], nightlyReports: [], approvals: [],
+    rsiState: { nextScanAt: null, lastStatus: null, lastMergedAt: null },
+    metrics: { builds: 0, merges: 0, proposals: 0, failedRuns: 0, averageMergeDurationMs: null, notRunChecks: 0 },
+    loop: { running: false, pid: null, lastTickAt: null, lastIntakeAt: null, lastRsiAt: null, builds: 0, merges: 0, proposals: 0 }, readAt: new Date().toISOString(),
+  };
 
   const goals = readJsonDir<StoredGoal>(join(home, "goals")).map((goal) => ({
     id: goal.id,
@@ -123,6 +127,11 @@ export function readSnapshot(options: { stateDir?: string } = {}): GoalSnapshot 
     forbidPaths: goal.spec?.boundaries?.forbid_paths ?? [],
     mergedSha: goal.mergedSha ?? null,
     createdAt: goal.createdAt ?? null,
+    specHash: goal.specHash ?? null,
+    specRevision: goal.specRevision ?? 0,
+    pendingSpec: goal.pendingSpec,
+    blockedReason: goal.blockedReason ?? null,
+    humanStopped: goal.humanStopped ?? false,
   }));
 
   const proposals = readJsonDir<StoredProposal>(join(home, "proposals")).map((proposal) => ({
@@ -154,11 +163,33 @@ export function readSnapshot(options: { stateDir?: string } = {}): GoalSnapshot 
     }
   })();
 
+  const evidence = readJsonDir<EvidenceRow>(join(home, "evidence"));
+  const executions = readJsonDir<ExecutionRow>(join(home, "runs"));
+  const lessons = readJsonDir<unknown>(join(home, "lessons"));
+  const nightlyReports = readJsonDir<unknown>(join(home, "nightly"));
+  const approvals = readJsonDir<unknown>(join(home, "approvals"));
+  const rsiRecords = readJsonDir<{ nextScanAt?: string; lastStatus?: string; lastMergedAt?: string }>(join(home, "rsi"));
+  const currentRsi = rsiRecords.sort((a, b) => (b.nextScanAt ?? "").localeCompare(a.nextScanAt ?? ""))[0] ?? {};
+
+  const projects = readJsonDir<{ id: string }>(join(home, "projects"));
+
   return {
     home,
+    projectId: projects[0]?.id ?? "project_1",
     goals,
     proposals,
     runs,
+    evidence,
+    executions,
+    lessons,
+    nightlyReports,
+    approvals,
+    rsiState: { nextScanAt: currentRsi.nextScanAt ?? null, lastStatus: currentRsi.lastStatus ?? null, lastMergedAt: currentRsi.lastMergedAt ?? null },
+    metrics: {
+      builds: Number(loopState.builds ?? 0), merges: Number(loopState.merges ?? 0), proposals: Number(loopState.proposals ?? 0),
+      failedRuns: executions.filter((run) => ["failed", "verification-failed", "review-failed"].includes(run.status)).length,
+      averageMergeDurationMs: null, notRunChecks: evidence.filter((item) => item.status === "not_run").length,
+    },
     loop: {
       running,
       pid,
@@ -183,8 +214,9 @@ function readdirSyncRuns(home: string): StoredEvidence[] {
       if (!existsSync(path)) return [];
       try {
         return [JSON.parse(readFileSync(path, "utf8")) as StoredEvidence];
-      } catch {
-        return [];
+      } catch (error) {
+        if (error instanceof SyntaxError) throw new DomainError("STATE_CORRUPT", `Corrupt legacy run evidence: ${path}`);
+        throw error;
       }
     });
 }

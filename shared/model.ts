@@ -1,0 +1,84 @@
+import { z } from "zod";
+
+const iso = z.iso.datetime();
+export const GoalStatusSchema = z.enum([
+  "draft", "clarifying", "awaiting-confirmation", "approved", "planning", "ready", "running",
+  "verifying", "reviewing", "pr-open", "merging", "merged", "rsi-cooldown",
+  "rejected", "blocked", "failed", "paused", "canceled",
+]);
+export type GoalStatus = z.infer<typeof GoalStatusSchema>;
+export const GoalKindSchema = z.enum(["product", "rsi", "maintenance"]);
+export const GoalSourceSchema = z.object({ kind: z.enum(["manual", "issue", "document"]), url: z.string().optional() });
+export type GoalSource = z.infer<typeof GoalSourceSchema>;
+export const AcceptanceCriterionSchema = z.object({
+  id: z.string().min(1), description: z.string().min(1),
+  kind: z.enum(["objective_gate", "red", "break", "independent_review", "real_use"]),
+  command: z.array(z.string()).nullable().default([]), expectedExitCode: z.number().default(0),
+  requiredArtifacts: z.array(z.string()).default([]), appliesToPaths: z.array(z.string()).default([]),
+  required: z.boolean().default(true),
+});
+export type AcceptanceCriterion = z.infer<typeof AcceptanceCriterionSchema>;
+export const GoalSpecSchema = z.object({
+  title: z.string().min(1), problem: z.string().min(1), desiredOutcome: z.string().min(1),
+  nonGoals: z.array(z.string()), users: z.array(z.string()), constraints: z.array(z.string()),
+  acceptanceCriteria: z.array(AcceptanceCriterionSchema).min(1),
+  allowedPaths: z.array(z.string()), forbiddenPaths: z.array(z.string()),
+  requiredEvidence: z.array(z.string()), manualApprovalTriggers: z.array(z.string()),
+});
+export type GoalSpec = z.infer<typeof GoalSpecSchema>;
+export const GoalRecordSchema = z.object({
+  schemaVersion: z.literal(1), id: z.string(), projectId: z.string(), revision: z.number().default(0),
+  parentGoalId: z.string().optional(), kind: GoalKindSchema.default("product"), source: GoalSourceSchema.optional(),
+  status: GoalStatusSchema, rawInput: z.string(), spec: GoalSpecSchema.optional(), specRevision: z.number().default(0),
+  specHash: z.string().optional(), acceptance: z.array(AcceptanceCriterionSchema).default([]),
+  boundaries: z.object({ allowPaths: z.array(z.string()), forbidPaths: z.array(z.string()) }).default({ allowPaths: [], forbidPaths: [] }),
+  riskLevel: z.enum(["low", "medium", "high"]).default("low"), createdBy: z.string().default("paseo-client"),
+  createdAt: iso, confirmedAt: iso.optional(), pausedAt: iso.optional(), blockedReason: z.string().optional(),
+  mergedSha: z.string().optional(), mergedAt: iso.optional(), mergeReadyAt: iso.optional(), humanStopped: z.boolean().default(false),
+  resumeStatus: GoalStatusSchema.optional(), pendingSpec: GoalSpecSchema.optional(),
+  clarificationAnswers: z.array(z.string()).default([]), lastClarificationAnswer: z.string().optional(),
+  clarificationQuestions: z.array(z.string()).default([]), restatement: z.string().optional(), assumptions: z.array(z.string()).default([]),
+  riskApproval: z.object({ decision: z.enum(["approve", "reject"]), reason: z.string(), at: iso }).optional(),
+});
+export type GoalRecord = z.infer<typeof GoalRecordSchema>;
+export const WorkflowRunSchema = z.object({
+  schemaVersion: z.literal(1), id: z.string(), goalId: z.string(), attempt: z.number(), status: z.string(),
+  baseSha: z.string().optional(), headSha: z.string().optional(), worktreePath: z.string().optional(),
+  workspaceId: z.string().optional(), agentIds: z.array(z.string()).default([]), currentStep: z.string().default("planning"),
+  startedAt: iso, finishedAt: iso.optional(), stopReason: z.string().optional(),
+  plan: z.array(z.object({ id: z.string(), title: z.string(), outcome: z.string(), dependsOn: z.array(z.string()), acceptanceIds: z.array(z.string()), stopCondition: z.string() })).default([]),
+  usage: z.object({ inputTokens: z.number().optional(), outputTokens: z.number().optional(), costUsd: z.number().optional() }).optional(),
+});
+export type WorkflowRun = z.infer<typeof WorkflowRunSchema>;
+export const EvidenceRecordSchema = z.object({
+  schemaVersion: z.literal(1), id: z.string(), goalId: z.string(), runId: z.string(),
+  kind: z.enum(["command", "red", "break", "review", "real_use", "diff", "pr", "screenshot"]),
+  label: z.string(), status: z.enum(["passed", "failed", "not_run"]), command: z.array(z.string()).optional(),
+  exitCode: z.number().optional(), artifactPath: z.string().optional(), observedSha: z.string().optional(),
+  createdAt: iso, summary: z.string(), reason: z.string().optional(), required: z.boolean().default(true),
+});
+export type EvidenceRecord = z.infer<typeof EvidenceRecordSchema>;
+export const LessonRecordSchema = z.object({
+  schemaVersion: z.literal(1), id: z.string(), projectId: z.string(), rule: z.string(), reason: z.string(),
+  evidenceRefs: z.array(z.string()).default([]), fixRefs: z.array(z.string()).default([]), doneRight: z.array(z.string()).default([]),
+  seenDates: z.array(z.string()).default([]), status: z.enum(["candidate", "promoted", "retired"]).default("candidate"),
+});
+export type LessonRecord = z.infer<typeof LessonRecordSchema>;
+export const ProjectConfigSchema = z.object({
+  id: z.string().regex(/^[a-zA-Z0-9_-]+$/), repoPath: z.string(), defaultBranch: z.string(), provider: z.string(), verificationProfile: z.string(),
+  automationMode: z.enum(["observe", "propose", "auto-low-risk"]), nightlyTime: z.string(), timezone: z.string(),
+  vetoWindowMinutes: z.number().nonnegative(), mergeMethod: z.enum(["squash", "merge", "rebase"]), rsiCooldownMinutes: z.number().positive(),
+});
+export type ProjectConfig = z.infer<typeof ProjectConfigSchema>;
+export const StoredEventSchema = z.object({
+  schemaVersion: z.literal(1), id: z.string(), at: iso, actor: z.enum(["paseo-client", "goal-agent", "system"]),
+  action: z.string(), goalId: z.string().optional(), result: z.string(), details: z.record(z.string(), z.unknown()).default({}),
+});
+export type StoredEvent = z.infer<typeof StoredEventSchema>;
+export const EffectSchema = z.object({
+  schemaVersion: z.literal(1), id: z.string(), goalId: z.string(), kind: z.enum(["push", "pr", "merge"]),
+  status: z.enum(["pending", "confirmed", "unknown", "failed"]), branch: z.string().optional(), prNumber: z.number().optional(), sha: z.string().optional(),
+});
+export type Effect = z.infer<typeof EffectSchema>;
+export const ExecutionClaimSchema = z.object({ executionId: z.string(), goalId: z.string(), step: z.string(), leaseExpiresAt: iso, status: z.enum(["pending", "confirmed", "failed", "unknown"]).default("pending") });
+export type ExecutionClaim = z.infer<typeof ExecutionClaimSchema>;

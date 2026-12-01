@@ -1,0 +1,1 @@
+Plan minimal independently testable vertical slices against the confirmed spec. Return JSON steps with id, title, outcome, dependsOn, acceptanceIds and stopCondition. Do not expand scope or weaken acceptance.
