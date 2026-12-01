@@ -13,8 +13,15 @@ type Props = { goal: GoalRow; theme: GoalAgentTheme; onChanged: () => void };
 
 export function GoalAlignment({ goal, theme, onChanged }: Props) {
   const questionnaire = goal.questionnaire;
+  const contentKey = `${goal.id}:${JSON.stringify(questionnaire?.questions.map((question) => question.id) ?? [])}`;
+  const [loadedKey, setLoadedKey] = useState(contentKey);
   const [answers, setAnswers] = useState<ClarificationAnswer[]>(() => initialAnswers(questionnaire?.questions ?? [], goal.questionnaireAnswers));
   const [savedAnswers, setSavedAnswers] = useState(goal.questionnaireAnswers);
+  if (loadedKey !== contentKey) {
+    setLoadedKey(contentKey);
+    setAnswers(initialAnswers(questionnaire?.questions ?? [], goal.questionnaireAnswers));
+    setSavedAnswers(goal.questionnaireAnswers);
+  }
   const submit = useMutation({
     mutationFn: () => questionnaireRpc({ goalId: goal.id, answers }),
     onSuccess: () => { setSavedAnswers(answers); onChanged(); }, onError: (error) => toast.error(String(error)),
@@ -24,6 +31,9 @@ export function GoalAlignment({ goal, theme, onChanged }: Props) {
   const toast = useToast();
   const client = useQueryClient();
   const saveDraft = useMutation({ mutationFn: () => draftRpc({ goalId: goal.id, answers }), onError: () => undefined });
+  const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
+  const [submittedKey, setSubmittedKey] = useState<string | null>(null);
+  const submitKey = `${goal.id}:${JSON.stringify(answers)}`;
   const update = (questionId: string, patch: Partial<ClarificationAnswer>) => setAnswers((current) => current.map((answer) => answer.questionId === questionId ? { ...answer, ...patch } : answer));
   const answered = answers.filter((answer) => !answer.skipped && (answer.selectedOptionIds.length || answer.customResponse.trim())).length;
   if (!questionnaire) return null;
@@ -57,20 +67,28 @@ export function GoalAlignment({ goal, theme, onChanged }: Props) {
         {!question.required ? <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: answer.skipped }} onPress={() => update(question.id, { skipped: !answer.skipped })}><Text style={[styles.link, { color: theme.colors.muted }]}>{answer.skipped ? "✓ 已跳过（可取消）" : "跳过此问题"}</Text></Pressable> : null}
       </View>;
     })}
-    <Pressable accessibilityRole="button" disabled={submit.isPending || !canSubmitQuestionnaire(questionnaire.questions, answers)} onPress={() => submit.mutate()} style={[styles.button, { backgroundColor: theme.colors.accent, opacity: submit.isPending || !canSubmitQuestionnaire(questionnaire.questions, answers) ? 0.5 : 1 }]}><Text style={[styles.buttonText, { color: theme.colors.onAccent }]}>{submit.isPending ? "Agent 正在理解全部答案…" : "提交全部答案并生成目标理解"}</Text></Pressable>
-    <Pressable accessibilityRole="button" disabled={saveDraft.isPending || JSON.stringify(savedAnswers) === JSON.stringify(answers)} onPress={() => saveDraft.mutate()}><Text style={[styles.link, { color: theme.colors.muted }]}>{saveDraft.isPending ? "正在保存草稿…" : "保存问卷草稿（不调用 Agent）"}</Text></Pressable>
+    <Pressable accessibilityRole="button" disabled={submit.isPending || submittedKey === submitKey || !canSubmitQuestionnaire(questionnaire.questions, answers)} onPress={() => { setSubmittedKey(submitKey); submit.mutate(); }} style={[styles.button, { backgroundColor: theme.colors.accent, opacity: submit.isPending || submittedKey === submitKey || !canSubmitQuestionnaire(questionnaire.questions, answers) ? 0.5 : 1 }]}><Text style={[styles.buttonText, { color: theme.colors.onAccent }]}>{submit.isPending ? "Agent 正在理解全部答案…" : submittedKey === submitKey ? "已提交，等待目标理解" : "提交全部答案并生成目标理解"}</Text></Pressable>
+    <Pressable accessibilityRole="button" disabled={saveDraft.isPending || JSON.stringify(savedAnswers) === JSON.stringify(answers)} onPress={() => saveDraft.mutate(undefined, { onSuccess: () => { setSavedAnswers(answers); setDraftSavedAt(new Date().toLocaleTimeString()); } })}><Text style={[styles.link, { color: theme.colors.muted }]}>{saveDraft.isPending ? "正在保存草稿…" : draftSavedAt ? `草稿已保存 ${draftSavedAt}（不调用 Agent）` : "保存问卷草稿（不调用 Agent）"}</Text></Pressable>
     <Pressable accessibilityRole="button" disabled={submit.isPending} onPress={() => { void client.invalidateQueries({ queryKey: ["goal-agent"] }); }}><Text style={[styles.link, { color: theme.colors.muted }]}>刷新状态</Text></Pressable>
   </View>;
 }
 
 export function GoalUnderstandingEditor({ goal, theme, onChanged }: Props) {
   const spec = (goal.spec ?? goal.pendingSpec) as GoalSpec | undefined;
+  const contentKey = `${goal.id}:${goal.specRevision}:${goal.specHash ?? ""}:${JSON.stringify(spec)}`;
+  const [loadedKey, setLoadedKey] = useState(contentKey);
   const [draft, setDraft] = useState<GoalSpec>(() => spec ? editableSpec(spec) : {
     title: "", problem: "", desiredOutcome: "", nonGoals: [], users: [], constraints: [], acceptanceCriteria: [],
     allowedPaths: [], forbiddenPaths: [], requiredEvidence: [], manualApprovalTriggers: [],
   });
   const [restatement, setRestatement] = useState(goal.restatement ?? goal.goalUnderstanding?.restatement ?? "");
   const [assumptions, setAssumptions] = useState((goal.assumptions ?? []).join("\n"));
+  if (loadedKey !== contentKey) {
+    setLoadedKey(contentKey);
+    setDraft(spec ? editableSpec(spec) : { title: "", problem: "", desiredOutcome: "", nonGoals: [], users: [], constraints: [], acceptanceCriteria: [], allowedPaths: [], forbiddenPaths: [], requiredEvidence: [], manualApprovalTriggers: [] });
+    setRestatement(goal.restatement ?? goal.goalUnderstanding?.restatement ?? "");
+    setAssumptions((goal.assumptions ?? []).join("\n"));
+  }
   const confirm = useRpc(goalConfirmRpc);
   const action = useRpc(goalActionRpc);
   const toast = useToast();
