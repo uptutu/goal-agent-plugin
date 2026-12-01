@@ -3,6 +3,7 @@ import { join } from "node:path";
 
 import type { EventRow, EvidenceRow, ExecutionRow, GoalSnapshot, LessonRow, NightlyReportRow, RunSummary } from "../shared/snapshot";
 import type { ClarificationMessage } from "../shared/model";
+import { RsiPolicySchema, type MaintenanceRun, type MemoryRecord, type PolicySuggestion, type RsiOpportunity, type RsiPolicy, type RsiReport, type SkillProposal } from "../shared/rsi-model";
 import { DomainError } from "./errors";
 
 /**
@@ -114,10 +115,11 @@ function toRunSummary(evidence: StoredEvidence): RunSummary {
   };
 }
 
-export function readSnapshot(options: { stateDir?: string } = {}): GoalSnapshot {
+export function readSnapshot(options: { stateDir?: string; globalMemoryDir?: string; rsiPolicy?: RsiPolicy } = {}): GoalSnapshot {
   const home = goalHome(options.stateDir);
   if (!home) return {
     home: "", projectId: "project_1", goals: [], proposals: [], runs: [], evidence: [], executions: [], lessons: [], nightlyReports: [], approvals: [], events: [],
+    rsiReports: [], opportunities: [], projectMemories: [], globalMemories: [], skillProposals: [], policySuggestions: [], maintenanceRuns: [], rsiPolicy: options.rsiPolicy ?? RsiPolicySchema.parse({}),
     rsiState: { nextScanAt: null, lastStatus: null, lastMergedAt: null },
     metrics: { builds: 0, merges: 0, proposals: 0, failedRuns: 0, averageMergeDurationMs: null, notRunChecks: 0 },
     loop: { running: false, pid: null, lastTickAt: null, lastIntakeAt: null, lastRsiAt: null, builds: 0, merges: 0, proposals: 0 }, readAt: new Date().toISOString(),
@@ -196,6 +198,13 @@ export function readSnapshot(options: { stateDir?: string } = {}): GoalSnapshot 
   const currentRsi = rsiRecords.sort((a, b) => (b.nextScanAt ?? "").localeCompare(a.nextScanAt ?? ""))[0] ?? {};
 
   const projects = readJsonDir<{ id: string }>(join(home, "projects"));
+  const rsiReports = readJsonDir<RsiReport>(join(home, "rsi-reports"));
+  const opportunities = readJsonDir<RsiOpportunity>(join(home, "opportunities"));
+  const projectMemories = readJsonDir<MemoryRecord>(join(home, "memories"));
+  const globalMemories = options.globalMemoryDir ? readJsonDir<MemoryRecord>(join(options.globalMemoryDir, "memories")) : [];
+  const skillProposals = readJsonDir<SkillProposal>(join(home, "skill-proposals"));
+  const policySuggestions = readJsonDir<PolicySuggestion>(join(home, "policy-suggestions"));
+  const maintenanceRuns = readJsonDir<MaintenanceRun>(join(home, "maintenance-runs"));
 
   return {
     home,
@@ -209,6 +218,14 @@ export function readSnapshot(options: { stateDir?: string } = {}): GoalSnapshot 
     nightlyReports,
     approvals,
     events,
+    rsiReports,
+    opportunities,
+    projectMemories,
+    globalMemories,
+    skillProposals,
+    policySuggestions,
+    maintenanceRuns,
+    rsiPolicy: options.rsiPolicy ?? RsiPolicySchema.parse({}),
     rsiState: { nextScanAt: currentRsi.nextScanAt ?? null, lastStatus: currentRsi.lastStatus ?? null, lastMergedAt: currentRsi.lastMergedAt ?? null },
     metrics: {
       builds: Number(loopState.builds ?? 0), merges: Number(loopState.merges ?? 0), proposals: Number(loopState.proposals ?? 0),

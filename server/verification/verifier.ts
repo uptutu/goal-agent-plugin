@@ -8,6 +8,11 @@ export type VerifyInput = {
 };
 
 export class Verifier {
+  private isCommandAllowed: (argv: string[]) => boolean;
+  constructor(options: { isCommandAllowed?: (argv: string[]) => boolean } = {}) {
+    this.isCommandAllowed = options.isCommandAllowed ?? (() => false);
+  }
+
   async verify(input: VerifyInput): Promise<EvidenceRecord[]> {
     const evidence: EvidenceRecord[] = [];
     for (const criterion of input.criteria) {
@@ -22,6 +27,8 @@ export class Verifier {
       } else if (criterion.kind === "objective_gate") {
         if (!criterion.command?.length || !input.cwd) {
           evidence.push({ ...base, status: "not_run", reason: "No trusted command or worktree configured" });
+        } else if (!this.isCommandAllowed(criterion.command)) {
+          evidence.push({ ...base, status: "not_run", reason: "Command is not in the trusted verification profile" });
         } else {
           try {
             const result = await runCommand(criterion.command, { cwd: input.cwd });

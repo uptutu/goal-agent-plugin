@@ -32,7 +32,7 @@ export class GoalService {
     return (await this.store.list<GoalRecord>("goals")).map((goal) => GoalRecordSchema.parse(goal));
   }
 
-  async create(input: CreateGoalInput): Promise<GoalRecord> {
+  async create(input: CreateGoalInput, actor: StoredEvent["actor"] = "paseo-client"): Promise<GoalRecord> {
     if (!input.projectId.trim() || !input.rawInput.trim()) throw new DomainError("INVALID_INPUT", "Project and goal text are required");
     const id = this.id();
     const goal = GoalRecordSchema.parse({
@@ -41,7 +41,7 @@ export class GoalService {
       clarificationMessages: [{ id: randomUUID(), role: "user", text: input.rawInput, at: this.clock(), specRevision: 0 }],
     });
     await this.store.write("goals", id, goal);
-    await this.audit("goal.create", id);
+    await this.audit("goal.create", id, "ok", {}, actor);
     return goal;
   }
 
@@ -69,12 +69,12 @@ export class GoalService {
     return next;
   }
 
-  async confirm(goalId: string, spec: GoalSpec): Promise<GoalRecord> {
+  async confirm(goalId: string, spec: GoalSpec, actor: StoredEvent["actor"] = "paseo-client", reason?: string): Promise<GoalRecord> {
     const goal = await this.get(goalId);
     const next = transitionGoal(goal, { type: "confirm", spec });
     delete next.pendingSpec;
     await this.store.write("goals", goalId, next);
-    await this.audit("goal.confirm", goalId, "ok", { specHash: next.specHash, specRevision: next.specRevision });
+    await this.audit("goal.confirm", goalId, "ok", { specHash: next.specHash, specRevision: next.specRevision, ...(reason ? { reason } : {}) }, actor);
     return next;
   }
 

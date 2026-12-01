@@ -4,6 +4,19 @@ Goal-driven workflow plugin for Paseo: clarify and confirm a goal, implement it 
 verify the exact commit, independently review it, open a PR, and merge only through explicit risk gates.
 It also persists RSI cooldowns, nightly reports, lessons, and recoverable external effects.
 
+## Project RSI and memory
+
+The RSI workspace continuously reviews security, performance, logic, goal progress, feature opportunities,
+architecture, and dependency health. It produces evidence-backed reports and a pre-deduplicated opportunity
+backlog. Low-risk opportunities can be auto-implemented only inside an explicit pre-authorization policy;
+new features and product decisions always require a person.
+
+Project memory captures lessons and corrections. Global memory stores sanitized, cross-project patterns and
+requires at least two projects and three distinct dates before promotion. Weekly maintenance proposes cleanup,
+and monthly maintenance proposes skills; permanent deletion and skill/policy approval remain user actions.
+
+See [docs/rsi-memory-operations.md](docs/rsi-memory-operations.md) for configuration and acceptance details.
+
 > **Trust boundary:** this plugin is trusted, non-sandboxed server code. It can start Paseo agents and run
 > confirmed argv commands. Install it only from a source you trust.
 

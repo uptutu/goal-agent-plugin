@@ -25,20 +25,24 @@ describe("command execution", () => {
 });
 
 describe("Verifier", () => {
+  it("does not execute model-authored commands outside the trusted profile", async () => {
+    const evidence = await new Verifier({ isCommandAllowed: () => false }).verify({ run, criteria, cwd: "/tmp" });
+    expect(evidence[0]).toMatchObject({ status: "not_run", reason: expect.stringMatching(/trusted/i) });
+  });
   it("binds failed evidence to the observed head", async () => {
-    const evidence = await new Verifier().verify({ run, criteria, cwd: "/tmp" });
+    const evidence = await new Verifier({ isCommandAllowed: (argv) => argv[0] === process.execPath }).verify({ run, criteria, cwd: "/tmp" });
     expect(evidence[0]).toMatchObject({ status: "failed", observedSha: run.headSha, required: true });
   });
   it("records unavailable checks as not_run with a reason", async () => {
-    const evidence = await new Verifier().verify({ run, criteria: [{ ...criteria[0], id: "ac2", kind: "real_use", command: [] }], unavailable: { ac2: "No browser" } });
+    const evidence = await new Verifier({ isCommandAllowed: (argv) => argv[0] === process.execPath }).verify({ run, criteria: [{ ...criteria[0], id: "ac2", kind: "real_use", command: [] }], unavailable: { ac2: "No browser" } });
     expect(evidence[0]).toMatchObject({ status: "not_run", reason: "No browser" });
   });
   it("treats malformed independent review as failure", async () => {
-    const evidence = await new Verifier().verify({ run, criteria: [{ ...criteria[0], kind: "independent_review", command: [] }], reviewer: async () => "looks fine" });
+    const evidence = await new Verifier({ isCommandAllowed: (argv) => argv[0] === process.execPath }).verify({ run, criteria: [{ ...criteria[0], kind: "independent_review", command: [] }], reviewer: async () => "looks fine" });
     expect(evidence[0].status).toBe("failed");
   });
   it("does not accept a negated review verdict", async () => {
-    const evidence = await new Verifier().verify({ run, criteria: [{ ...criteria[0], kind: "independent_review", command: [] }], reviewer: async () => "This is not PASS" });
+    const evidence = await new Verifier({ isCommandAllowed: (argv) => argv[0] === process.execPath }).verify({ run, criteria: [{ ...criteria[0], kind: "independent_review", command: [] }], reviewer: async () => "This is not PASS" });
     expect(evidence[0].status).toBe("failed");
   });
 });

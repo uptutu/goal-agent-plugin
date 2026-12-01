@@ -65,6 +65,10 @@ export class StateStore {
       }
   }
 
+  delete(collection: string, id: string): Promise<void> {
+    return this.serial(() => rm(this.path(collection, id), { force: true }));
+  }
+
   async compareAndSwap<T>(collection: string, id: string, matches: (current: T | null) => boolean, value: T): Promise<boolean> {
     return this.serial(async () => {
       const current = await this.read<T>(collection, id);

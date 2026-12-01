@@ -13,7 +13,7 @@ export type ExecutionResult =
   | { status: "error" | "timeout"; workspaceId: string; agentId: string; error: string };
 
 export class PaseoExecutor {
-  constructor(private options: { paseo: PaseoApi; notifier?: Notifier; command?: CommandRunner; isStopped?: (goalId: string) => Promise<boolean> }) {}
+  constructor(private options: { paseo: PaseoApi; notifier?: Notifier; command?: CommandRunner; isStopped?: (goalId: string) => Promise<boolean>; memoryContext?: () => Promise<string> }) {}
 
   async startRun(project: ProjectConfig, goal: GoalRecord, run: WorkflowRun): Promise<ExecutionResult> {
     if (!goal.spec) throw new DomainError("INVALID_SPEC", "Cannot execute an unconfirmed goal");
@@ -24,11 +24,12 @@ export class PaseoExecutor {
       source: { kind: "worktree", cwd: project.repoPath, action: "branch-off", baseBranch: project.defaultBranch, branchName: `goal/${goal.id}`, worktreeSlug: `goal-${goal.id}` },
       metadata: { goalId: goal.id, runId: run.id, specHash: goal.specHash ?? "" },
     });
-    const planner = await workspace.agents.create({ title: `Plan ${goal.id}`, background: true, config: { provider: project.provider }, prompt: `Create an implementation plan for confirmed goal ${goal.id}. Spec: ${JSON.stringify(goal.spec)}. Return only JSON {steps:[{id,title,outcome,dependsOn,acceptanceIds,stopCondition}]}. Do not edit code.` });
+    const memoryContext = await this.options.memoryContext?.() ?? "";
+    const planner = await workspace.agents.create({ title: `Plan ${goal.id}`, background: true, config: { provider: project.provider }, prompt: `Create an implementation plan for confirmed goal ${goal.id}. Spec: ${JSON.stringify(goal.spec)}. ${memoryContext} Return only JSON {steps:[{id,title,outcome,dependsOn,acceptanceIds,stopCondition}]}. Do not edit code.` });
     const planned = await waitForAgentFinish(planner);
     if (planned.status !== "idle") return { status: planned.status === "permission" ? "permission" : "error", workspaceId: workspace.id, agentId: planner.id, pendingPermissions: [], error: planned.error ?? `Planning ${planned.status}` };
     run.plan = parsePlanningResponse(planned.lastMessage ?? "").steps;
-    const prompt = `Implement only the confirmed goal ${goal.id}, spec hash ${goal.specHash}.\nRead AGENTS.md, LESSONS.md, docs/code-standards.md and the acceptance contract before editing.\nSpec: ${JSON.stringify(goal.spec)}\nApproved workflow: ${JSON.stringify(run.plan)}\nAllowed paths: ${goal.boundaries.allowPaths.join(", ") || "repository default"}\nForbidden paths: ${goal.boundaries.forbidPaths.join(", ")}\nDo not weaken acceptance, expand scope, commit secrets, or answer permission requests. Report exact tests run and Not run checks.`;
+    const prompt = `Implement only the confirmed goal ${goal.id}, spec hash ${goal.specHash}.\nRead AGENTS.md, LESSONS.md, docs/code-standards.md and the acceptance contract before editing.\nSpec: ${JSON.stringify(goal.spec)}\nApproved workflow: ${JSON.stringify(run.plan)}\n${memoryContext}\nAllowed paths: ${goal.boundaries.allowPaths.join(", ") || "repository default"}\nForbidden paths: ${goal.boundaries.forbidPaths.join(", ")}\nDo not weaken acceptance, expand scope, commit secrets, or answer permission requests. Report exact tests run and Not run checks.`;
     const agent = await workspace.agents.create({ title: `Goal ${goal.id}`, background: true, config: { provider: project.provider }, prompt });
     run.workspaceId = workspace.id;
     run.agentIds = [agent.id];

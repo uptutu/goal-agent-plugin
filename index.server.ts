@@ -18,17 +18,67 @@ import { PaseoExecutor } from "./server/execution/paseo";
 import { WorkflowPipeline } from "./server/execution/pipeline";
 import { Verifier } from "./server/verification/verifier";
 import { GitDelivery, GitHubDelivery } from "./server/delivery";
-import { RsiController, type RsiCandidate } from "./server/rsi";
+import { RsiScanCoordinator } from "./server/rsi/coordinator";
 import { NightlyRunner, localDateKey } from "./server/learning/nightly";
 import { recoverState } from "./server/recovery";
 import { readSource } from "./server/intake/source";
 import { createBootGate } from "./server/boot-gate";
 import { runAgentPrompt } from "./server/execution/wait";
 import { DomainError } from "./server/errors";
+import { RsiPolicySchema, RsiOpportunitySchema } from "./shared/rsi-model";
+import { AnalysisEngine, type AnalyzeDimensionInput, type DimensionAnalysis } from "./server/rsi/analysis";
+import { OpportunityService } from "./server/rsi/opportunities";
+import { ProjectRsiService } from "./server/rsi/service";
+import { MemoryStore } from "./server/memory/store";
+import { MaintenanceRunner } from "./server/memory/maintenance";
+import { RsiMaintenanceScheduler } from "./server/rsi/scheduler";
+import { formatMemoryContext, retrieveMemories } from "./server/memory/retrieval";
+import { registerRsiApi } from "./server/rsi-api";
+import { createReadOnlySnapshot } from "./server/rsi/workspace";
+import { MemoryIngestionService } from "./server/memory/ingestion";
 
-async function runPrompt(paseo: PaseoApi, input: { cwd: string; provider: string; title: string; prompt: string }): Promise<string> {
-  const agent = await paseo.agents.create({ cwd: input.cwd, title: input.title, background: true, config: { provider: input.provider }, prompt: input.prompt });
-  return runAgentPrompt(agent);
+async function runPrompt(paseo: PaseoApi, input: { cwd: string; provider: string; title: string; prompt: string; modeId?: string; signal?: AbortSignal }): Promise<string> {
+  const agent = await paseo.agents.create({ cwd: input.cwd, title: input.title, background: true, config: { provider: input.provider, ...(input.modeId ? { modeId: input.modeId } : {}) }, prompt: input.prompt });
+  return runAgentPrompt(agent, input.signal);
+}
+
+async function analyzeWithAgent(paseo: PaseoApi, input: AnalyzeDimensionInput): Promise<DimensionAnalysis> {
+  const snapshot = await createReadOnlySnapshot(input.project.repoPath, input.project.defaultBranch);
+  let modeId: string | undefined;
+  try {
+    const modes = await paseo.providers.listModes(input.project.provider, { cwd: snapshot.cwd });
+    modeId = modes.modes?.find((mode) => /read|plan|ask|observe/i.test(`${mode.id} ${mode.label} ${mode.description ?? ""}`))?.id;
+  } catch { /* provider mode discovery is optional */ }
+  let text: string;
+  try {
+    text = await runPrompt(paseo, {
+      cwd: snapshot.cwd, provider: input.project.provider, title: `RSI ${input.dimension} review`, modeId, signal: input.signal,
+      prompt: `Perform a read-only ${input.dimension} review for project ${input.project.id}. Read AGENTS.md, LESSONS.md, goals, runs, evidence, Git history, CI/issues/docs and available metrics. Do not modify files. Return only JSON {summary,opportunities,unavailable}. Each opportunity must include title,summary,evidence:[{kind,ref,summary}],acceptance:[{id,description,kind,command}],paths,risk,confidence,value,urgency,effort,goalAlignment,dependencies. Return [] when evidence is insufficient. Baseline SHA: ${input.headSha ?? "unknown"}. Goals: ${JSON.stringify(input.goals.map((goal) => ({ id: goal.id, title: goal.spec?.title, status: goal.status, revision: goal.revision })))}`,
+    });
+    await snapshot.assertOriginalUnchanged();
+  } finally {
+    await snapshot.cleanup();
+  }
+  const parsed = JSON.parse(text.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "")) as { summary?: unknown; opportunities?: unknown; unavailable?: unknown };
+  const now = new Date().toISOString();
+  const type = input.dimension === "feature" ? "feature" : input.dimension === "dependencies" ? "dependency" : input.dimension === "goal-progress" ? "maintenance" : input.dimension;
+  const opportunities = [];
+  const unavailable = Array.isArray(parsed.unavailable) ? parsed.unavailable.filter((item): item is string => typeof item === "string") : [];
+  for (const raw of Array.isArray(parsed.opportunities) ? parsed.opportunities : []) {
+    if (!raw || typeof raw !== "object") continue;
+    const value = raw as Record<string, unknown>;
+    const fingerprint = createHash("sha256").update(JSON.stringify([input.project.id, input.dimension, String(value.title ?? ""), value.paths ?? []])).digest("hex");
+    const candidate = RsiOpportunitySchema.safeParse({
+      schemaVersion: 1, id: `opportunity_${randomUUID()}`, projectId: input.project.id, dimension: input.dimension, type,
+      title: value.title, summary: value.summary, evidence: value.evidence, acceptance: value.acceptance ?? [], suggestedAcceptance: value.suggestedAcceptance ?? [],
+      paths: value.paths ?? [], risk: value.risk ?? "medium", confidence: value.confidence ?? 0.5, value: value.value ?? 0.5,
+      urgency: value.urgency ?? 0.5, effort: value.effort ?? 0.5, goalAlignment: value.goalAlignment ?? 0.5,
+      dependencies: value.dependencies ?? [], baselineSha: input.headSha, goalRevision: value.goalRevision, evidenceAt: now,
+      fingerprint, createdBy: "goal-agent", createdAt: now, updatedAt: now,
+    });
+    if (candidate.success) opportunities.push(candidate.data); else unavailable.push(`Invalid opportunity: ${candidate.error.message}`);
+  }
+  return { dimension: input.dimension, summary: typeof parsed.summary === "string" ? parsed.summary : "Review completed", opportunities, unavailable };
 }
 
 export default function contribute(server: PluginServerContext) {
@@ -37,6 +87,7 @@ export default function contribute(server: PluginServerContext) {
   let store: StateStore | null = null;
   let goals: GoalService | null = null;
   let currentProject: ProjectConfig | null = null;
+  let currentRsiPolicy = RsiPolicySchema.parse({});
   let paseo: PaseoApi | null = null;
 
   const projectFrom = (values: Record<string, unknown>): ProjectConfig => ProjectConfigSchema.parse({
@@ -56,7 +107,7 @@ export default function contribute(server: PluginServerContext) {
     await bootGate.done();
     const state = await settings.read();
     const dir = state.status === "ready" ? resolveStateDir(String(state.values.stateDir)) : resolveStateDir();
-    return readSnapshot({ stateDir: dir });
+    return readSnapshot({ stateDir: dir, globalMemoryDir: state.status === "ready" ? String(state.values.globalMemoryDir ?? "") || undefined : undefined, rsiPolicy: state.status === "ready" ? state.values.rsiPolicy : undefined });
   });
 
   server.handle(settingsReadRpc, async (_input, context) => {
@@ -86,6 +137,7 @@ export default function contribute(server: PluginServerContext) {
     }
     await active.write("projects", project.id, { ...project, paused: Boolean(input.values.paused) });
     currentProject = project;
+    if (input.values.rsiPolicy) currentRsiPolicy = RsiPolicySchema.parse(input.values.rsiPolicy);
     bootGate.reset();
     bootGate.attach();
     await bootGate.done();
@@ -167,7 +219,14 @@ export default function contribute(server: PluginServerContext) {
     const configured = projectFrom({ ...state.values, repoPath, ...(currentProject ?? {}) });
     currentProject = (await store.read<ProjectConfig>("projects", configured.id)) ?? configured;
     await store.write("projects", currentProject.id, { ...currentProject, paused: (await store.read<{ paused?: boolean }>("projects", currentProject.id))?.paused ?? state.values.paused });
-    const executor = new PaseoExecutor({ paseo: paseo!, isStopped: async (goalId) => {
+    currentRsiPolicy = RsiPolicySchema.parse(state.values.rsiPolicy ?? {});
+    const globalMemoryDir = String(state.values.globalMemoryDir ?? "");
+    const memoryStore = new MemoryStore({ projectStore: store, globalStore: globalMemoryDir ? new StateStore(globalMemoryDir) : undefined });
+    const memoryIngestion = new MemoryIngestionService({ store, memoryStore });
+    const executor = new PaseoExecutor({ paseo: paseo!, memoryContext: async () => {
+      const memories = await retrieveMemories({ store: memoryStore, projectId: currentProject!.id, globalMemoryMode: state.values.globalMemoryMode });
+      return formatMemoryContext(memories);
+    }, isStopped: async (goalId) => {
       const goal = await store!.read<GoalRecord>("goals", goalId);
       return !goal || ["paused", "canceled", "rejected"].includes(goal.status);
     }, notifier: async (notice) => {
@@ -175,11 +234,25 @@ export default function contribute(server: PluginServerContext) {
     } });
     const git = new GitDelivery({ cwd: currentProject.repoPath });
     const github = new GitHubDelivery({ command: (argv, options) => runGitHub(argv, currentProject!.repoPath, options) });
-    const verifier = new Verifier();
+    const verifier = new Verifier({ isCommandAllowed: (argv) => (state.values.trustedVerificationCommands ?? []).some((allowed) => JSON.stringify(allowed) === JSON.stringify(argv)) });
     const reviewer = async ({ cwd }: { cwd: string }) => runPrompt(paseo!, { cwd, provider: currentProject!.provider, title: "Independent goal review", prompt: `Independently review the current diff against the confirmed goal and acceptance. Read project rules. Do not modify code. Return PASS, FAIL or BLOCKED followed by evidence.` });
     const pipeline = new WorkflowPipeline({ store, executor, verifier, git, github, reviewer });
     await recoverState({ store, git, github, now: () => new Date().toISOString() });
-    const rsi = new RsiController({ store, goals, scanner: async (project, since) => scan(project, since), onGoalCreated: (goal) => clarify(goal) });
+    const opportunities = new OpportunityService({ store });
+    const analysis = new AnalysisEngine({ analyzeDimension: (input) => analyzeWithAgent(paseo!, input) });
+    const projectRsi = new ProjectRsiService({
+      store, goals, analysis, opportunities, policy: () => currentRsiPolicy, trustedCommands: state.values.trustedVerificationCommands ?? [],
+      headSha: async () => {
+        const result = await runCommand(["git", "rev-parse", currentProject!.defaultBranch], { cwd: currentProject!.repoPath });
+        if (result.exitCode !== 0) throw new DomainError("EFFECT_UNKNOWN", result.stderr || "Could not read baseline SHA");
+        return result.stdout.trim();
+      },
+    });
+    const coordinator = new RsiScanCoordinator({ store });
+    const runScan = (project: ProjectConfig, trigger: "incremental" | "weekly" | "daily-security" | "manual") => coordinator.run(project, async () => projectRsi.scan(project, trigger, await goals!.list()));
+    const maintenanceRunner = new MaintenanceRunner({ store, memoryStore });
+    const maintenanceScheduler = new RsiMaintenanceScheduler({ store, runner: maintenanceRunner, weeklyMaintenanceDay: Number(state.values.weeklyMaintenanceDay ?? 0), monthlyMaintenanceDay: Number(state.values.monthlyMaintenanceDay ?? 1) });
+    registerRsiApi(server, { store, opportunities, memoryStore, scanNow: async (trigger) => runScan(currentProject!, trigger), executeOpportunity: (opportunity) => projectRsi.executeOpportunity(opportunity, "paseo-client"), captureCorrection: (input) => memoryIngestion.captureCorrection({ project: currentProject!, text: input.text, goalId: input.goalId }) });
     const nightly = new NightlyRunner(store, async ({ project, dateKey, events }) => ({
       summary: `${dateKey}: ${events.length} audited events; ${events.filter((event) => event.result !== "ok").length} non-success outcomes.`,
       dream: "Review failures and repeated corrections before adding more automation.",
@@ -190,13 +263,23 @@ export default function contribute(server: PluginServerContext) {
         const project = (await store!.read<ProjectConfig>("projects", projectId))!;
         if (projectId === currentProject!.id) {
           const result = goal.status === "pr-open" || goal.status === "reviewing" ? await pipeline.resumePr(project, goal) : goal.status === "running" ? await pipeline.resumeExisting(project, goal) : await pipeline.run(project, goal);
+          if (result.runId) await memoryIngestion.captureRun({ project, goal, runId: result.runId });
+          const currentGoal = await store!.read<GoalRecord>("goals", goal.id);
+          if (currentGoal) await projectRsi.reconcileGoal(goal.id, currentGoal.status);
           if (result.status === "merged") {
             const merged = await store!.read<GoalRecord>("goals", goal.id);
-            if (merged?.mergedAt) await rsi.onMerged(project.id, merged.mergedAt);
+            if (merged?.mergedAt) await coordinator.onMerged(project.id, merged.mergedAt, project.rsiCooldownMinutes);
           }
         }
       },
-      scan: async (projectId) => { await rsi.scanIfDue(await awaitStoreProject(projectId), new Date().toISOString()); },
+      scan: async (projectId) => {
+        const project = await awaitStoreProject(projectId);
+        const instant = new Date().toISOString();
+        const schedule = (await store!.read<{ lastDeepReviewAt?: string }>("rsi-schedule", project.id)) ?? {};
+        const deepDue = !schedule.lastDeepReviewAt || Date.parse(instant) - Date.parse(schedule.lastDeepReviewAt) >= Number(state.values.deepReviewIntervalDays ?? 7) * 86_400_000;
+        const result = await runScan(project, deepDue ? "weekly" : "incremental");
+        if (deepDue && result.status === "completed") await store!.write("rsi-schedule", project.id, { ...schedule, lastDeepReviewAt: instant });
+      },
       nightly: async (projectId) => {
         const project = await awaitStoreProject(projectId);
         const now = new Date();
@@ -204,21 +287,23 @@ export default function contribute(server: PluginServerContext) {
         const time = new Intl.DateTimeFormat("en-GB", { timeZone: project.timezone, hour: "2-digit", minute: "2-digit", hour12: false }).format(now);
         if (time >= project.nightlyTime) await nightly.run(project, key);
       },
+      maintenance: async (projectId) => {
+        const project = await awaitStoreProject(projectId);
+        const instant = new Date().toISOString();
+        const schedule = (await store!.read<{ lastSecurityScan?: string }>("rsi-schedule", project.id)) ?? {};
+        const key = localDateKey(instant, project.timezone);
+        if (state.values.dailySecurityScan && schedule.lastSecurityScan !== key) {
+          const result = await runScan(project, "daily-security");
+          if (result.status === "completed") await store!.write("rsi-schedule", project.id, { ...schedule, lastSecurityScan: key });
+        }
+        await maintenanceScheduler.tick(project, instant);
+      },
     } });
     async function awaitStoreProject(projectId: string): Promise<ProjectConfig> {
       return (await store!.read<ProjectConfig>("projects", projectId)) ?? { ...currentProject!, id: projectId };
     }
     await scheduler.start();
     cleanup = () => { void scheduler.stop(); };
-  }
-
-  async function scan(project: ProjectConfig, since?: string): Promise<RsiCandidate[]> {
-    try {
-      const text = await runPrompt(paseo!, { cwd: project.repoPath, provider: project.provider, title: "RSI evidence scan", prompt: `Read recent commits, issues, failed tests and user corrections since ${since ?? "the beginning"}. Read LESSONS.md. Return only a JSON array of evidence-backed low-risk candidates {title,rawInput,evidence:[...]}. Return [] when no improvement is justified. Do not modify code.` });
-      const parsed: unknown = JSON.parse(text.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""));
-      if (!Array.isArray(parsed)) return [];
-      return parsed.filter((item): item is RsiCandidate => Boolean(item && typeof item === "object" && typeof (item as RsiCandidate).rawInput === "string" && Array.isArray((item as RsiCandidate).evidence) && (item as RsiCandidate).evidence.length > 0)).slice(0, 1);
-    } catch (error) { throw error; }
   }
 
   server.addHook("agent.turn.before", async (_input, context) => {

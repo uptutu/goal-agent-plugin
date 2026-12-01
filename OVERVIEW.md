@@ -4,7 +4,8 @@ The plugin exposes a read-only snapshot plus validated goal and settings RPCs. T
 overview, goals, execution, acceptance, RSI/learning, and settings.
 
 - Snapshot: `goal-agent.snapshot` returns legacy goal/proposal/run summaries plus evidence, executions,
-  lessons, nightly reports, approvals, RSI state, and operational metrics.
+  lessons, nightly reports, approvals, RSI reports, opportunities, project/global memory, skill proposals,
+  policy suggestions, maintenance runs, RSI state, and operational metrics.
 - Goal RPCs: create, answer clarification, propose, confirm, pause/resume/cancel/reject, and risk decision.
 - Settings RPCs: read and optimistic save of operational project settings.
 - User mutations are audited as `paseo-client`; scheduler and delivery mutations are audited as `goal-agent`.

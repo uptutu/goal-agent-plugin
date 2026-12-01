@@ -31,6 +31,13 @@ describe("Scheduler", () => {
     await new Scheduler({ store, services: { run }, now, tickMs: 30_000 }).tick();
     expect(run).toHaveBeenCalledTimes(1);
   });
+  it("does not block goal ticks on a pending project scan", async () => {
+    await store.write("projects", "project_1", { id: "project_1", paused: false });
+    const scan = vi.fn().mockReturnValue(new Promise<void>(() => {}));
+    const scheduler = new Scheduler({ store, services: { run: vi.fn(), scan }, now });
+    await scheduler.tick();
+    expect(scan).toHaveBeenCalledTimes(1);
+  });
   it("does not start paused, blocked or rejected goals", async () => {
     const run = vi.fn();
     for (const status of ["paused", "blocked", "rejected", "failed"]) {

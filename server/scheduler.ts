@@ -3,12 +3,13 @@ import { GoalRecordSchema, type GoalRecord } from "../shared/model";
 import { transitionGoal } from "./goals/lifecycle";
 import { StateStore } from "./state/store";
 
-export type SchedulerServices = { run: (projectId: string, goal: GoalRecord) => Promise<void>; scan?: (projectId: string) => Promise<void>; nightly?: (projectId: string) => Promise<void> };
+export type SchedulerServices = { run: (projectId: string, goal: GoalRecord) => Promise<void>; scan?: (projectId: string) => Promise<void>; nightly?: (projectId: string) => Promise<void>; maintenance?: (projectId: string) => Promise<void> };
 export type SchedulerOptions = { store: StateStore; services: SchedulerServices; now?: () => string; tickMs?: number };
 
 export class Scheduler {
   private timer: ReturnType<typeof setInterval> | null = null;
   private running = false;
+  private background = new Set<Promise<void>>();
   private store: StateStore;
   private services: SchedulerServices;
   private now: () => string;
@@ -29,6 +30,13 @@ export class Scheduler {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     while (this.running) await new Promise((resolve) => setTimeout(resolve, 10));
+    await Promise.allSettled([...this.background]);
+  }
+
+  private schedule(work: (() => Promise<void>) | undefined): void {
+    if (!work) return;
+    const task = Promise.resolve().then(work).catch(() => undefined).finally(() => this.background.delete(task));
+    this.background.add(task);
   }
 
   async tick(): Promise<void> {
@@ -58,8 +66,9 @@ export class Scheduler {
       const projects = await this.store.list<{ id: string; paused?: boolean }>("projects");
       for (const project of projects) {
         if (project.paused) continue;
-        await this.services.scan?.(project.id);
-        await this.services.nightly?.(project.id);
+        this.schedule(this.services.scan ? () => this.services.scan!(project.id) : undefined);
+        this.schedule(this.services.nightly ? () => this.services.nightly!(project.id) : undefined);
+        this.schedule(this.services.maintenance ? () => this.services.maintenance!(project.id) : undefined);
       }
     } finally { this.running = false; }
   }

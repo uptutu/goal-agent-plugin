@@ -1,6 +1,7 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 import { ClarificationMessageSchema } from "./model";
+import { MaintenanceRunSchema, MemoryRecordSchema, PolicySuggestionSchema, RsiOpportunitySchema, RsiPolicySchema, RsiReportSchema, SkillProposalSchema } from "./rsi-model";
 
 // Read-only snapshot of the goal-agent state that lives beside the daemon home.
 // U1 keeps the surface deliberately small: list, inspect, and loop health.
@@ -140,6 +141,14 @@ export const goalSnapshotRpc = defineRpc({
     nightlyReports: z.array(NightlyReportRowSchema).default([]),
     approvals: z.array(z.unknown()).default([]),
     events: z.array(EventRowSchema).default([]),
+    rsiReports: z.array(RsiReportSchema).default([]),
+    opportunities: z.array(RsiOpportunitySchema).default([]),
+    projectMemories: z.array(MemoryRecordSchema).default([]),
+    globalMemories: z.array(MemoryRecordSchema).default([]),
+    skillProposals: z.array(SkillProposalSchema).default([]),
+    policySuggestions: z.array(PolicySuggestionSchema).default([]),
+    maintenanceRuns: z.array(MaintenanceRunSchema).default([]),
+    rsiPolicy: RsiPolicySchema.default(RsiPolicySchema.parse({})),
     rsiState: z.object({ nextScanAt: z.string().nullable().default(null), lastStatus: z.string().nullable().default(null), lastMergedAt: z.string().nullable().default(null) }).default({ nextScanAt: null, lastStatus: null, lastMergedAt: null }),
     metrics: z.object({
       builds: z.number(), merges: z.number(), proposals: z.number(), failedRuns: z.number(),

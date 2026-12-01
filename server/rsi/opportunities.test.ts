@@ -1,0 +1,50 @@
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { beforeEach, describe, expect, it } from "vitest";
+import { StateStore } from "../state/store";
+import { OpportunityService, type NewOpportunity } from "./opportunities";
+
+let store: StateStore;
+let service: OpportunityService;
+const now = "2026-12-01T00:00:00.000Z";
+function newOpportunity(overrides: Partial<NewOpportunity> = {}): NewOpportunity {
+  return {
+    schemaVersion: 1, projectId: "p1", dimension: "logic", type: "logic", title: "Fix export boundary",
+    summary: "Export fails on empty input", goalId: "goal_1", evidence: [{ kind: "test", ref: "test:export", summary: "regression reproduced" }],
+    suggestedAcceptance: ["empty input returns an empty file"], paths: ["src/export.ts"], risk: "low", confidence: 0.9,
+    value: 0.8, urgency: 0.6, effort: 0.3, goalAlignment: 0.9, dependencies: [], baselineSha: "a".repeat(40),
+    goalRevision: 1, evidenceAt: now, createdBy: "goal-agent", ...overrides,
+  };
+}
+beforeEach(async () => {
+  store = new StateStore(await mkdtemp(join(tmpdir(), "opportunities-")));
+  service = new OpportunityService({ store, now: () => now });
+});
+
+describe("OpportunityService", () => {
+  it("deduplicates before creating a second opportunity", async () => {
+    const first = await service.create(newOpportunity());
+    const second = await service.create(newOpportunity());
+    expect(second.duplicateOf).toBe(first.opportunity.id);
+    expect(await store.list("opportunities")).toHaveLength(1);
+  });
+
+  it("returns a stale opportunity to triage when the baseline changed", async () => {
+    const { opportunity } = await service.create(newOpportunity());
+    const next = await service.revalidate(opportunity, { headSha: "b".repeat(40), goalRevision: 1 });
+    expect(next.status).toBe("triaged");
+    expect(next.revalidationRequired).toBe(true);
+  });
+
+  it("rejects direct merge without verification", async () => {
+    const { opportunity } = await service.create(newOpportunity());
+    await expect(service.transition(opportunity.id, { type: "merge", goalId: "goal_1" })).rejects.toThrow(/verif/i);
+  });
+
+  it("computes an explainable score", async () => {
+    const { opportunity } = await service.create(newOpportunity());
+    expect(opportunity.score).toBeGreaterThan(0.7);
+    expect(opportunity.scoreBreakdown).toHaveProperty("goalAlignment");
+  });
+});

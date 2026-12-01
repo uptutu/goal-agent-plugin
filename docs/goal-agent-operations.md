@@ -79,6 +79,9 @@ Command output is capped at 1 MB and times out after five minutes by default. Do
 text, approval reasons, or repository files. Paseo daemon logs may still contain provider output; restrict
 host access accordingly.
 
+See also [rsi-memory-operations.md](rsi-memory-operations.md) for project analysis, opportunity decisions,
+automatic implementation boundaries, and project/global memory operations.
+
 ## Acceptance checklist
 
 ```bash

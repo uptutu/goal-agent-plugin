@@ -1,0 +1,9 @@
+import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+
+export const rsiScanNowRpc = defineRpc({ name: "goal-agent.rsi.scan-now", input: z.object({ trigger: z.enum(["incremental", "weekly", "daily-security", "manual"]).default("manual") }), output: z.unknown() });
+export const rsiOpportunityDecisionRpc = defineRpc({ name: "goal-agent.rsi.opportunity.decision", input: z.object({ opportunityId: z.string().min(1), decision: z.enum(["approve", "reject", "defer"]), reason: z.string().min(1) }), output: z.unknown() });
+export const rsiMemoryCaptureRpc = defineRpc({ name: "goal-agent.rsi.memory.capture-correction", input: z.object({ projectId: z.string().min(1), text: z.string().min(1), goalId: z.string().optional() }), output: z.unknown() });
+export const rsiMemoryPurgeRpc = defineRpc({ name: "goal-agent.rsi.memory.purge", input: z.object({ memoryId: z.string().min(1), reason: z.string().min(1) }), output: z.unknown() });
+export const rsiSkillDecisionRpc = defineRpc({ name: "goal-agent.rsi.skill.decision", input: z.object({ skillId: z.string().min(1), decision: z.enum(["approve", "reject"]), reason: z.string().min(1) }), output: z.unknown() });
+export const rsiPolicySuggestionDecisionRpc = defineRpc({ name: "goal-agent.rsi.policy-suggestion.decision", input: z.object({ suggestionId: z.string().min(1), decision: z.enum(["approve", "reject"]), reason: z.string().min(1) }), output: z.unknown() });
