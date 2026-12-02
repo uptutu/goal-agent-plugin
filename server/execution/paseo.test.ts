@@ -150,7 +150,7 @@ describe("PaseoExecutor", () => {
    * A planner agent only reads, so an interrupted plan is continued instead of replayed: the plan
    * is taken from the agent that is still there and the implementation starts on top of it.
    */
-  it("continues an interrupted plan from the planner agent", async () => {
+  it.each([true, false])("rechecks authorization before implementing a recovered plan (allowed: %s)", async allowed => {
     const paseo = fakePaseo();
     const planner = { id: "agent_plan", waitForFinish: vi.fn().mockResolvedValue({ status: "idle", final: null, error: null, lastMessage: JSON.stringify({ steps: [{ id: "s1", title: "Build", outcome: "Works", dependsOn: [], acceptanceIds: ["ac1"], stopCondition: "fail" }] }) }) };
     const agents = (paseo as unknown as { agents: { ref: (id: string) => unknown } }).agents;
@@ -168,11 +168,20 @@ describe("PaseoExecutor", () => {
     const run = makeRun();
     run.workspaceId = "ws1";
     run.worktreePath = "/repo-a/.worktrees/goal_1";
-    const result = await new PaseoExecutor({ paseo: paseo as never, command, checkpoint }).resumeRun(goalA, run);
+    const beforeAgentLaunch = vi.fn(async () => {
+      if (!allowed) throw new Error("RSI automatic execution was disabled");
+    });
+    const resumed = new PaseoExecutor({ paseo: paseo as never, command, checkpoint, beforeAgentLaunch }).resumeRun(goalA, run);
+    if (allowed) {
+      await expect(resumed).resolves.toMatchObject({ status: "idle" });
+      expect(paseo.workspace.agents.create).toHaveBeenCalledTimes(1);
+    } else {
+      await expect(resumed).rejects.toThrow("RSI automatic execution was disabled");
+      expect(paseo.workspace.agents.create).not.toHaveBeenCalled();
+    }
     expect(agents.ref).toHaveBeenCalledWith("agent_plan");
-    expect(paseo.workspace.agents.create).toHaveBeenCalledTimes(1);
+    expect(beforeAgentLaunch).toHaveBeenCalledWith(goalA);
     expect(run.plan).toHaveLength(1);
-    expect(result.status).toBe("idle");
   });
 
   it("starts an interrupted run over when it created nothing at all", async () => {

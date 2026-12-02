@@ -977,7 +977,7 @@ describe("Workspace-scoped runtime gates", () => {
     }
   });
 
-  it("runs manual read-only RSI analysis for a non-Git Workspace", async () => {
+  it.each(["read-only", "unavailable", "discovery-error"])("gates manual RSI analysis on a verified provider mode (%s)", async mode => {
     const root = await mkdtemp(join(tmpdir(), "boot-non-git-"));
     const repo = await mkdtemp(join(tmpdir(), "boot-non-git-repo-"));
     const createAgent = vi.fn(async () => ({
@@ -992,10 +992,21 @@ describe("Workspace-scoped runtime gates", () => {
         ref: (id: string) => ({ refresh: async () => ({ ...paseoWorkspace, id, workspaceDirectory: repo, projectRootPath: repo, projectKind: "non_git", gitRuntime: null }) }),
       },
       projects: { list: async () => ({ projects: [{ ...paseoProject, projectRootPath: repo, projectKind: "non_git" }] }) },
+      providers: {
+        ...paseo.providers,
+        listModes: async () => {
+          if (mode === "discovery-error") throw new Error("catalog unavailable");
+          return { modes: [{ id: mode === "read-only" ? mode : "standard", label: "Provider mode" }] };
+        },
+      },
+      config: { get: async () => ({ config: { agentProfiles: [{
+        provider: "codex", model: "gpt-5.4", modeId: "standard", options: { sandbox: "danger-full-access" },
+        toolPolicy: { preapproved: [{ kind: "mcp", server: "fixture", tool: "write" }] },
+      }] } }) },
       agents: { create: createAgent },
     } as unknown as PaseoApi;
     const { handled, hooks, server } = countingHarness({
-      stateDir: root, defaultBranch: "main", workspaceDefaults: { automationMode: "observe" },
+      stateDir: root, defaultBranch: "main", workspaceDefaults: { automationMode: "observe", rsiCooldownMinutes: 90 },
     });
     contribute(server);
     await hooks[0]({}, { paseo: nonGitPaseo });
@@ -1005,9 +1016,19 @@ describe("Workspace-scoped runtime gates", () => {
     const scan = handled.get("goal-agent.rsi.scan-now") as (input: { workspaceId: string; trigger: string }) => Promise<unknown>;
     await scan({ workspaceId: "project:v1:proj_1", trigger: "manual" });
 
-    expect(createAgent).toHaveBeenCalled();
-    expect(await new StateStore(root).list("rsi-reports")).toContainEqual(expect.objectContaining({ workspaceId: "project:v1:proj_1", status: "complete" }));
-    expect(await new StateStore(root).list("goals")).toEqual([]);
+    if (mode === "read-only") {
+      expect(createAgent).toHaveBeenCalledWith(expect.objectContaining({ config: { provider: "codex/gpt-5.4", modeId: "read-only" } }));
+    } else {
+      expect(createAgent).not.toHaveBeenCalled();
+    }
+    const state = new StateStore(root);
+    const [report] = await state.list<{ workspaceId: string; nextScanAt: string; status: string; finishedAt: string }>("rsi-reports");
+    expect(report).toMatchObject({ workspaceId: "project:v1:proj_1", status: mode === "read-only" ? "complete" : "failed" });
+    const [cycle] = await state.list<{ nextScanAt: string }>("rsi-cycles");
+    expect(report.nextScanAt).toBe(cycle.nextScanAt);
+    const expectedDelay = mode === "read-only" ? 90 * 60_000 : 60 * 60_000;
+    expect(Math.abs(Date.parse(report.nextScanAt) - Date.parse(report.finishedAt) - expectedDelay)).toBeLessThan(5_000);
+    expect(await state.list("goals")).toEqual([]);
   });
 
   it("rejects a manual scan for an unknown workspace", async () => {

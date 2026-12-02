@@ -43,6 +43,8 @@ export const RsiAcceptanceCriterionSchema = z.object({
   id: z.string().min(1), description: z.string().min(1),
   kind: z.enum(["objective_gate", "red", "break", "independent_review", "real_use"]),
   command: z.array(z.string()).nullable().default([]), expectedExitCode: z.number().default(0),
+  baselineExpectedExitCode: z.number().int().positive().optional(),
+  baselineExpectedOutput: z.string().regex(/\S/).optional(),
   requiredArtifacts: z.array(z.string()).default([]), appliesToPaths: z.array(z.string()).default([]), required: z.boolean().default(true),
 });
 export type RsiAcceptanceCriterion = z.infer<typeof RsiAcceptanceCriterionSchema>;
@@ -60,10 +62,11 @@ export const RsiOpportunitySchema = z.object({
   risk: z.enum(["low", "medium", "high"]).default("medium"), confidence: z.number().min(0).max(1),
   value: z.number().min(0).max(1), urgency: z.number().min(0).max(1), effort: z.number().min(0).max(1),
   goalAlignment: z.number().min(0).max(1), dependencies: z.array(shortId).default([]),
-  baselineSha: z.string().optional(), goalRevision: z.number().optional(), evidenceAt: iso,
+  baselineSha: z.string().optional(), sourceGoalId: shortId.optional(), goalRevision: z.number().optional(), evidenceAt: iso,
   fingerprint: z.string(), score: z.number().default(0), scoreBreakdown: z.record(z.string(), z.number()).default({}),
   duplicateOf: shortId.optional(), revalidationRequired: z.boolean().default(false),
-  decisionReason: z.string().optional(), createdBy: z.enum(["goal-agent", "paseo-client"]).default("goal-agent"),
+  decisionReason: z.string().optional(), approvedBy: z.enum(["goal-agent", "paseo-client"]).optional(),
+  createdBy: z.enum(["goal-agent", "paseo-client"]).default("goal-agent"),
   createdAt: iso, updatedAt: iso,
 });
 export type RsiOpportunity = z.infer<typeof RsiOpportunitySchema>;
@@ -80,7 +83,7 @@ export const RsiReportSchema = z.object({
   /** Legacy project identity. Kept optional so pre-migration records stay parseable. */
   projectId: shortId.optional(), trigger: RsiTriggerSchema,
   status: z.enum(["complete", "incomplete", "failed"]), scope: z.array(z.string()).default([]),
-  dimensions: z.array(z.object({ dimension: RsiDimensionSchema, summary: z.string(), unavailable: z.array(z.string()).default([]) })).default([]),
+  dimensions: z.array(z.object({ dimension: RsiDimensionSchema, summary: z.string(), status: z.enum(["complete", "incomplete", "failed", "skipped"]).optional(), unavailable: z.array(z.string()).default([]) })).default([]),
   opportunityIds: z.array(shortId).default([]), opportunities: z.array(RsiOpportunitySchema).default([]), unavailable: z.array(z.string()).default([]),
   exclusions: z.array(z.string()).default([]), unresolvedQuestions: z.array(z.string()).default([]), nextScanAt: iso.optional(), costUsd: z.number().nonnegative().optional(), tokenUsage: z.object({ input: z.number().optional(), output: z.number().optional() }).optional(),
   budgetUsed: z.object({ agentCalls: z.number(), durationMs: z.number() }).default({ agentCalls: 0, durationMs: 0 }),

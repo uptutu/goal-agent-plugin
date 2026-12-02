@@ -1,8 +1,10 @@
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { WorkflowRunSchema, type AcceptanceCriterion } from "../../shared/model";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { EvidenceRecordSchema, WorkflowRunSchema, type AcceptanceCriterion } from "../../shared/model";
+import * as commands from "../security/command";
 import { Verifier } from "./verifier";
 
 const NOW = "2026-12-02T00:00:00.000Z";
@@ -79,6 +81,117 @@ describe("Verifier command criteria", () => {
       unavailable: { ac_use: "No browser available" },
     });
     expect(evidence[0]).toMatchObject({ status: "not_run", reason: "No browser available" });
+  });
+});
+
+describe("Verifier RSI behavioral proof", () => {
+  const marker = "Empty input assertion failed";
+  const command = [node, "-e", `
+    const fs = require("node:fs");
+    if (fs.existsSync("live-only.txt") || fs.existsSync("scratch.txt")) process.exit(3);
+    fs.writeFileSync("scratch.txt", "made during check");
+    const state = fs.readFileSync("result.txt", "utf8");
+    if (state === "fixed") process.exit(0);
+    if (state === "setup") {
+      console.error("Dependency is missing");
+      process.exit(1);
+    }
+    console.error(${JSON.stringify(marker)});
+    if (state === "dirty") fs.writeFileSync("result.txt", "fixed");
+    if (state === "signal") process.kill(process.pid, "SIGTERM");
+    if (state === "timeout") setTimeout(() => process.exit(1), 10000);
+    else process.exit(1);
+  `];
+  const behavioralCheck = criterion({
+    kind: "red", command, baselineExpectedExitCode: 1, baselineExpectedOutput: marker,
+    requiredArtifacts: ["scratch.txt"],
+  });
+  const commandRunner = commands.runCommand;
+  let root: string;
+
+  function git(...argv: string[]): string {
+    return execFileSync("git", argv, { cwd: root, encoding: "utf8" }).trim();
+  }
+
+  async function commit(state: string): Promise<string> {
+    await writeFile(join(root, "result.txt"), state);
+    git("add", "result.txt");
+    git("commit", "--quiet", "--allow-empty", "-m", state);
+    return git("rev-parse", "HEAD");
+  }
+
+  async function verify(baseSha: string, headSha: string, overrides: Partial<AcceptanceCriterion> = {}) {
+    const verifier = new Verifier({ isCommandAllowed: argv => JSON.stringify(argv) === JSON.stringify(command) });
+    const [evidence] = await verifier.verify({
+      goalKind: "rsi", run: run({ baseSha, headSha }), cwd: root, criteria: [{ ...behavioralCheck, ...overrides }],
+    });
+    return evidence;
+  }
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "goal-rsi-proof-test-"));
+    git("init", "--quiet");
+    git("config", "user.name", "Verification Test");
+    git("config", "user.email", "verification@example.test");
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it.each(["red", "break"] as const)("proves %s on the recorded commits with separate worktrees", async kind => {
+    const baseSha = await commit("broken");
+    const headSha = await commit("fixed");
+    await writeFile(join(root, "live-only.txt"), "ignored by isolated checkouts");
+    const worktreesBefore = git("worktree", "list", "--porcelain");
+    const evidence = await verify(baseSha, headSha, { kind });
+    expect(EvidenceRecordSchema.parse(evidence)).toMatchObject({
+      status: "passed", kind, exitCode: 0, observedSha: headSha, artifactPath: "scratch.txt",
+      baselineProof: { sha: baseSha, exitCode: 1, matchedOutput: marker },
+    });
+    expect(evidence.summary).toContain(marker);
+    expect(git("worktree", "list", "--porcelain")).toBe(worktreesBefore);
+    expect(await readdir(root)).not.toContain("scratch.txt");
+  });
+
+  it("rejects a flat Red criterion expecting failure only on the candidate", async () => {
+    const baseSha = await commit("broken");
+    const headSha = await commit("broken");
+    expect(await verify(baseSha, headSha, { expectedExitCode: 1, baselineExpectedExitCode: undefined, baselineExpectedOutput: undefined }))
+      .toMatchObject({ status: "failed", reason: expect.stringMatching(/requires.*baseline/i) });
+  });
+
+  it.each([
+    ["fixed", "fixed", /baseline.*exited with 0/i],
+    ["setup", "fixed", /output did not contain/i],
+    ["broken", "broken", /candidate.*exited with 1/i],
+    ["dirty", "fixed", /tracked worktree/i],
+    ["broken", "dirty", /tracked worktree/i],
+    ["signal", "fixed", /did not exit normally/i],
+  ] as const)("rejects a %s baseline and %s candidate when the proof fails", async (base, head, reason) => {
+    const baseSha = await commit(base);
+    const headSha = await commit(head);
+    const worktreesBefore = git("worktree", "list", "--porcelain");
+    expect(await verify(baseSha, headSha)).toMatchObject({ status: "failed", reason: expect.stringMatching(reason) });
+    expect(git("worktree", "list", "--porcelain")).toBe(worktreesBefore);
+  });
+
+  it("rejects a dirty execution index even with matching working files", async () => {
+    const baseSha = await commit("broken");
+    const headSha = await commit("fixed");
+    await writeFile(join(root, "result.txt"), "staged change");
+    git("add", "result.txt");
+    await writeFile(join(root, "result.txt"), "fixed");
+    expect(await verify(baseSha, headSha)).toMatchObject({ status: "failed", reason: expect.stringMatching(/tracked worktree/i) });
+  });
+
+  it.each([["timeout", "fixed"], ["broken", "timeout"]])("rejects a timeout on either revision (%s to %s)", async (base, head) => {
+    const baseSha = await commit(base);
+    const headSha = await commit(head);
+    vi.spyOn(commands, "runCommand").mockImplementation((argv, options) =>
+      commandRunner(argv, argv[0] === node ? { ...options, timeoutMs: 1000 } : options));
+    expect(await verify(baseSha, headSha)).toMatchObject({ status: "failed", reason: expect.stringMatching(/timed out/i) });
   });
 });
 

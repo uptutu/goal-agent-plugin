@@ -15,6 +15,8 @@ export const AcceptanceCriterionSchema = z.object({
   id: z.string().min(1), description: z.string().min(1),
   kind: z.enum(["objective_gate", "red", "break", "independent_review", "real_use"]),
   command: z.array(z.string()).nullable().default([]), expectedExitCode: z.number().default(0),
+  baselineExpectedExitCode: z.number().int().positive().optional(),
+  baselineExpectedOutput: z.string().regex(/\S/).optional(),
   requiredArtifacts: z.array(z.string()).default([]), appliesToPaths: z.array(z.string()).default([]),
   required: z.boolean().default(true),
 });
@@ -133,6 +135,9 @@ export const EvidenceRecordSchema = z.object({
   kind: z.enum(["command", "red", "break", "review", "real_use", "diff", "pr", "screenshot"]),
   label: z.string(), status: z.enum(["passed", "failed", "not_run"]), command: z.array(z.string()).optional(),
   exitCode: z.number().optional(), artifactPath: z.string().optional(), observedSha: z.string().optional(),
+  baselineProof: z.object({
+    sha: z.string().regex(/^[a-f0-9]{40}$/), exitCode: z.number().int().positive(), matchedOutput: z.string().regex(/\S/),
+  }).optional(),
   createdAt: iso, summary: z.string(), reason: z.string().optional(), required: z.boolean().default(true),
 });
 export type EvidenceRecord = z.infer<typeof EvidenceRecordSchema>;

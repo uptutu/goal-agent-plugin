@@ -10,6 +10,11 @@ import { WorkflowPipeline } from "./pipeline";
 
 const SCOPE_A = projectScope("proj_a");
 const HEAD = "a".repeat(40);
+const BASE = "b".repeat(40);
+const behavioralCheck = AcceptanceCriterionSchema.parse({
+  id: "regression", description: "The regression is fixed", kind: "red", command: ["npm", "test"],
+  baselineExpectedExitCode: 1, baselineExpectedOutput: "Regression assertion failed",
+});
 
 vi.mock("../security/policy", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../security/policy")>();
@@ -31,8 +36,8 @@ const workspaceA: ProjectConfig = ProjectConfigSchema.parse({
 /** A Project whose veto window is over, so the delivery reaches the CI gate. */
 const workspaceOpen: ProjectConfig = ProjectConfigSchema.parse({ ...workspaceA, vetoWindowMinutes: 0, automationMode: "auto-low-risk" });
 
-async function seed(status = "approved", acceptance: AcceptanceCriterion[] = []): Promise<GoalRecord> {
-  const goal = GoalRecordSchema.parse({ schemaVersion: 2, id: "goal_1", workspaceId: SCOPE_A, kind: "product", status, rawInput: "x", specRevision: 1, createdAt: now(), acceptance });
+async function seed(status = "approved", acceptance: AcceptanceCriterion[] = [], kind: GoalRecord["kind"] = "product"): Promise<GoalRecord> {
+  const goal = GoalRecordSchema.parse({ schemaVersion: 2, id: "goal_1", workspaceId: SCOPE_A, kind, status, rawInput: "x", specRevision: 1, createdAt: now(), acceptance });
   await store.write("goals", goal.id, goal);
   return goal;
 }
@@ -129,6 +134,62 @@ describe("WorkflowPipeline gates", () => {
     expect(f.git.push).toHaveBeenCalledWith(expect.objectContaining({ sha: HEAD }));
     const pending = writes.mock.calls.find(([collection, id, value]) => collection === "effects" && id === "goal_1-push" && (value as Effect).status === "pending");
     expect(pending?.[2]).toMatchObject({ branch: "goal/goal_1", sha: HEAD });
+  });
+});
+
+describe("WorkflowPipeline RSI behavioral evidence", () => {
+  it("uses the recorded baseline and prepared candidate and rejects flat Red evidence", async () => {
+    const f = fixtures();
+    const goal = await seed("approved", [behavioralCheck], "rsi");
+    f.executor.startRun.mockImplementationOnce(async (_workspace, _goal, run: WorkflowRun) => {
+      Object.assign(run, { baseSha: BASE, worktreePath: "/tmp/worktree" });
+      return { status: "idle" };
+    });
+    f.verifier.verify.mockImplementationOnce(async ({ run }: { run: WorkflowRun }) =>
+      [{ ...f.evidence[0], runId: run.id, kind: "red", criterionId: behavioralCheck.id, command: behavioralCheck.command, exitCode: 0 }]);
+    expect(await pipeline(f).run(workspaceA, goal)).toMatchObject({ status: "verification-failed" });
+    expect(f.verifier.verify).toHaveBeenCalledWith(expect.objectContaining({
+      goalKind: "rsi", criteria: [behavioralCheck], run: expect.objectContaining({ baseSha: BASE, headSha: HEAD }),
+    }));
+    expect(f.git.push).not.toHaveBeenCalled();
+  });
+
+  it("fails a required RSI Red check when execution did not record a baseline", async () => {
+    const f = fixtures();
+    const goal = await seed("approved", [behavioralCheck], "rsi");
+    f.executor.startRun.mockImplementationOnce(async (_workspace, _goal, run: WorkflowRun) => {
+      run.worktreePath = "/tmp/worktree";
+      return { status: "idle" };
+    });
+    expect(await pipeline(f).run(workspaceA, goal)).toMatchObject({ status: "verification-failed" });
+    expect(f.git.prepareBranch).not.toHaveBeenCalled();
+    expect(f.verifier.verify).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["flat", undefined],
+    ["different baseline", { sha: "c".repeat(40), exitCode: 1, matchedOutput: behavioralCheck.baselineExpectedOutput }],
+  ])("blocks a resumed RSI PR with %s evidence", async (_mode, baselineProof) => {
+    const f = fixtures();
+    const goal = await seed("pr-open", [behavioralCheck], "rsi");
+    await store.write("runs", "run_1", { id: "run_1", goalId: goal.id, attempt: 1, baseSha: BASE, headSha: HEAD, worktreePath: "/tmp/worktree" });
+    await store.write("evidence", "e1", { ...f.evidence[0], kind: "red", criterionId: behavioralCheck.id, command: behavioralCheck.command, exitCode: 0, baselineProof });
+    expect(await pipeline(f).resumePr(workspaceOpen, goal)).toMatchObject({ status: "blocked" });
+    expect(f.github.merge).not.toHaveBeenCalled();
+  });
+
+  it("keeps recorded proof usable when delivery resumes for the same commits", async () => {
+    const f = fixtures();
+    const goal = await seed("pr-open", [behavioralCheck], "rsi");
+    await store.write("runs", "run_1", { id: "run_1", goalId: goal.id, attempt: 1, baseSha: BASE, headSha: HEAD, worktreePath: "/tmp/worktree" });
+    await store.write("evidence", "e1", f.evidence[0]);
+    await store.write("evidence", "red", {
+      ...f.evidence[0], id: "red", kind: "red", criterionId: behavioralCheck.id, command: behavioralCheck.command, exitCode: 0,
+      baselineProof: { sha: BASE, exitCode: behavioralCheck.baselineExpectedExitCode, matchedOutput: behavioralCheck.baselineExpectedOutput },
+    });
+    await store.write("effects", `${goal.id}-pr`, { status: "confirmed", prNumber: 1 });
+    expect(await pipeline(f).resumePr(workspaceOpen, goal)).toMatchObject({ status: "awaiting-human" });
+    expect(evaluateMerge).toHaveBeenCalled();
   });
 });
 

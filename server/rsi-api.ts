@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
-import type { PolicySuggestion, SkillProposal, RsiOpportunity } from "../shared/rsi-model";
+import type { PolicySuggestion, SkillProposal, RsiOpportunity, RsiReport } from "../shared/rsi-model";
 import type { GoalRecord } from "../shared/model";
 import type { MemoryScope, RsiTrigger } from "../shared/rsi-model";
 import { memoryOwnerId, rsiOwnerId } from "../shared/rsi-model";
@@ -8,13 +8,14 @@ import { DomainError } from "./errors";
 import type { MemoryStore } from "./memory/store";
 import { purgeMemory } from "./memory/promotion";
 import type { OpportunityService } from "./rsi/opportunities";
+import type { CoordinatorResult } from "./rsi/coordinator";
 import { StateStore } from "./state/store";
 import { rsiMemoryCaptureRpc, rsiMemoryPurgeRpc, rsiOpportunityDecisionRpc, rsiPolicySuggestionDecisionRpc, rsiScanNowRpc, rsiSkillDecisionRpc } from "../shared/rsi-rpc";
 
 export type RsiApiServices = {
   store: StateStore; opportunities: OpportunityService; memoryStore: MemoryStore;
   /** Runs a manual scan against the selected Workspace; unknown Workspaces fail as NOT_FOUND. */
-  scanNow: (workspaceId: string, trigger: RsiTrigger) => Promise<unknown>;
+  scanNow: (workspaceId: string, trigger: RsiTrigger) => Promise<CoordinatorResult<RsiReport>>;
   /**
    * Hands an approved opportunity to execution. The implementation applies the same
    * active-Workspace gate as Goal creation, using the opportunity's own Workspace owner.
@@ -26,6 +27,7 @@ export type RsiApiServices = {
    * opportunity starts a Goal, so it passes this gate before the opportunity is transitioned.
    */
   requireActiveProject: (workspaceId: string) => Promise<unknown>;
+  validateOpportunity?: (opportunity: RsiOpportunity) => Promise<void>;
 };
 
 async function audit(store: StateStore, action: string, result: string, details: Record<string, unknown> = {}) {
@@ -45,22 +47,25 @@ function requireOwned(owner: string | undefined, workspaceId: string, kind: stri
  * `requireActiveWorkspace` is mandatory: approving an opportunity starts new work, and an optional
  * gate would silently un-gate every caller that forgot to pass it.
  */
-export async function opportunityDecision(input: { store: StateStore; opportunities: OpportunityService; workspaceId: string; opportunityId: string; decision: "approve" | "reject" | "defer"; reason: string; requireActiveProject: (workspaceId: string) => Promise<unknown>; executeOpportunity?: (opportunity: RsiOpportunity) => Promise<GoalRecord> }) {
+export async function opportunityDecision(input: { store: StateStore; opportunities: OpportunityService; workspaceId: string; opportunityId: string; decision: "approve" | "reject" | "defer"; reason: string; requireActiveProject: (workspaceId: string) => Promise<unknown>; validateOpportunity?: RsiApiServices["validateOpportunity"]; executeOpportunity?: (opportunity: RsiOpportunity) => Promise<GoalRecord> }) {
   if (!input.reason.trim()) throw new DomainError("INVALID_INPUT", "A decision reason is required");
   const owned = await input.opportunities.get(input.opportunityId);
   requireOwned(rsiOwnerId(owned), input.workspaceId, "Opportunity", input.opportunityId);
   // Approval starts new work, so it passes the same paused/non-active gate as Goal creation —
   // before the transition, so a blocked Workspace never leaves a half-approved record behind.
   // Reject and defer are recovery actions and stay available on a paused Workspace.
-  if (input.decision === "approve") await input.requireActiveProject(input.workspaceId);
+  if (input.decision === "approve") {
+    await input.requireActiveProject(input.workspaceId);
+    await input.validateOpportunity?.(owned);
+  }
   const opportunity = input.decision === "approve"
-    ? await input.opportunities.transition(input.opportunityId, { type: "approve", actor: "paseo-client", reason: input.reason }, "paseo-client")
+    ? await input.opportunities.transition(input.opportunityId, { type: "approve", actor: "paseo-client", reason: input.reason }, "paseo-client", owned)
     : input.decision === "reject"
       ? await input.opportunities.transition(input.opportunityId, { type: "reject", reason: input.reason }, "paseo-client")
       : await input.opportunities.transition(input.opportunityId, { type: "defer", reason: input.reason }, "paseo-client");
   const goal = input.decision === "approve" && input.executeOpportunity ? await input.executeOpportunity(opportunity) : null;
   await audit(input.store, "rsi.opportunity.decision", input.decision, { workspaceId: input.workspaceId, opportunityId: opportunity.id, reason: input.reason, goalId: goal?.id });
-  return opportunity;
+  return goal ? input.opportunities.get(opportunity.id) : opportunity;
 }
 
 /**
@@ -115,12 +120,16 @@ export function registerRsiApi(server: PluginServerContext, services: (context: 
   server.handle(rsiScanNowRpc, async (input, context) => {
     const resolved = await services(context);
     const result = await resolved.scanNow(input.workspaceId, input.trigger);
-    await audit(resolved.store, "rsi.scan-now", "ok", { workspaceId: input.workspaceId, trigger: input.trigger });
+    const status = result.status === "completed" ? result.report.status : result.status;
+    await audit(resolved.store, "rsi.scan-now", status === "complete" ? "ok" : status, {
+      workspaceId: input.workspaceId, trigger: input.trigger,
+      ...(result.status === "completed" ? { reportId: result.report.id } : {}),
+    });
     return result;
   });
   server.handle(rsiOpportunityDecisionRpc, async (input, context) => {
     const resolved = await services(context);
-    return opportunityDecision({ store: resolved.store, opportunities: resolved.opportunities, executeOpportunity: resolved.executeOpportunity, requireActiveProject: resolved.requireActiveProject, ...input });
+    return opportunityDecision({ store: resolved.store, opportunities: resolved.opportunities, executeOpportunity: resolved.executeOpportunity, requireActiveProject: resolved.requireActiveProject, validateOpportunity: resolved.validateOpportunity, ...input });
   });
   server.handle(rsiMemoryCaptureRpc, async (input, context) => {
     const resolved = await services(context);

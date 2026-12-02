@@ -7,6 +7,7 @@ import { StateStore } from "../state/store";
 import type { GitDelivery, GitHubDelivery } from "../delivery";
 import { NO_CHANGES } from "../delivery";
 import type { PaseoExecutor } from "./paseo";
+import { hasRsiBaselineExpectation, isRequiredRsiBehavioralCheck } from "../rsi/policy";
 import type { Verifier } from "../verification/verifier";
 import { evaluateReview } from "../verification/review";
 import { evaluateMerge, hasRequiredEvidence } from "../security/policy";
@@ -27,6 +28,20 @@ export type PipelineOptions = {
 
 /** The step a resumed run continues from. */
 type ResumePoint = "prepare" | "verify";
+
+function hasRsiBehavioralEvidence(goal: GoalRecord, run: WorkflowRun, evidence: EvidenceRecord[]): boolean {
+  if (goal.kind !== "rsi") return true;
+  const criteria = goal.spec?.acceptanceCriteria ?? goal.acceptance;
+  return criteria.filter(isRequiredRsiBehavioralCheck).every(criterion =>
+    hasRsiBaselineExpectation(criterion) && run.baseSha && run.baseSha !== run.headSha && evidence.some(item => {
+      const proof = item.baselineProof;
+      return item.runId === run.id && item.goalId === goal.id && item.criterionId === criterion.id
+        && item.kind === criterion.kind && item.status === "passed" && item.observedSha === run.headSha && item.exitCode === 0
+        && JSON.stringify(item.command) === JSON.stringify(criterion.command)
+        && proof?.sha === run.baseSha && proof?.exitCode === criterion.baselineExpectedExitCode
+        && proof.matchedOutput === criterion.baselineExpectedOutput;
+    }));
+}
 
 export class WorkflowPipeline {
   private store: StateStore;
@@ -107,7 +122,7 @@ export class WorkflowPipeline {
     const verificationIds = run.verificationEvidenceIds && new Set(run.verificationEvidenceIds);
     const evidence = (await this.store.list<EvidenceRecord>("evidence")).filter(item =>
       item.runId === run.id && item.goalId === goal.id && (!verificationIds || verificationIds.has(item.id)));
-    if (!hasRequiredEvidence(goal, evidence, run.headSha)) {
+    if (!hasRequiredEvidence(goal, evidence, run.headSha) || !hasRsiBehavioralEvidence(goal, run, evidence)) {
       await this.saveGoal(transitionGoal(goal, { type: "block", reason: `Missing criterion evidence for ${run.headSha}. Inspect the open PR and repeat acceptance before delivery.` }), goal);
       return { status: "blocked", runId: run.id };
     }
@@ -223,6 +238,12 @@ export class WorkflowPipeline {
     let updatedGoal: GoalRecord;
     const cwd = run.worktreePath;
     if (!cwd) throw new DomainError("VERIFICATION_FAILED", "Execution returned no worktree path");
+    const criteria = goal.spec?.acceptanceCriteria ?? goal.acceptance;
+    if (goal.kind === "rsi" && criteria.some(isRequiredRsiBehavioralCheck) && !run.baseSha) {
+      updatedGoal = transitionGoal(goal, { type: "fail", reason: "RSI Red or Break requires a recorded baseline commit" });
+      await this.saveGoal(updatedGoal, goal);
+      return { status: "verification-failed", runId: run.id };
+    }
     const baseSha = run.baseSha ?? await this.git.headSha(cwd);
     let changedPaths: string[] = [];
 
@@ -259,7 +280,6 @@ export class WorkflowPipeline {
 
     const currentBeforeReview = await this.store.read<GoalRecord>("goals", goal.id);
     if (currentBeforeReview && ["paused", "canceled", "rejected"].includes(currentBeforeReview.status)) return { status: "stopped", runId: run.id };
-    const criteria = goal.spec?.acceptanceCriteria ?? goal.acceptance;
     const reviewCriteria = criteria.filter((item) => item.kind === "independent_review");
     let reviewOutput: string | undefined;
     const assertVerifiedTree = async () => {
@@ -268,7 +288,7 @@ export class WorkflowPipeline {
       }
     };
     const evidence = await this.verifier.verify({
-      run, criteria, cwd, assertVerifiedTree,
+      run, criteria, cwd, goalKind: goal.kind, assertVerifiedTree,
       reviewer: this.reviewer ? async () => {
         reviewOutput = await (this.reviewer as Reviewer)({ goal, run, cwd, criteria });
         return reviewOutput;
@@ -277,7 +297,8 @@ export class WorkflowPipeline {
     for (const item of evidence) await this.store.write("evidence", item.id, item);
     run.verificationEvidenceIds = evidence.map((item) => item.id);
     await this.store.write("runs", run.id, run);
-    if (evidence.some((item) => item.required && item.status !== "passed") || !hasRequiredEvidence(goal, evidence, run.headSha!)) {
+    if (evidence.some((item) => item.required && item.status !== "passed") || !hasRequiredEvidence(goal, evidence, run.headSha!)
+      || !hasRsiBehavioralEvidence(goal, run, evidence)) {
       updatedGoal = transitionGoal(goal, { type: "fail", reason: "Required verification failed or was not run" });
       await this.saveGoal(updatedGoal, goal);
       goal = updatedGoal;

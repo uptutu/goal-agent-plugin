@@ -28,6 +28,19 @@ describe("RSI API decisions", () => {
     await opportunityDecision({ store, opportunities: new OpportunityService({ store, now: () => now }), workspaceId: "wks_a", opportunityId: "o1", decision: "approve", reason: "aligned", executeOpportunity, requireActiveProject: activeGate });
     expect(executeOpportunity).toHaveBeenCalledWith(expect.objectContaining({ id: "o1", status: "approved" }));
   });
+  it("checks the opportunity before writing an approval", async () => {
+    await store.write("opportunities", opportunity.id, opportunity);
+    const opportunities = new OpportunityService({ store, now: () => now });
+    const executeOpportunity = vi.fn();
+    const validateOpportunity = vi.fn().mockRejectedValue(new Error("Evidence is stale"));
+    await expect(opportunityDecision({
+      store, opportunities, workspaceId: "wks_a", opportunityId: opportunity.id, decision: "approve", reason: "aligned",
+      requireActiveProject: activeGate, validateOpportunity, executeOpportunity,
+    })).rejects.toThrow("Evidence is stale");
+    expect(validateOpportunity).toHaveBeenCalledWith(expect.objectContaining({ id: opportunity.id }));
+    expect(executeOpportunity).not.toHaveBeenCalled();
+    expect(await opportunities.get(opportunity.id)).toMatchObject({ status: "proposed" });
+  });
   it("records manual decisions as paseo-client", async () => {
     await store.write("opportunities", opportunity.id, opportunity);
     await opportunityDecision({ store, opportunities: new OpportunityService({ store, now: () => now }), workspaceId: "wks_a", opportunityId: "o1", decision: "approve", reason: "aligned", requireActiveProject: activeGate });

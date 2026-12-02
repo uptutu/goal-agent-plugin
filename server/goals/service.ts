@@ -1,11 +1,18 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { GoalRecordSchema, type ClarificationAnswer, type GoalRecord, type GoalSource, type GoalSpec, type GoalUnderstanding, type StoredEvent } from "../../shared/model";
 import { DomainError } from "../errors";
 import { StateStore } from "../state/store";
 import { transitionGoal } from "./lifecycle";
 
-export type CreateGoalInput = { workspaceId: string; rawInput: string; source?: GoalSource; provider?: string };
+export type CreateGoalInput = {
+  workspaceId: string; rawInput: string; source?: GoalSource; provider?: string;
+  rsi?: { opportunityId: string; sourceGoalId?: string; risk: GoalRecord["riskLevel"] };
+};
 export type GoalServiceOptions = { store: StateStore; clock?: () => string; id?: () => string };
+
+export function rsiGoalId(workspaceId: string, opportunityId: string): string {
+  return `goal_rsi_${createHash("sha256").update(JSON.stringify([workspaceId, opportunityId])).digest("hex")}`;
+}
 
 export class GoalService {
   private store: StateStore;
@@ -44,14 +51,21 @@ export class GoalService {
 
   async create(input: CreateGoalInput, actor: StoredEvent["actor"] = "paseo-client"): Promise<GoalRecord> {
     if (!input.workspaceId.trim() || !input.rawInput.trim()) throw new DomainError("INVALID_INPUT", "Workspace and goal text are required");
-    const id = this.id();
+    const { rsi } = input;
+    const id = rsi ? rsiGoalId(input.workspaceId, rsi.opportunityId) : this.id();
     const goal = GoalRecordSchema.parse({
       schemaVersion: 2, id, workspaceId: input.workspaceId, source: input.source ?? { kind: "manual" },
       ...(input.provider ? { provider: input.provider } : {}),
+      ...(rsi ? { kind: "rsi", parentGoalId: rsi.sourceGoalId, riskLevel: rsi.risk } : {}),
       status: "clarifying", rawInput: input.rawInput, specRevision: 0, createdAt: this.clock(),
       clarificationMessages: [{ id: randomUUID(), role: "user", text: input.rawInput, at: this.clock(), specRevision: 0 }],
     });
-    await this.store.write("goals", id, goal);
+    if (rsi) {
+      const created = await this.store.compareAndSwap<GoalRecord>("goals", id, current => current === null, goal);
+      if (!created) return this.get(id, input.workspaceId);
+    } else {
+      await this.store.write("goals", id, goal);
+    }
     await this.audit("goal.create", id, "ok", {}, actor);
     return goal;
   }
@@ -79,14 +93,20 @@ export class GoalService {
       next.goalUnderstanding = { restatement: goal.restatement ?? spec.title, spec, assumptions: goal.assumptions };
       next.clarificationPhase = "ready";
     }
-    await this.store.write("goals", goalId, next);
+    const saved = await this.store.compareAndSwap<GoalRecord>("goals", goalId, current => current?.status === goal.status && (current.revision ?? 0) === goal.revision, next);
+    if (!saved) throw new DomainError("GOAL_CHANGED", "Goal changed before the proposal was saved");
     await this.audit("goal.propose", goalId, "ok", { assumption: "Proposal awaits explicit user confirmation" }, "goal-agent");
     return next;
   }
 
-  async confirm(goalId: string, spec: GoalSpec, actor: StoredEvent["actor"] = "paseo-client", reason?: string, understanding?: Pick<GoalUnderstanding, "restatement" | "assumptions">): Promise<GoalRecord> {
+  async confirm(goalId: string, spec: GoalSpec, actor: StoredEvent["actor"] = "paseo-client", reason?: string, understanding?: Pick<GoalUnderstanding, "restatement" | "assumptions">, rsi?: NonNullable<CreateGoalInput["rsi"]>): Promise<GoalRecord> {
     const goal = await this.get(goalId);
     const next = transitionGoal(goal, { type: "confirm", spec });
+    if (rsi) {
+      next.kind = "rsi";
+      next.parentGoalId = rsi.sourceGoalId;
+      next.riskLevel = rsi.risk;
+    }
     delete next.pendingSpec;
     if (understanding) {
       next.restatement = understanding.restatement.trim();
@@ -94,7 +114,8 @@ export class GoalService {
     }
     next.goalUnderstanding = { restatement: next.restatement ?? spec.title, spec, assumptions: next.assumptions };
     next.clarificationPhase = "ready";
-    await this.store.write("goals", goalId, next);
+    const saved = await this.store.compareAndSwap<GoalRecord>("goals", goalId, current => current?.status === goal.status && (current.revision ?? 0) === goal.revision, next);
+    if (!saved) throw new DomainError("GOAL_CHANGED", "Goal changed before the specification was confirmed");
     await this.audit("goal.confirm", goalId, "ok", { specHash: next.specHash, specRevision: next.specRevision, ...(reason ? { reason } : {}) }, actor);
     return next;
   }

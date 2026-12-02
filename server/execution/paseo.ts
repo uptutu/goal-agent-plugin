@@ -28,7 +28,7 @@ export type ExecutionResult =
   | { status: "error" | "timeout"; workspaceId: string; agentId: string; error: string };
 
 export class PaseoExecutor {
-  constructor(private options: { paseo: PaseoApi; notifier?: Notifier; command?: CommandRunner; isStopped?: (goalId: string) => Promise<boolean>; memoryContext?: (workspaceId: string) => Promise<string>; checkpoint?: CheckpointHook; workspaceFor?: WorkspaceResolver }) {}
+  constructor(private options: { paseo: PaseoApi; notifier?: Notifier; command?: CommandRunner; isStopped?: (goalId: string) => Promise<boolean>; memoryContext?: (workspaceId: string) => Promise<string>; checkpoint?: CheckpointHook; workspaceFor?: WorkspaceResolver; beforeAgentLaunch?: (goal: GoalRecord) => Promise<void> }) {}
 
   private async checkpoint(run: WorkflowRun, update: ExecutionCheckpointUpdate): Promise<void> {
     await this.options.checkpoint?.record(run, update);
@@ -92,10 +92,12 @@ export class PaseoExecutor {
   }
 
   private async createPlanner(handle: ExecutionWorkspaceHandle, goal: GoalRecord, launch: AgentLaunch, memoryContext: string): Promise<PaseoAgentHandle> {
+    await this.options.beforeAgentLaunch?.(goal);
     return handle.agents.create({ title: `Plan ${goal.id}`, background: true, config: { ...launch }, prompt: `Create an implementation plan for confirmed goal ${goal.id}. Spec: ${JSON.stringify(goal.spec)}. ${memoryContext} Return only JSON {steps:[{id,title,outcome,dependsOn,acceptanceIds,stopCondition}]}. Do not edit code.` });
   }
 
   private async createImplementation(handle: ExecutionWorkspaceHandle, goal: GoalRecord, run: WorkflowRun, launch: AgentLaunch, memoryContext: string): Promise<PaseoAgentHandle> {
+    await this.options.beforeAgentLaunch?.(goal);
     const prompt = `Implement only the confirmed goal ${goal.id}, spec hash ${goal.specHash}.\nRead AGENTS.md, LESSONS.md, docs/code-standards.md and the acceptance contract before editing.\nSpec: ${JSON.stringify(goal.spec)}\nApproved workflow: ${JSON.stringify(run.plan)}\n${memoryContext}\nAllowed paths: ${goal.boundaries.allowPaths.join(", ") || "repository default"}\nForbidden paths: ${goal.boundaries.forbidPaths.join(", ")}\nDo not weaken acceptance, expand scope, commit secrets, or answer permission requests. Report exact tests run and Not run checks.`;
     return handle.agents.create({ title: `Goal ${goal.id}`, background: true, config: { ...launch }, prompt });
   }

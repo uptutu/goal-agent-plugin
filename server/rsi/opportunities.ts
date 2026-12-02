@@ -1,14 +1,19 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { RsiOpportunitySchema, rsiOwnerId, type RsiOpportunity, type RsiOpportunityStatus } from "../../shared/rsi-model";
 import { DomainError } from "../errors";
 import { StateStore } from "../state/store";
 
-export type NewOpportunity = Omit<RsiOpportunity, "id" | "fingerprint" | "score" | "scoreBreakdown" | "status" | "createdAt" | "updatedAt" | "revalidationRequired" | "decisionReason" | "duplicateOf" | "acceptance" | "workspaceId"> & { workspaceId: string };
+export type NewOpportunity = Omit<RsiOpportunity, "id" | "fingerprint" | "score" | "scoreBreakdown" | "status" | "createdAt" | "updatedAt" | "revalidationRequired" | "decisionReason" | "approvedBy" | "duplicateOf" | "acceptance" | "workspaceId"> & {
+  workspaceId: string;
+  sourceGoalId?: string;
+  acceptance?: RsiOpportunity["acceptance"];
+};
 export type OpportunityEvent =
   | { type: "triage" } | { type: "propose" } | { type: "approve"; actor: "paseo-client" | "goal-agent"; reason: string }
   | { type: "reject"; reason: string } | { type: "defer"; reason: string } | { type: "start"; goalId?: string } | { type: "verify" }
   | { type: "merge"; goalId: string } | { type: "duplicate"; canonicalId: string } | { type: "invalidate"; reason: string }
-  | { type: "link"; goalId: string };
+  | { type: "link"; goalId: string } | { type: "reopen"; reason: string };
 export type OpportunityScore = { total: number; breakdown: Record<string, number> };
 
 const allowed: Record<RsiOpportunityStatus, RsiOpportunityStatus[]> = {
@@ -17,6 +22,22 @@ const allowed: Record<RsiOpportunityStatus, RsiOpportunityStatus[]> = {
   executing: ["verifying", "rejected", "invalid"], verifying: ["merged", "executing", "rejected", "invalid"], merged: [],
   deferred: ["triaged", "proposed", "rejected"], rejected: ["triaged"], duplicate: [], invalid: ["triaged"],
 };
+
+const candidateStatuses: RsiOpportunityStatus[] = ["discovered", "triaged", "proposed"];
+const createQueues = new WeakMap<StateStore, Promise<unknown>>();
+const handoffQueues = new Map<string, Promise<unknown>>();
+
+function isUnlinkedCandidate(opportunity: RsiOpportunity): boolean {
+  return !opportunity.goalId && candidateStatuses.includes(opportunity.status);
+}
+
+function pathSet(paths: string[]): string[] {
+  return [...new Set(paths)].sort();
+}
+
+function sameSnapshot(left: RsiOpportunity, right: RsiOpportunity): boolean {
+  return JSON.stringify(RsiOpportunitySchema.parse(left)) === JSON.stringify(RsiOpportunitySchema.parse(right));
+}
 
 function tokens(text: string): Set<string> {
   return new Set(text.toLowerCase().split(/[^a-z0-9\u4e00-\u9fff]+/).filter((item) => item.length > 2));
@@ -46,74 +67,167 @@ export class OpportunityService {
     return { total: Number(Object.values(breakdown).reduce((sum, value) => sum + value, 0).toFixed(4)), breakdown };
   }
 
-  async create(input: NewOpportunity): Promise<{ opportunity: RsiOpportunity; duplicateOf?: string }> {
+  create(input: NewOpportunity): Promise<{ opportunity: RsiOpportunity; duplicateOf?: string }> {
+    const { store } = this.options;
+    const result = (createQueues.get(store) ?? Promise.resolve()).then(() => this.createOrObserve(input));
+    createQueues.set(store, result.catch(() => undefined));
+    return result;
+  }
+
+  private async createOrObserve(input: NewOpportunity): Promise<{ opportunity: RsiOpportunity; duplicateOf?: string }> {
     const existing = await this.options.store.list<RsiOpportunity>("opportunities");
-    // Fingerprints and duplicate detection are scoped to the explicit Workspace owner. Unmapped
-    // legacy records stay ownerless and cannot suppress a Workspace's new opportunities.
-    const fingerprint = createHash("sha256").update(JSON.stringify([input.workspaceId, input.dimension, input.title.toLowerCase().trim(), [...input.paths].sort()])).digest("hex");
-    const duplicate = existing.find((item) => rsiOwnerId(item) === input.workspaceId && item.fingerprint === fingerprint)
-      ?? existing.find((item) => rsiOwnerId(item) === input.workspaceId && !["merged", "rejected", "invalid"].includes(item.status) && similarity(`${item.title} ${item.summary}`, `${input.title} ${input.summary}`) >= 0.8);
+    const title = input.title.toLowerCase().trim();
+    const paths = pathSet(input.paths);
+    const fingerprint = createHash("sha256").update(JSON.stringify([input.workspaceId, input.dimension, input.type, title, paths])).digest("hex");
+    const matches = existing.filter((item) => rsiOwnerId(item) === input.workspaceId
+      && item.dimension === input.dimension && item.type === input.type && isDeepStrictEqual(pathSet(item.paths ?? []), paths));
+    const duplicate = matches.find((item) => item.fingerprint === fingerprint || item.title.toLowerCase().trim() === title)
+      ?? matches.find((item) => similarity(`${item.title} ${item.summary}`, `${input.title} ${input.summary}`) >= 0.8);
     if (duplicate) {
-      const merged = RsiOpportunitySchema.parse({
-        ...duplicate,
-        evidence: [...duplicate.evidence, ...input.evidence.filter((item) => !duplicate.evidence.some((existing) => existing.ref === item.ref && existing.summary === item.summary))],
-        updatedAt: this.now(),
-      });
-      await this.options.store.write("opportunities", duplicate.id, merged);
-      await this.audit("rsi.opportunity.duplicate-observation", merged, "goal-agent");
-      return { opportunity: merged, duplicateOf: duplicate.id };
+      const opportunity = await this.refreshDuplicate(RsiOpportunitySchema.parse(duplicate), input);
+      await this.audit("rsi.opportunity.duplicate-observation", opportunity, "goal-agent");
+      return { opportunity, duplicateOf: duplicate.id };
     }
     const now = this.now();
     const base = RsiOpportunitySchema.parse({ ...input, id: this.id(), fingerprint, status: "discovered", createdAt: now, updatedAt: now });
     const score = this.score(base);
     const opportunity = { ...base, score: score.total, scoreBreakdown: score.breakdown };
-    await this.options.store.write("opportunities", opportunity.id, opportunity);
+    const created = await this.options.store.compareAndSwap<RsiOpportunity>("opportunities", opportunity.id, (stored) => stored === null, opportunity);
+    if (!created) throw new DomainError("INVALID_TRANSITION", `Opportunity already exists: ${opportunity.id}`);
     await this.audit("rsi.opportunity.create", opportunity, opportunity.createdBy);
     return { opportunity };
   }
 
-  async transition(id: string, event: OpportunityEvent, actor: "paseo-client" | "goal-agent" = "goal-agent"): Promise<RsiOpportunity> {
-    const current = await this.get(id);
-    // Linking records which Goal an opportunity became without changing its stage. It is
-    // idempotent: a repeated link is not an event, so a restart cannot spam the audit log.
-    if (event.type === "link") {
-      if (current.goalId === event.goalId) return current;
-      if (current.goalId) throw new DomainError("INVALID_TRANSITION", `Opportunity already belongs to Goal ${current.goalId}`);
-      const linked = RsiOpportunitySchema.parse({ ...current, goalId: event.goalId, updatedAt: this.now() });
-      await this.options.store.write("opportunities", id, linked);
-      await this.audit("rsi.opportunity.link", linked, actor);
-      return linked;
+  private async refreshDuplicate(current: RsiOpportunity, input: NewOpportunity): Promise<RsiOpportunity> {
+    while (!current.goalId && (current.status === "deferred" || isUnlinkedCandidate(current)) && input.baselineSha?.trim()
+      && (current.baselineSha !== input.baselineSha || (input.goalRevision !== undefined && current.goalRevision !== input.goalRevision))
+      && Date.parse(input.evidenceAt) > Date.parse(current.evidenceAt)) {
+      const refreshed = RsiOpportunitySchema.parse({
+        ...current,
+        evidence: input.evidence, evidenceAt: input.evidenceAt, suggestedAcceptance: input.suggestedAcceptance, acceptance: input.acceptance,
+        risk: input.risk, confidence: input.confidence, value: input.value, urgency: input.urgency, effort: input.effort, goalAlignment: input.goalAlignment,
+        dependencies: input.dependencies, baselineSha: input.baselineSha, sourceGoalId: input.sourceGoalId, goalRevision: input.goalRevision,
+        revalidationRequired: false,
+        updatedAt: this.now(),
+      });
+      const score = this.score(refreshed);
+      const next = { ...refreshed, score: score.total, scoreBreakdown: score.breakdown };
+      if (await this.compareAndSwap(current, next)) return next;
+      current = await this.get(current.id);
     }
-    const nextStatus: RsiOpportunityStatus | undefined = event.type === "triage" ? "triaged"
-      : event.type === "propose" ? "proposed" : event.type === "approve" ? "approved"
+    return current;
+  }
+
+  async transition(
+    id: string, event: OpportunityEvent,
+    actor: "paseo-client" | "goal-agent" = event.type === "approve" ? event.actor : "goal-agent",
+    expected?: RsiOpportunity,
+  ): Promise<RsiOpportunity> {
+    if (event.type === "reopen" || event.type === "reject" || event.type === "defer") {
+      return this.withHandoff(id, () => this.applyTransition(id, event, actor, expected));
+    }
+    return this.applyTransition(id, event, actor, expected);
+  }
+
+  async withHandoff<T>(id: string, work: () => Promise<T>): Promise<T> {
+    const key = JSON.stringify([this.options.store.root, id]);
+    const running = (handoffQueues.get(key) ?? Promise.resolve()).then(work);
+    const settled = running.catch(() => undefined);
+    handoffQueues.set(key, settled);
+    try {
+      return await running;
+    } finally {
+      if (handoffQueues.get(key) === settled) handoffQueues.delete(key);
+    }
+  }
+
+  private async applyTransition(
+    id: string, event: OpportunityEvent, actor: "paseo-client" | "goal-agent", expected?: RsiOpportunity,
+  ): Promise<RsiOpportunity> {
+    const current = await this.get(id);
+    if (expected && !sameSnapshot(current, expected)) {
+      throw new DomainError("INVALID_TRANSITION", `Opportunity changed before ${event.type}: ${id}`);
+    }
+    const reason = "reason" in event ? event.reason : undefined;
+    if ("reason" in event && !reason?.trim()) {
+      throw new DomainError("INVALID_INPUT", "A decision reason is required");
+    }
+    const goalId = "goalId" in event ? event.goalId : undefined;
+    if (goalId && current.goalId && goalId !== current.goalId) {
+      throw new DomainError("INVALID_TRANSITION", `Opportunity already belongs to Goal ${current.goalId}`);
+    }
+    const decisionOnHandoff = event.type === "reopen" || event.type === "reject" || event.type === "defer";
+    const release = decisionOnHandoff && current.status === "approved";
+    if (decisionOnHandoff && current.goalId && await this.options.store.read("goals", current.goalId)) {
+      throw new DomainError("INVALID_TRANSITION", `Goal handoff has started. Manage the decision on Goal ${current.goalId}.`);
+    }
+    const nextStatus: RsiOpportunityStatus = event.type === "link" ? current.status : event.type === "triage" ? "triaged"
+      : event.type === "propose" || event.type === "reopen" ? "proposed" : event.type === "approve" ? "approved"
       : event.type === "reject" ? "rejected" : event.type === "defer" ? "deferred"
       : event.type === "start" ? "executing" : event.type === "verify" ? "verifying"
       : event.type === "merge" ? "merged" : event.type === "duplicate" ? "duplicate" : "invalid";
-    if (event.type === "merge" && current.status !== "verifying") throw new DomainError("INVALID_TRANSITION", "Only verifying opportunities can merge");
-    if (current.status === nextStatus) {
-      await this.audit(`rsi.opportunity.${event.type}`, current, actor, "reason" in event ? event.reason : undefined);
+    if (event.type === "link") {
+      if (current.goalId === goalId) return current;
+      if (current.status !== "approved" && current.status !== "executing") {
+        throw new DomainError("INVALID_TRANSITION", `Cannot link a ${current.status} opportunity`);
+      }
+    } else if (current.status === nextStatus && !(event.type === "approve" && event.actor === "paseo-client" && current.approvedBy !== "paseo-client")) {
       return current;
+    } else {
+      if (event.type === "merge" && current.status !== "verifying") throw new DomainError("INVALID_TRANSITION", "Only verifying opportunities can merge");
+      const linkedFailure = event.type === "invalidate" && current.status === "approved" && Boolean(current.goalId);
+      const manualDeferredApproval = event.type === "approve" && event.actor === "paseo-client" && actor === "paseo-client" && current.status === "deferred";
+      const manualTakeover = event.type === "approve" && event.actor === "paseo-client" && actor === "paseo-client" && current.status === "approved";
+      const scanReopen = (event.type === "triage" || event.type === "propose")
+        && (current.goalId || (actor === "goal-agent" && !isUnlinkedCandidate(current)));
+      const unqualifiedApproval = event.type === "approve" && event.actor === "goal-agent"
+        && (current.goalId || current.revalidationRequired);
+      const reopenReservation = event.type === "reopen" && current.status === "approved";
+      if (scanReopen || unqualifiedApproval || (!linkedFailure && !manualDeferredApproval && !manualTakeover && !reopenReservation && !allowed[current.status].includes(nextStatus))) {
+        throw new DomainError("INVALID_TRANSITION", `Cannot transition opportunity ${current.status} → ${nextStatus}`);
+      }
     }
-    if (!nextStatus || !allowed[current.status].includes(nextStatus)) throw new DomainError("INVALID_TRANSITION", `Cannot transition opportunity ${current.status} → ${nextStatus ?? event.type}`);
-    if ((event.type === "reject" || event.type === "defer" || event.type === "invalidate" || event.type === "approve") && !("reason" in event && event.reason.trim())) throw new DomainError("INVALID_INPUT", "A decision reason is required");
     const next = RsiOpportunitySchema.parse({
       ...current, status: nextStatus, updatedAt: this.now(),
-      decisionReason: "reason" in event ? event.reason : current.decisionReason,
+      decisionReason: reason ?? current.decisionReason,
+      approvedBy: event.type === "approve" ? event.actor : release ? undefined : current.approvedBy,
       duplicateOf: event.type === "duplicate" ? event.canonicalId : current.duplicateOf,
-      goalId: event.type === "merge" ? event.goalId : event.type === "start" ? event.goalId ?? current.goalId : current.goalId,
+      goalId: release ? undefined : goalId ?? current.goalId,
     });
-    await this.options.store.write("opportunities", id, next);
-    await this.audit(`rsi.opportunity.${event.type}`, next, actor, "reason" in event ? event.reason : undefined);
+    if (!await this.compareAndSwap(current, next)) {
+      if (!expected) {
+        const latest = await this.get(id);
+        if ((event.type === "link" && latest.goalId === event.goalId) || sameSnapshot(latest, { ...next, updatedAt: latest.updatedAt })) {
+          return latest;
+        }
+      }
+      throw new DomainError("INVALID_TRANSITION", `Opportunity changed before ${event.type}: ${id}`);
+    }
+    await this.audit(`rsi.opportunity.${event.type}`, next, actor, reason);
     return next;
   }
 
   async revalidate(opportunity: RsiOpportunity, context: { headSha: string; goalRevision?: number }): Promise<RsiOpportunity> {
-    const stale = Boolean((opportunity.baselineSha && opportunity.baselineSha !== context.headSha) || (opportunity.goalRevision !== undefined && context.goalRevision !== undefined && opportunity.goalRevision !== context.goalRevision));
-    if (!stale) return opportunity;
-    const next = RsiOpportunitySchema.parse({ ...opportunity, status: "triaged", revalidationRequired: true, updatedAt: this.now() });
-    await this.options.store.write("opportunities", next.id, next);
+    const current = await this.get(opportunity.id);
+    if (!sameSnapshot(current, opportunity) || !isUnlinkedCandidate(current) || current.revalidationRequired) return current;
+    const stale = !current.baselineSha?.trim() || current.baselineSha !== context.headSha
+      || (current.goalRevision !== undefined && context.goalRevision !== undefined && current.goalRevision !== context.goalRevision);
+    if (!stale) return current;
+    const next: RsiOpportunity = {
+      ...current, status: current.status === "discovered" ? "triaged" : current.status,
+      revalidationRequired: true, updatedAt: this.now(),
+    };
+    if (!await this.compareAndSwap(current, next)) return this.get(current.id);
     await this.audit("rsi.opportunity.revalidate", next, "goal-agent");
     return next;
+  }
+
+  private compareAndSwap(current: RsiOpportunity, next: RsiOpportunity): Promise<boolean> {
+    return this.options.store.compareAndSwap<RsiOpportunity>(
+      "opportunities", current.id,
+      (stored) => stored !== null && sameSnapshot(stored, current),
+      next,
+    );
   }
 
   async get(id: string): Promise<RsiOpportunity> {

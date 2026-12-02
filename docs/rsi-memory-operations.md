@@ -21,13 +21,17 @@ changing those defaults never alters an already-bound Project.
 `trustedVerificationCommands` is Host-level (an exact argv allowlist shared by every Project). Model-authored
 commands outside this list are never executed.
 
-RSI analysis runs in a temporary read-only Git snapshot of the Project's repository, prefers a
-read-only/plan provider mode when available, and verifies that the live checkout's HEAD and status are
+RSI analysis runs in a temporary read-only Git snapshot of the Project's repository, requires an
+advertised read-only mode or a recognized read-only plan mode, and verifies that the live checkout's HEAD and status are
 unchanged. A non-Git Project uses a sealed temporary directory copy instead: it needs no Git baseline or
 clone, supports scheduled/manual read-only analysis, and cannot auto-execute opportunities. All scan triggers
 for a Project share one persistent per-Project coordinator with mutex, cooldown, backoff, and an absolute
 deadline. Coordinator state is keyed by a SHA-256 digest of the Project scope; raw host identifiers never
 become filename segments.
+
+Analysis does not use the profile's implementation options or tool preapprovals. If the provider exposes
+no eligible mode, the scan records the missing capability. Choose a Paseo provider that supports a read-only
+mode for that Project.
 
 A paused, missing, inaccessible, or unreachable Project cannot scan or approve: a scan may auto-execute a
 low-risk opportunity, so both are blocked while the Project cannot be verified. Deferring, rejecting, and
@@ -43,15 +47,27 @@ each Project's own timezone and persists its last-run key per Project.
 ## Analysis and opportunities
 
 RSI analysis is read-only. It runs as an incremental scan after cooldown, a weekly deep Review, a daily
-security/dependency scan, or a manual scan. Every run writes a report, including `no-action` and `incomplete`.
+security/dependency scan, or a manual scan. Every run writes a report, including when no opportunity
+qualifies. Full scans cover security, performance, logic, goal progress, features, architecture, and
+dependencies. Each scheduled dimension reports its status, including failures and budget skips. When the
+agent-call budget cannot cover every dimension, the next scan attempts the least recently tried dimensions
+first. A complete provider failure uses the project's retry backoff. An incomplete report retains its
+findings for review.
+
+Git scans pin each dimension to the recorded base commit. Incremental scans reference the last complete
+project-wide scan, and each dimension receives recent outcomes from its own project.
 
 Opportunities move through `discovered → triaged → proposed → approved → executing → verifying → merged`.
 Deferred, rejected, duplicate, and invalid states are retained. Creation fingerprints and de-duplicates within
-the Project, so the same finding in two Projects is two opportunities. Implementation rechecks baseline SHA
-and goal revision, and the Goal it creates inherits the opportunity's own Project scope.
+the Project and dimension, so the same finding in two Projects is two opportunities. Fresh evidence for a
+known finding updates open proposals and preserves deferrals. Approval checks the current Git baseline,
+referenced Goal version, and same-project dependencies. Execution checks those inputs again before a
+queued Goal starts. Observe mode and non-Git projects can collect proposals for review.
 
-An opportunity learns which Goal it became as soon as that Goal exists, so the outcome of the Goal can
-always be synchronised back into the RSI record even when the process dies in between. The synchronisation
+An approved opportunity reserves a stable Goal ID before the Goal is created, so retrying an interrupted
+handoff or submitting an approval concurrently uses the same Goal. A later scan can continue a valid
+handoff and releases a stale reservation that has no Goal. Once the Goal exists, stop the work from its Goal.
+The synchronisation
 advances one legal stage at a time and is idempotent: a Goal that skipped a stage — merged before the
 opportunity ever reached `verifying` — still leaves the opportunity in the stage its outcome describes, and
 a repeated synchronisation after a restart changes nothing and writes no event. A Goal that failed, was
@@ -70,9 +86,15 @@ an object owned by another Project fails as `NOT_FOUND`.
 ## Automatic implementation
 
 Automatic implementation requires an enabled policy, allowed type/path, low risk, machine-verifiable acceptance
-from the trusted command allowlist, evidence, budget, and a valid baseline. `propose` mode never auto-implements.
-Feature opportunities never auto-execute. At most one opportunity is auto-implemented per coordinated cycle. The resulting goal receives a confirmed spec and follows the normal worktree,
+from the trusted command allowlist, evidence, a complete scan, and a valid baseline. Every required
+executable check must be trusted, including required Red, Break, and real-use checks. Feature opportunities
+require human approval. A coordinated scan can approve one eligible opportunity automatically and still
+propose the remaining findings. The resulting Goal receives a confirmed spec and follows the normal worktree,
 verification, independent review, PR, veto-window, and fixed-SHA merge flow.
+
+Automatic work rechecks the current Project policy just before it starts. Required RSI Red and Break
+checks run the same trusted command against the recorded baseline and the fix. The baseline must exit with
+the configured nonzero `baselineExpectedExitCode` and produce `baselineExpectedOutput`. The fix must exit zero.
 
 Permission requests, failed required checks, stale HEAD, budget exhaustion, path violations, and human stops
 block the pipeline. RSI never lowers acceptance to pass.
@@ -82,7 +104,9 @@ block the pipeline. RSI never lowers acceptance to pass.
 Project memory stores lessons, corrections, and validated practices **per Project**. Agents propose
 candidates; they do not directly rewrite active memory. Retrieval is deterministic, scope-aware,
 confidence-weighted, and token-capped: a run sees only its own Project's memory plus Host-level
-global memory. Prompts include memory IDs, versions, and evidence references.
+global memory. Prompts include memory IDs, versions, and evidence references. Run-based memory records
+verified merge outcomes or failed required checks on the recorded commit. A run contributes evidence once,
+even if its outcome is processed more than once.
 
 Global promotion requires:
 
