@@ -77,6 +77,8 @@ describe("Paseo translations", () => {
     try {
       expect(t("shell.sidebarCount", { count: 2 })).toBe("目标（2）");
       expect(t("auditActor.goal-agent")).toBe("超级目标");
+      expect(t("project.settings.providerProjectDefault")).toBe("使用项目默认配置");
+      expect(t("project.settings.providerUnavailable", { value: "my-agent/model/4" })).toBe("my-agent/model/4（当前不可用）");
       expect(goalStatusLabel("awaiting-confirmation", t)).toBe("待确认");
       expect(formatEvidenceStatus("not_run", t)).toBe("未运行");
       expect(executionStepLabel("verify", t)).toBe("验证");

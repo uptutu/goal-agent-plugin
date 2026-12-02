@@ -132,9 +132,10 @@ export const timezone = z.string();
 export const vetoWindowMinutes = z.number().int().nonnegative().max(10080);
 export const mergeMethod = z.enum(["squash", "merge", "rebase"]);
 export const rsiCooldownMinutes = z.number().int().positive().max(1440);
+export const automaticProvider = "automatic";
 
 export const projectPolicyShape = {
-  provider: provider.default("codex/gpt-5.4"),
+  provider: provider.default(automaticProvider),
   verificationProfile: verificationProfile.default("default"),
   automationMode: automationMode.default("auto-low-risk"),
   nightlyTime: nightlyTime.default("03:00"),

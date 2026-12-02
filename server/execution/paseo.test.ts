@@ -15,7 +15,13 @@ const makeRun = () => ({ id: "r1", goalId: goalA.id, attempt: 1, agentIds: [] })
 function fakePaseo(status = "idle") {
   const wait = vi.fn().mockResolvedValueOnce({ status: "idle", final: null, error: null, lastMessage: JSON.stringify({ steps: [{ id: "s1", title: "Build", outcome: "Works", dependsOn: [], acceptanceIds: ["ac1"], stopCondition: "fail" }] }) }).mockResolvedValue({ status, final: null, error: null, lastMessage: "done" });
   const workspace = { id: "ws1", directory: "/repo-a/.worktrees/goal_1", agents: { create: vi.fn().mockResolvedValue({ id: "agent1", waitForFinish: wait, refresh: vi.fn().mockResolvedValue({ agent: { status: "idle" } }), lastUsage: null }) } };
-  return { workspaces: { create: vi.fn().mockResolvedValue(workspace), archive: vi.fn() }, agents: { create: vi.fn() }, workspace };
+  return {
+    workspaces: { create: vi.fn().mockResolvedValue(workspace), archive: vi.fn() },
+    agents: { create: vi.fn() },
+    providers: { waitForReady: vi.fn().mockResolvedValue({ entries: [{ provider: "custom", label: "Custom", status: "ready", enabled: true, models: [{ id: "model/with/slash", label: "Model", isSelectable: true }] }] }) },
+    config: { get: vi.fn().mockResolvedValue({ config: { agentProfiles: [] } }) },
+    workspace,
+  };
 }
 
 describe("PaseoExecutor", () => {
@@ -65,5 +71,27 @@ describe("PaseoExecutor", () => {
   it("does not treat timeout as completion", async () => {
     const result = await new PaseoExecutor({ paseo: fakePaseo("timeout") as never, command }).startRun(workspaceA, goalA, makeRun());
     expect(result.status).toBe("timeout");
+  });
+  it("uses the Goal override for both planning and implementation when the Project default is unavailable", async () => {
+    const paseo = fakePaseo();
+    await new PaseoExecutor({ paseo: paseo as never, command }).startRun(
+      { ...workspaceA, provider: "codex/unavailable" },
+      { ...goalA, provider: "custom/model/with/slash" },
+      makeRun(),
+    );
+    expect(paseo.workspace.agents.create).toHaveBeenCalledTimes(2);
+    for (const [request] of paseo.workspace.agents.create.mock.calls) {
+      expect(request.config.provider).toBe("custom/model/with/slash");
+    }
+  });
+  it("does not create an execution worktree for an unavailable Goal override", async () => {
+    const paseo = fakePaseo();
+    await expect(new PaseoExecutor({ paseo: paseo as never, command }).startRun(
+      workspaceA,
+      { ...goalA, provider: "missing/model" },
+      makeRun(),
+    )).rejects.toThrow(/unavailable/);
+    expect(paseo.workspaces.create).not.toHaveBeenCalled();
+    expect(paseo.workspace.agents.create).not.toHaveBeenCalled();
   });
 });

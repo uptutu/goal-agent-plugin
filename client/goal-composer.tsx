@@ -2,17 +2,19 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, Modal, useToast } from "@getpaseo/plugin/client/ui";
 import type { ReactNode } from "react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
 import type { GoalSpec } from "../shared/model";
 import type { ProjectSummary } from "../shared/project";
-import { goalActionRpc, goalConfirmRpc, goalCreateRpc, riskApprovalRpc } from "../shared/rpc";
+import { goalActionRpc, goalConfirmRpc, goalCreateRpc, goalRetryClarificationRpc, riskApprovalRpc } from "../shared/rpc";
 import type { GoalRow } from "../shared/snapshot";
 import { formatEvidenceStatus } from "./goal-view";
 import { useMessages } from "./messages";
 import { canStartProjectWork, projectBlockedReason } from "./rsi-view";
 import type { GoalAgentTheme } from "./theme";
+import { ProviderSelect } from "./provider-select";
+import { automaticProvider } from "../shared/project";
 
 /**
  * The primary "create goal" action and the Goal detail panel.
@@ -29,15 +31,18 @@ export function GoalComposer({ scope, project, onGoalChanged, theme, compact = f
   const toast = useToast();
   const [open, setOpen] = useState(false);
   const [rawInput, setRawInput] = useState("");
+  const [provider, setProvider] = useState(automaticProvider);
+  useEffect(() => setProvider(automaticProvider), [scope]);
   // No new Goal starts on a paused or non-active Project (controller ruling); the server enforces
   // it too, so the button mirrors it and the blocked action is visible before the click.
   const canCreate = canStartProjectWork(scope, project);
   const blockedReason = projectBlockedReason(project, t);
   const mutation = useMutation({
     // Goal creation is Project-scoped; without a selected Project there is no valid target.
-    mutationFn: () => scope ? create({ workspaceId: scope, rawInput }) : Promise.reject(new Error(t("goals.selectProject"))),
+    mutationFn: () => scope ? create({ workspaceId: scope, rawInput, ...(provider !== automaticProvider ? { provider } : {}) }) : Promise.reject(new Error(t("goals.selectProject"))),
     onSuccess: () => {
       setRawInput("");
+      setProvider(automaticProvider);
       setOpen(false);
       onGoalChanged();
       void client.invalidateQueries({ queryKey: ["goal-agent"] });
@@ -73,6 +78,7 @@ export function GoalComposer({ scope, project, onGoalChanged, theme, compact = f
               accessibilityLabel={t("goals.desiredOutcome")}
               style={[styles.input, { color: theme.colors.text, backgroundColor: theme.colors.control, borderColor: theme.colors.border }]}
             />
+            <ProviderSelect label={t("project.settings.provider")} value={provider} cwd={project?.directory || undefined} onValueChange={setProvider} inherit inheritLabel={t("project.settings.providerProjectDefault")} />
             <Text style={[styles.help, { color: theme.colors.muted }]}>{t("goals.creationDescription")}</Text>
             <View style={styles.actions}>
               <Pressable accessibilityRole="button" onPress={() => setOpen(false)} style={[styles.secondaryButton, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
@@ -94,14 +100,17 @@ export function GoalComposer({ scope, project, onGoalChanged, theme, compact = f
   );
 }
 
-export function GoalDetail({ goal, onChanged, theme, mode }: { goal: GoalRow; onChanged: () => void; theme: GoalAgentTheme; mode: "wide" | "tablet" | "compact" | "mobile" }) {
+export function GoalDetail({ goal, onChanged, theme, mode, cwd }: { goal: GoalRow; onChanged: () => void; theme: GoalAgentTheme; mode: "wide" | "tablet" | "compact" | "mobile"; cwd?: string }) {
   const { t } = useMessages();
   const actionRpc = useRpc(goalActionRpc);
   const confirmRpc = useRpc(goalConfirmRpc);
   const riskRpc = useRpc(riskApprovalRpc);
+  const retryRpc = useRpc(goalRetryClarificationRpc);
   const toast = useToast();
   const client = useQueryClient();
   const [reason, setReason] = useState("");
+  const [retryProvider, setRetryProvider] = useState(goal.provider ?? automaticProvider);
+  useEffect(() => setRetryProvider(goal.provider ?? automaticProvider), [goal.id, goal.provider]);
   // Every Goal mutation is scoped to the Goal's owning Project; an unowned legacy Goal cannot
   // be mutated (the server rejects it as NOT_FOUND), so surface that instead of a wrong call.
   const owner = goal.workspaceId;
@@ -138,6 +147,18 @@ export function GoalDetail({ goal, onChanged, theme, mode }: { goal: GoalRow; on
       onChanged();
       void client.invalidateQueries({ queryKey: ["goal-agent"] });
       toast.show(t("goals.riskRecorded"), { variant: "success" });
+    },
+    onError: (error) => toast.error(String(error)),
+  });
+  const retry = useMutation({
+    mutationFn: () => {
+      if (!owner) return Promise.reject(new Error(t("goals.noProjectOwner")));
+      return retryRpc({ workspaceId: owner, goalId: goal.id, provider: retryProvider });
+    },
+    onSuccess: () => {
+      onChanged();
+      void client.invalidateQueries({ queryKey: ["goal-agent"] });
+      toast.show(t("goals.updated"), { variant: "success" });
     },
     onError: (error) => toast.error(String(error)),
   });
@@ -194,22 +215,33 @@ export function GoalDetail({ goal, onChanged, theme, mode }: { goal: GoalRow; on
         ) : null}
         {goal.status === "blocked" ? (
           <View style={styles.riskForm}>
-            <TextInput
-              value={reason}
-              onChangeText={setReason}
-              placeholder={t("goals.riskReasonPlaceholder")}
-              placeholderTextColor={theme.colors.muted}
-              accessibilityLabel={t("goals.riskReason")}
-              style={[styles.input, { color: theme.colors.text, backgroundColor: theme.colors.control, borderColor: theme.colors.border }]}
-            />
-            <View style={styles.actions}>
-              <Pressable accessibilityRole="button" disabled={!reason.trim() || risk.isPending} onPress={() => risk.mutate({ goalId: goal.id, decision: "approve", reason })} style={[styles.primaryButton, { backgroundColor: theme.colors.accent, opacity: !reason.trim() || risk.isPending ? 0.5 : 1 }]}>
-                <Text style={[styles.primaryButtonText, { color: theme.colors.onAccent }]}>{t("goals.approveRisk")}</Text>
-              </Pressable>
-              <Pressable accessibilityRole="button" disabled={!reason.trim() || risk.isPending} onPress={() => risk.mutate({ goalId: goal.id, decision: "reject", reason })} style={[styles.dangerButton, { borderColor: theme.colors.danger, opacity: !reason.trim() || risk.isPending ? 0.5 : 1 }]}>
-                <Text style={[styles.dangerButtonText, { color: theme.colors.danger }]}>{t("goals.reject")}</Text>
-              </Pressable>
-            </View>
+            {goal.clarificationPhase === "blocked" ? (
+              <>
+                <ProviderSelect label={t("project.settings.provider")} value={retryProvider} cwd={cwd} onValueChange={setRetryProvider} inherit inheritLabel={t("project.settings.providerProjectDefault")} />
+                <Pressable accessibilityRole="button" disabled={retry.isPending} onPress={() => retry.mutate()} style={[styles.primaryButton, { backgroundColor: theme.colors.accent, opacity: retry.isPending ? 0.5 : 1 }]}>
+                  <Text style={[styles.primaryButtonText, { color: theme.colors.onAccent }]}>{t("goals.retryClarification")}</Text>
+                </Pressable>
+              </>
+            ) : (
+              <>
+                <TextInput
+                  value={reason}
+                  onChangeText={setReason}
+                  placeholder={t("goals.riskReasonPlaceholder")}
+                  placeholderTextColor={theme.colors.muted}
+                  accessibilityLabel={t("goals.riskReason")}
+                  style={[styles.input, { color: theme.colors.text, backgroundColor: theme.colors.control, borderColor: theme.colors.border }]}
+                />
+                <View style={styles.actions}>
+                  <Pressable accessibilityRole="button" disabled={!reason.trim() || risk.isPending} onPress={() => risk.mutate({ goalId: goal.id, decision: "approve", reason })} style={[styles.primaryButton, { backgroundColor: theme.colors.accent, opacity: !reason.trim() || risk.isPending ? 0.5 : 1 }]}>
+                    <Text style={[styles.primaryButtonText, { color: theme.colors.onAccent }]}>{t("goals.approveRisk")}</Text>
+                  </Pressable>
+                  <Pressable accessibilityRole="button" disabled={!reason.trim() || risk.isPending} onPress={() => risk.mutate({ goalId: goal.id, decision: "reject", reason })} style={[styles.dangerButton, { borderColor: theme.colors.danger, opacity: !reason.trim() || risk.isPending ? 0.5 : 1 }]}>
+                    <Text style={[styles.dangerButtonText, { color: theme.colors.danger }]}>{t("goals.reject")}</Text>
+                  </Pressable>
+                </View>
+              </>
+            )}
           </View>
         ) : null}
         {!["merged", "canceled", "rejected"].includes(goal.status) ? (

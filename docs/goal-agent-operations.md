@@ -51,7 +51,10 @@ Host settings are Host-wide and apply to the plugin, not to one project:
 
 Per-Project policy, edited in the Project section of the settings screen:
 
-- `provider`: an installed Paseo `provider/model` value.
+- `provider`: a selectable Paseo `provider/model` value, or `automatic` to use a configured Paseo
+  agent profile or the catalog's unique default model. New Goals can override this choice. A saved
+  provider/model that is no longer available stays visible and must be changed explicitly; the
+  plugin never silently switches providers.
 - `verificationProfile`: verification profile name.
 - `automationMode`: `observe`, `propose`, or `auto-low-risk`.
 - `nightlyTime` and `timezone`: daily report time and IANA timezone.
@@ -67,6 +70,11 @@ and selecting the intended settings.
 
 Project configurations are stored under `stateDir/project-configs/`, keyed by a SHA-256 digest of the Project
 scope. Both settings surfaces use an optimistic revision and reject stale edits.
+
+Provider and model choices come from Paseo's ready, enabled provider catalog. Clarification,
+planning, execution, RSI review, and independent review validate their selected model before
+creating agents. Clarification-blocked Goals can retry with another available provider/model while
+keeping their questionnaire answers.
 
 ### Archive, directory loss, and Paseo outage
 

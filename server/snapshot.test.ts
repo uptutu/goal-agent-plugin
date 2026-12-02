@@ -26,7 +26,7 @@ async function dualReadState(): Promise<{ root: string; globalRoot: string }> {
   await mkdir(join(root, "goal-runs", "run_b"), { recursive: true });
   await mkdir(join(globalRoot, "memories"));
 
-  await writeFile(join(root, "goals", "g_a.json"), JSON.stringify({ id: "g_a", status: "merged", workspaceId: SCOPE_A, mergedSha: "abc123", rawInput: "Alpha goal" }));
+  await writeFile(join(root, "goals", "g_a.json"), JSON.stringify({ id: "g_a", status: "merged", workspaceId: SCOPE_A, mergedSha: "abc123", rawInput: "Alpha goal", provider: "custom/model/4" }));
   await writeFile(join(root, "goals", "g_b.json"), JSON.stringify({ id: "g_b", status: "running", workspaceId: SCOPE_B, rawInput: "Beta goal" }));
 
   await writeFile(join(root, "runs", "r_a.json"), JSON.stringify({ id: "r_a", goalId: "g_a", attempt: 1, status: "failed", currentStep: "verify", startedAt: "2026-12-01T00:00:00.000Z" }));
@@ -70,6 +70,7 @@ describe("workspace-scoped snapshot", () => {
     const { root } = await dualReadState();
     const snapshot = readSnapshot({ stateDir: root, workspaceId: SCOPE_A });
     expect(snapshot.goals).toHaveLength(1);
+    expect(snapshot.goals[0]?.provider).toBe("custom/model/4");
     const goals = snapshot.goals.every((goal) => goal.workspaceId === SCOPE_A);
     expect(goals).toBe(true);
     expect(snapshot.rsiReports).toHaveLength(1);

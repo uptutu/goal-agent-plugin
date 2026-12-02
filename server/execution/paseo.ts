@@ -6,6 +6,7 @@ import { runCommand, type CommandOptions, type CommandResult } from "../security
 type CommandRunner = (argv: string[], options?: CommandOptions) => Promise<CommandResult>;
 import { parsePlanningResponse } from "../goals/clarification";
 import { waitForAgentFinish } from "./wait";
+import { resolveAgentChoice } from "../provider";
 
 export type Notifier = (input: { title: string; body: string; goalId: string }) => Promise<void>;
 export type ExecutionResult =
@@ -22,17 +23,18 @@ export class PaseoExecutor {
     const gitBase = await command(["git", "rev-parse", workspace.baseBranch], { cwd: workspace.repoPath });
     if (gitBase.exitCode === 0) run.baseSha = gitBase.stdout.trim();
     run.ownerWorkspaceId = workspace.scope;
+    const agentProvider = await resolveAgentChoice(this.options.paseo, workspace.repoPath, goal.provider ?? workspace.provider);
     const workspaceHandle = await this.options.paseo.workspaces.create({
       source: { kind: "worktree", cwd: workspace.repoPath, action: "branch-off", baseBranch: workspace.baseBranch, branchName: `goal/${goal.id}`, worktreeSlug: `goal-${goal.id}` },
       metadata: { goalId: goal.id, runId: run.id, specHash: goal.specHash ?? "", ownerWorkspaceId: workspace.scope },
     });
     const memoryContext = await this.options.memoryContext?.(workspace.scope) ?? "";
-    const planner = await workspaceHandle.agents.create({ title: `Plan ${goal.id}`, background: true, config: { provider: workspace.provider }, prompt: `Create an implementation plan for confirmed goal ${goal.id}. Spec: ${JSON.stringify(goal.spec)}. ${memoryContext} Return only JSON {steps:[{id,title,outcome,dependsOn,acceptanceIds,stopCondition}]}. Do not edit code.` });
+    const planner = await workspaceHandle.agents.create({ title: `Plan ${goal.id}`, background: true, config: { provider: agentProvider }, prompt: `Create an implementation plan for confirmed goal ${goal.id}. Spec: ${JSON.stringify(goal.spec)}. ${memoryContext} Return only JSON {steps:[{id,title,outcome,dependsOn,acceptanceIds,stopCondition}]}. Do not edit code.` });
     const planned = await waitForAgentFinish(planner);
     if (planned.status !== "idle") return { status: planned.status === "permission" ? "permission" : "error", workspaceId: workspaceHandle.id, agentId: planner.id, pendingPermissions: [], error: planned.error ?? `Planning ${planned.status}` };
     run.plan = parsePlanningResponse(planned.lastMessage ?? "").steps;
     const prompt = `Implement only the confirmed goal ${goal.id}, spec hash ${goal.specHash}.\nRead AGENTS.md, LESSONS.md, docs/code-standards.md and the acceptance contract before editing.\nSpec: ${JSON.stringify(goal.spec)}\nApproved workflow: ${JSON.stringify(run.plan)}\n${memoryContext}\nAllowed paths: ${goal.boundaries.allowPaths.join(", ") || "repository default"}\nForbidden paths: ${goal.boundaries.forbidPaths.join(", ")}\nDo not weaken acceptance, expand scope, commit secrets, or answer permission requests. Report exact tests run and Not run checks.`;
-    const agent = await workspaceHandle.agents.create({ title: `Goal ${goal.id}`, background: true, config: { provider: workspace.provider }, prompt });
+    const agent = await workspaceHandle.agents.create({ title: `Goal ${goal.id}`, background: true, config: { provider: agentProvider }, prompt });
     run.workspaceId = workspaceHandle.id;
     run.agentIds = [agent.id];
     run.worktreePath = workspaceHandle.directory ?? undefined;

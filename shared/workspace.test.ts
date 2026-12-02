@@ -37,7 +37,7 @@ describe("Workspace schemas", () => {
 
   it("fills host defaults for a newly bound workspace", () => {
     expect(WorkspaceDefaultsSchema.parse({})).toMatchObject({
-      provider: "codex/gpt-5.4",
+      provider: "automatic",
       verificationProfile: "default",
       automationMode: "auto-low-risk",
       nightlyTime: "03:00",

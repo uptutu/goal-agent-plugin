@@ -26,6 +26,11 @@ describe("GoalService", () => {
     expect(goal.status).toBe("clarifying");
     expect((await store.list<StoredEvent>("events")).at(-1)).toMatchObject({ actor: "paseo-client", action: "goal.create" });
   });
+  it("persists an explicit Paseo provider/model override on the Goal", async () => {
+    const goal = await service.create({ workspaceId: "wks_a", rawInput: "Add export", provider: "custom/model/4" });
+    expect(goal.provider).toBe("custom/model/4");
+    expect(await store.read("goals", goal.id)).toMatchObject({ provider: "custom/model/4" });
+  });
   it("rejects confirmation without a structured spec", async () => {
     const goal = await service.create({ workspaceId: "wks_a", rawInput: "Add export" });
     await expect(service.confirm(goal.id, {} as GoalSpec)).rejects.toThrow(/awaiting-confirmation|spec/i);

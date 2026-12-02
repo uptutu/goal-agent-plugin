@@ -13,7 +13,10 @@ const id = z.string().min(1);
  */
 const scoped = { workspaceId: ProjectScopeSchema };
 export const goalCreateRpc = defineRpc({
-  name: "goal-agent.goal.create", input: z.object({ ...scoped, rawInput: z.string().min(1), source: z.object({ kind: z.enum(["manual", "issue", "document"]), url: z.string().optional() }).optional() }), output: z.unknown(),
+  name: "goal-agent.goal.create", input: z.object({ ...scoped, rawInput: z.string().min(1), provider: z.string().min(1).optional(), source: z.object({ kind: z.enum(["manual", "issue", "document"]), url: z.string().optional() }).optional() }), output: z.unknown(),
+});
+export const goalRetryClarificationRpc = defineRpc({
+  name: "goal-agent.goal.retry-clarification", input: z.object({ ...scoped, goalId: id, provider: z.string().min(1) }), output: z.unknown(),
 });
 export const goalAnswerRpc = defineRpc({ name: "goal-agent.goal.answer", input: z.object({ ...scoped, goalId: id, answer: z.string().min(1) }), output: z.unknown() });
 export const goalQuestionnaireDraftRpc = defineRpc({ name: "goal-agent.goal.questionnaire-draft", input: z.object({ ...scoped, goalId: id, answers: z.array(ClarificationAnswerSchema).max(12) }), output: z.unknown() });

@@ -5,7 +5,7 @@ import type { GoalRecord, GoalSpec, WorkflowRun } from "./shared/model";
 import { stateSettings } from "./shared/settings";
 import { goalSnapshotRpc } from "./shared/snapshot";
 import { goalSidebarCountRpc } from "./shared/sidebar";
-import { goalCreateRpc, goalAnswerRpc, goalConfirmRpc, goalActionRpc, goalProposeRpc, goalQuestionnaireRpc, goalQuestionnaireDraftRpc, riskApprovalRpc } from "./shared/rpc";
+import { goalCreateRpc, goalAnswerRpc, goalConfirmRpc, goalActionRpc, goalProposeRpc, goalQuestionnaireRpc, goalQuestionnaireDraftRpc, goalRetryClarificationRpc, riskApprovalRpc } from "./shared/rpc";
 import { settingsReadRpc, settingsSaveRpc } from "./shared/settings-rpc";
 import { readSnapshot } from "./server/snapshot";
 import { readSidebarCount } from "./server/sidebar";
@@ -43,15 +43,17 @@ import { MemoryIngestionService } from "./server/memory/ingestion";
 import { registerMigrationApi, type MigrationApiServices } from "./server/workspaces/migration-api";
 import { requireWorkspaceRecord } from "./server/workspaces/ownership";
 import { workspaceStateKey } from "./server/workspaces/key";
-import { ProjectDefaultsSchema, type ProjectConfig, type ProjectDefaults, type ProjectSummary } from "./shared/project";
+import { automaticProvider, ProjectDefaultsSchema, type ProjectConfig, type ProjectDefaults, type ProjectSummary } from "./shared/project";
 import { PaseoProjectResolver } from "./server/projects/resolver";
 import { ProjectRegistry } from "./server/projects/registry";
+import { resolveAgentChoice } from "./server/provider";
 import { degradedProjectSummary, registerProjectApi, PROJECT_RESOLVE_OUTAGE_REASON, type ProjectApiServices } from "./server/projects/api";
 import { migrateToProjectScope } from "./server/projects/migration";
 import { composeHostSettings, hostSettingsRevision, HOST_SETTINGS_COLLECTION, HOST_SETTINGS_ID, mergeOverlay, normalizeOverlay, reconcileOverlay, stableStringify, type HostSettingsOverlay } from "./server/host-settings";
 
 async function runPrompt(paseo: PaseoApi, input: { cwd: string; provider: string; title: string; prompt: string; modeId?: string; signal?: AbortSignal }): Promise<string> {
-  const agent = await paseo.agents.create({ cwd: input.cwd, title: input.title, background: true, config: { provider: input.provider, ...(input.modeId ? { modeId: input.modeId } : {}) }, prompt: input.prompt });
+  const provider = await resolveAgentChoice(paseo, input.cwd, input.provider);
+  const agent = await paseo.agents.create({ cwd: input.cwd, title: input.title, background: true, config: { provider, ...(input.modeId ? { modeId: input.modeId } : {}) }, prompt: input.prompt });
   return runAgentPrompt(agent, input.signal);
 }
 
@@ -60,15 +62,16 @@ async function analyzeWithAgent(paseo: PaseoApi, input: AnalyzeDimensionInput): 
   const snapshot = analysisMode === "directory"
     ? await createReadOnlyDirectorySnapshot(input.workspace.repoPath)
     : await createReadOnlySnapshot(input.workspace.repoPath, input.workspace.baseBranch);
-  let modeId: string | undefined;
-  try {
-    const modes = await paseo.providers.listModes(input.workspace.provider, { cwd: snapshot.cwd });
-    modeId = modes.modes?.find((mode) => /read|plan|ask|observe/i.test(`${mode.id} ${mode.label} ${mode.description ?? ""}`))?.id;
-  } catch { /* provider mode discovery is optional */ }
   let text: string;
   try {
+    const provider = await resolveAgentChoice(paseo, snapshot.cwd, input.workspace.provider);
+    let modeId: string | undefined;
+    try {
+      const modes = await paseo.providers.listModes(provider.slice(0, provider.indexOf("/")), { cwd: snapshot.cwd });
+      modeId = modes.modes?.find((mode) => /read|plan|ask|observe/i.test(`${mode.id} ${mode.label} ${mode.description ?? ""}`))?.id;
+    } catch { /* provider mode discovery is optional */ }
     text = await runPrompt(paseo, {
-      cwd: snapshot.cwd, provider: input.workspace.provider, title: `RSI ${input.dimension} review`, modeId, signal: input.signal,
+      cwd: snapshot.cwd, provider, title: `RSI ${input.dimension} review`, modeId, signal: input.signal,
       prompt: `Perform a read-only ${input.dimension} review for workspace ${input.workspace.scope}. Read AGENTS.md, LESSONS.md, goals, runs, evidence, ${analysisMode === "git" ? "Git history, " : ""}CI/issues/docs and available metrics. Do not modify files. Return only JSON {summary,opportunities,unavailable}. Each opportunity must include title,summary,evidence:[{kind,ref,summary}],acceptance:[{id,description,kind,command}],paths,risk,confidence,value,urgency,effort,goalAlignment,dependencies. Return [] when evidence is insufficient. Baseline SHA: ${input.headSha ?? "not applicable"}. Goals: ${JSON.stringify(input.goals.map((goal) => ({ id: goal.id, title: goal.spec?.title, status: goal.status, revision: goal.revision })))}`,
     });
     await snapshot.assertOriginalUnchanged();
@@ -386,7 +389,10 @@ export default function contribute(server: PluginServerContext) {
     // read-only for history and can never start new Goals.
     const project = await requireActiveProject(input.workspaceId);
     const source = input.source && input.source.kind !== "manual" ? await readSource(input.source, (argv) => runGitHub(argv, project.repoPath).then((result) => { if (result.exitCode !== 0) throw new Error(result.stderr); return result.stdout; })) : null;
-    const goal = await service.create({ workspaceId: input.workspaceId, source: input.source, rawInput: source ? `${input.rawInput}\n\nSource: ${source.title}\n${source.url ?? ""}\n${source.text}`.trim() : input.rawInput });
+    const override = input.provider === automaticProvider ? undefined : input.provider;
+    const provider = override ?? project.provider;
+    await resolveAgentChoice(paseo!, project.repoPath, provider);
+    const goal = await service.create({ workspaceId: input.workspaceId, source: input.source, provider: override, rawInput: source ? `${input.rawInput}\n\nSource: ${source.title}\n${source.url ?? ""}\n${source.text}`.trim() : input.rawInput });
     void clarify(goal);
     return goal;
   });
@@ -415,6 +421,22 @@ export default function contribute(server: PluginServerContext) {
     await requireWorkspaceRecord(state, "goals", input.goalId, input.workspaceId);
     return service.saveQuestionnaireDraft(input.goalId, input.answers);
   });
+  server.handle(goalRetryClarificationRpc, async (input) => {
+    const { store: state, goals: service } = requireState();
+    await requireWorkspaceRecord(state, "goals", input.goalId, input.workspaceId);
+    const config = await requireActiveProject(input.workspaceId);
+    if (config.automationMode === "observe") throw new DomainError("INVALID_TRANSITION", "Clarification cannot run while automation mode is observe");
+    const provider = input.provider === automaticProvider ? undefined : input.provider;
+    await resolveAgentChoice(paseo!, config.repoPath, provider ?? config.provider);
+    const goal = await service.get(input.goalId, input.workspaceId);
+    if (goal.status !== "blocked" || goal.clarificationPhase !== "blocked") throw new DomainError("INVALID_TRANSITION", "Only clarification-blocked goals can be retried");
+    const next = { ...goal, revision: goal.revision + 1, status: "clarifying" as const, provider, blockedReason: undefined, resumeStatus: undefined, clarificationPhase: goal.questionnaire && goal.questionnaireAnswers.length ? "answering" as const : "idle" as const };
+    const changed = await state.compareAndSwap<GoalRecord>("goals", goal.id, (current) => current?.status === "blocked" && current.clarificationPhase === "blocked" && current.revision === goal.revision, next);
+    if (!changed) throw new DomainError("GOAL_CHANGED", "Goal changed; reload before retrying clarification");
+    const claimed = await clarify(next, next.questionnaire && next.questionnaireAnswers.length ? next.questionnaireAnswers : undefined);
+    if (!claimed) throw new DomainError("GOAL_CHANGED", "Clarification could not be started; reload the goal");
+    return service.get(input.goalId, input.workspaceId);
+  });
   server.handle(goalConfirmRpc, async (input) => {
     const { store: state, goals: service } = requireState();
     await requireWorkspaceRecord(state, "goals", input.goalId, input.workspaceId);
@@ -437,7 +459,11 @@ export default function contribute(server: PluginServerContext) {
   server.handle(riskApprovalRpc, async (input) => {
     const { store: state, goals: service } = requireState();
     await requireWorkspaceRecord(state, "goals", input.goalId, input.workspaceId);
-    if (input.decision === "approve") await requireActiveProject(input.workspaceId);
+    if (input.decision === "approve") {
+      const current = await service.get(input.goalId, input.workspaceId);
+      if (current.clarificationPhase === "blocked") throw new DomainError("INVALID_TRANSITION", "Retry clarification with an available Paseo agent and model");
+      await requireActiveProject(input.workspaceId);
+    }
     const goal = await service.approveRisk(input.goalId, input.decision, input.reason);
     if (goal.status === "clarifying" && goal.questionnaire && goal.questionnaireAnswers.length) await clarify(goal, goal.questionnaireAnswers);
     else if (goal.status === "clarifying") void clarify(goal);
@@ -470,7 +496,7 @@ export default function contribute(server: PluginServerContext) {
     try {
       const source = { ...initial, questionnaireAnswers: answers ?? initial.questionnaireAnswers, clarificationPhase: phase, clarificationRequestId: requestId };
       const understanding = Boolean(answers && source.questionnaire);
-      const output = await runPrompt(paseo!, { cwd: config.repoPath, provider: config.provider, title: `Clarify ${initial.id}`, prompt: understanding ? buildUnderstandingPrompt(source, source.questionnaire!) : buildClarificationPrompt(source, config.repoPath) });
+      const output = await runPrompt(paseo!, { cwd: config.repoPath, provider: initial.provider ?? config.provider, title: `Clarify ${initial.id}`, prompt: understanding ? buildUnderstandingPrompt(source, source.questionnaire!) : buildClarificationPrompt(source, config.repoPath) });
       const response = parseClarificationResponse(output);
       const current = await store.read<GoalRecord>("goals", initial.id);
       if (!current || current.clarificationRequestId !== requestId || ["awaiting-confirmation", "rejected", "canceled"].includes(current.status)) return true;
@@ -502,6 +528,7 @@ export default function contribute(server: PluginServerContext) {
       }
     } catch (error) {
       const goal = await goals!.get(initial.id);
+      if (goal.status !== "clarifying" || goal.clarificationRequestId !== requestId) return true;
       const blocked = transitionGoal(goal, { type: "block", reason: String(error) });
       blocked.clarificationPhase = "blocked";
       await store.compareAndSwap<GoalRecord>("goals", initial.id, (stored) => stored?.status === "clarifying" && stored.clarificationRequestId === requestId, blocked);
@@ -578,11 +605,11 @@ export default function contribute(server: PluginServerContext) {
       await store!.appendEvent({ schemaVersion: 1, id: randomUUID(), at: new Date().toISOString(), actor: "goal-agent", action: "agent.notification", goalId: notice.goalId, result: "sent", details: { title: notice.title, body: notice.body } });
     } });
     const verifier = new Verifier({ isCommandAllowed: (argv) => (hostTrustedCommands).some((allowed) => JSON.stringify(allowed) === JSON.stringify(argv)) });
-    const reviewer = async ({ cwd, run }: { goal: GoalRecord; run: WorkflowRun; cwd: string }) => {
+    const reviewer = async ({ cwd, run, goal }: { goal: GoalRecord; run: WorkflowRun; cwd: string }) => {
       const project = run.ownerWorkspaceId && projectRegistry ? await projectRegistry.get(run.ownerWorkspaceId) : null;
       // The run's own Workspace decides the provider; Host defaults cover a pre-migration run whose
       // owner was never recorded. The legacy single-project provider is no longer consulted.
-      const provider = project?.provider ?? workspaceDefaults.provider;
+      const provider = goal.provider ?? project?.provider ?? workspaceDefaults.provider;
       return runPrompt(paseo!, { cwd, provider, title: "Independent goal review", prompt: `Independently review the current diff against the confirmed goal and acceptance. Read project rules. Do not modify code. Return PASS, FAIL or BLOCKED followed by evidence.` });
     };
     // Delivery clients are built per Workspace so git/gh commands run in the Workspace's own

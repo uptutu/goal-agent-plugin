@@ -72,6 +72,8 @@ export const GoalRecordV1Schema = z.object({
   workspaceId: WorkspaceIdSchema.optional(),
   revision: z.number().default(0),
   parentGoalId: z.string().optional(), kind: GoalKindSchema.default("product"), source: GoalSourceSchema.optional(),
+  /** Optional provider/model override; absent means follow the owning Project policy. */
+  provider: z.string().min(1).optional(),
   status: GoalStatusSchema, rawInput: z.string(), spec: GoalSpecSchema.optional(), specRevision: z.number().default(0),
   specHash: z.string().optional(), acceptance: z.array(AcceptanceCriterionSchema).default([]),
   boundaries: z.object({ allowPaths: z.array(z.string()), forbidPaths: z.array(z.string()) }).default({ allowPaths: [], forbidPaths: [] }),

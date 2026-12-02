@@ -4,7 +4,7 @@ import { DomainError } from "../errors";
 import { StateStore } from "../state/store";
 import { transitionGoal } from "./lifecycle";
 
-export type CreateGoalInput = { workspaceId: string; rawInput: string; source?: GoalSource };
+export type CreateGoalInput = { workspaceId: string; rawInput: string; source?: GoalSource; provider?: string };
 export type GoalServiceOptions = { store: StateStore; clock?: () => string; id?: () => string };
 
 export class GoalService {
@@ -47,6 +47,7 @@ export class GoalService {
     const id = this.id();
     const goal = GoalRecordSchema.parse({
       schemaVersion: 2, id, workspaceId: input.workspaceId, source: input.source ?? { kind: "manual" },
+      ...(input.provider ? { provider: input.provider } : {}),
       status: "clarifying", rawInput: input.rawInput, specRevision: 0, createdAt: this.clock(),
       clarificationMessages: [{ id: randomUUID(), role: "user", text: input.rawInput, at: this.clock(), specRevision: 0 }],
     });

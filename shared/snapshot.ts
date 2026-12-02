@@ -67,6 +67,7 @@ export const GoalRowSchema = z.object({
   resumeStatus: z.string().nullable().default(null),
   blockedReason: z.string().nullable().default(null),
   humanStopped: z.boolean().default(false),
+  provider: z.string().optional(),
 });
 
 export const ProposalRowSchema = z.object({

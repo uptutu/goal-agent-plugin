@@ -4,12 +4,13 @@ import { Icon, SettingsAction, SettingsInput, SettingsSection, SettingsSelect, T
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 
-import { ProjectDefaultsSchema, type ProjectDefaults } from "../shared/project";
+import { automaticProvider, ProjectDefaultsSchema, type ProjectDefaults } from "../shared/project";
 import type { RsiPolicy } from "../shared/rsi-model";
 import { projectSettingsReadRpc, projectSettingsSaveRpc, settingsReadRpc, settingsSaveRpc } from "../shared/settings-rpc";
 import { goalSnapshotRpc } from "../shared/snapshot";
 import { messages, useMessages } from "./messages";
 import { ProjectPicker } from "./project-picker";
+import { ProviderSelect } from "./provider-select";
 import type { LayoutMode } from "./responsive";
 import { createGoalAgentTheme, type GoalAgentTheme } from "./theme";
 import { useProjectSelection } from "./use-project-selection";
@@ -152,7 +153,7 @@ export function SettingsScreen({ theme, i18n, embedded = false, mode = "wide", o
         workspaceId: scope,
         revision: projectQuery.data.revision,
         values: {
-          provider: projectScalars.provider ?? "codex/gpt-5.4",
+          provider: projectScalars.provider ?? automaticProvider,
           verificationProfile: projectScalars.verificationProfile ?? "default",
           automationMode: (projectScalars.automationMode as ProjectDefaults["automationMode"]) ?? "auto-low-risk",
           nightlyTime: projectScalars.nightlyTime ?? "03:00",
@@ -265,13 +266,7 @@ export function SettingsScreen({ theme, i18n, embedded = false, mode = "wide", o
             <Text numberOfLines={2} style={[styles.readOnly, { color: uiTheme.colors.text }]}>{baseBranch}</Text>
           </View>
           <View style={styles.field}>
-            <Text style={[styles.label, { color: uiTheme.colors.muted }]}>{t("project.settings.provider")}</Text>
-            <TextInput
-              value={projectScalars.provider ?? ""}
-              onChangeText={projectSet("provider")}
-              accessibilityLabel={t("project.settings.provider")}
-              style={[styles.input, { color: uiTheme.colors.text, borderColor: uiTheme.colors.border, backgroundColor: uiTheme.colors.control }]}
-            />
+            <ProviderSelect label={t("project.settings.provider")} value={projectScalars.provider ?? automaticProvider} cwd={repoPath === "—" ? undefined : repoPath} onValueChange={projectSet("provider")} inherit />
           </View>
           <View style={styles.field}>
             <Text style={[styles.label, { color: uiTheme.colors.muted }]}>{t("project.settings.verificationProfile")}</Text>
@@ -581,7 +576,7 @@ export function SettingsScreen({ theme, i18n, embedded = false, mode = "wide", o
               </SettingsSection>
 
               <SettingsSection title={t("project.settings.projectDefaults")}>
-                {hostDefaultInput("provider", t("project.settings.provider"))}
+                <ProviderSelect label={t("project.settings.provider")} value={hostDefaults?.provider ?? automaticProvider} onValueChange={(value) => setHostDefault("provider", value)} inherit />
                 {hostDefaultInput("verificationProfile", t("project.settings.verificationProfile"))}
                 <SettingsSelect
                   label={t("project.settings.automationMode")}

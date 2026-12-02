@@ -10,7 +10,7 @@ describe("stateSettings", () => {
     const parsed = stateSettings.schema.parse({ stateDir: "/tmp/state" });
     expect(parsed.projectId).toBeUndefined();
     expect(parsed.repoPath).toBeUndefined();
-    expect(parsed.workspaceDefaults).toMatchObject({ provider: "codex/gpt-5.4", automationMode: "auto-low-risk" });
+    expect(parsed.workspaceDefaults).toMatchObject({ provider: "automatic", automationMode: "auto-low-risk" });
   });
 
   it("migrates legacy single-project policy into workspace defaults", () => {

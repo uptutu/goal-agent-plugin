@@ -76,7 +76,7 @@ export function GoalsView({ data, theme, mode, selectedGoalId, onSelectGoal, onC
           })}
         </View>
         <View nativeID="goal-agent-goal-detail" style={[styles.detailHost, singleColumn ? styles.fullWidth : styles.workspaceDetailColumn]}>
-          <GoalWorkspace key={selected.id} goal={selected} executions={data.executions} evidence={data.evidence} events={data.events} onChanged={onChanged} theme={theme} mode={mode} />
+          <GoalWorkspace key={selected.id} goal={selected} executions={data.executions} evidence={data.evidence} events={data.events} onChanged={onChanged} theme={theme} mode={mode} cwd={data.project?.directory} />
         </View>
       </View>
     </View>

@@ -16,7 +16,7 @@ import { formatDateTime, useMessages } from "./messages";
 
 type Tab = "spec" | "conversation" | "activity";
 
-export function GoalWorkspace({ goal, executions, evidence, events, onChanged, theme, mode }: { goal: GoalRow; executions: ExecutionRow[]; evidence: EvidenceRow[]; events: EventRow[]; onChanged: () => void; theme: GoalAgentTheme; mode: "wide" | "tablet" | "compact" | "mobile" }) {
+export function GoalWorkspace({ goal, executions, evidence, events, onChanged, theme, mode, cwd }: { goal: GoalRow; executions: ExecutionRow[]; evidence: EvidenceRow[]; events: EventRow[]; onChanged: () => void; theme: GoalAgentTheme; mode: "wide" | "tablet" | "compact" | "mobile"; cwd?: string }) {
   const { t, locale } = useMessages();
   const [tab, setTab] = useState<Tab>("spec");
   const actionRpc = useRpc(goalActionRpc);
@@ -85,7 +85,7 @@ export function GoalWorkspace({ goal, executions, evidence, events, onChanged, t
               </Text>
             </View>
           </View>
-          <GoalDetail goal={goal} onChanged={onChanged} theme={theme} mode={mode} />
+          <GoalDetail goal={goal} onChanged={onChanged} theme={theme} mode={mode} cwd={cwd} />
         </View>
       ) : null}
       {tab === "conversation" ? goal.status === "clarifying" && goal.questionnaire ? <GoalAlignment goal={goal} onChanged={onChanged} theme={theme} /> : <ClarificationThread goal={goal} onChanged={onChanged} theme={theme} /> : null}

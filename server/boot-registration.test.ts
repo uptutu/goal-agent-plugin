@@ -65,6 +65,10 @@ const paseo = {
   projects: {
     list: async () => ({ projects: [paseoProject] }),
   },
+  providers: {
+    waitForReady: async () => ({ entries: [{ provider: "codex", label: "Codex", status: "ready", enabled: true, models: [{ id: "gpt-5.4", label: "GPT-5.4", isSelectable: true, isDefault: true }] }] }),
+  },
+  config: { get: async () => ({ config: { agentProfiles: [] } }) },
 } as unknown as PaseoApi;
 
 describe("project API registration at boot", () => {
@@ -244,7 +248,8 @@ describe("re-boot teardown", () => {
       const save = handled.get("goal-agent.settings.save") as (input: { revision: string; values: Record<string, unknown> }, context: { paseo: PaseoApi }) => Promise<unknown>;
       const saving = save({ revision: (await read({}, { paseo: tickingPaseo })).revision, values: { stateDir: root, defaultBranch: "main", workspaceDefaults: { automationMode: "observe", provider: "new/model" } } }, { paseo: tickingPaseo });
       let saveError: unknown;
-      void saving.catch((error: unknown) => { saveError = error; });
+      let saved = false;
+      void saving.then(() => { saved = true; }, (error: unknown) => { saveError = error; });
 
       await vi.advanceTimersByTimeAsync(20);
       const { setTimeout: delay } = await import("node:timers/promises");
@@ -267,6 +272,10 @@ describe("re-boot teardown", () => {
       // Project-registry call would have overlapped the old tick's.
       expect(maxActiveResolves, "the replacement tick must not start while the old tick is live").toBe(1);
       releaseNew();
+      await vi.waitFor(() => {
+        expect(saveError).toBeUndefined();
+        expect(saved).toBe(true);
+      });
       await saving;
       await expect(selecting).resolves.toMatchObject({ config: { provider: "new/model" } });
       expect(vi.getTimerCount()).toBe(1);
@@ -739,6 +748,7 @@ describe("Workspace-scoped runtime gates", () => {
     const { handled, hooks, server } = countingHarness(hostValues(root));
     contribute(server);
     const archivedPaseo = {
+      ...paseo,
       workspaces: {
         list: async () => ({ entries: [{ ...paseoWorkspace, id: "wks_arch", archivingAt: "2026-01-01T00:00:00.000Z" }], pageInfo: { nextCursor: null } }),
         ref: (id: string) => ({ refresh: async () => ({ ...paseoWorkspace, id, archivingAt: "2026-01-01T00:00:00.000Z" }) }),
@@ -777,6 +787,107 @@ describe("Workspace-scoped runtime gates", () => {
     } finally {
       await dispose();
     }
+  });
+
+  it.each(["custom/model/4", "automatic"])("retries blocked clarification with %s while preserving answers and rejecting duplicate calls", async (requestedProvider) => {
+    const root = await mkdtemp(join(tmpdir(), "boot-clarification-retry-"));
+    const { handled, hooks, server } = countingHarness({
+      ...hostValues(root),
+      workspaceDefaults: { provider: "custom/model/4", automationMode: "propose" },
+    });
+    const createAgent = vi.fn(async () => ({
+      id: "retry-agent",
+      waitForFinish: async () => ({
+        status: "idle",
+        lastMessage: JSON.stringify({
+          kind: "proposal",
+          restatement: "Add the requested export",
+          assumptions: [],
+          spec: {
+            title: "Export", problem: "No export", desiredOutcome: "CSV export",
+            nonGoals: [], users: [], constraints: [],
+            acceptanceCriteria: [{ id: "ac1", description: "CSV can be exported", kind: "objective_gate", command: [], expectedExitCode: 0, requiredArtifacts: [], appliesToPaths: [], required: true }],
+            allowedPaths: [], forbiddenPaths: [], requiredEvidence: [], manualApprovalTriggers: [],
+          },
+        }),
+      }),
+      archive: async () => undefined,
+      refresh: async () => ({ agent: { status: "idle" } }),
+    }));
+    const retryPaseo = {
+      ...paseo,
+      providers: { waitForReady: async () => ({ entries: [{ provider: "custom", label: "My agent", status: "ready", enabled: true, models: [{ id: "model/4", label: "Model 4" }] }] }) },
+      projects: { list: async () => ({ projects: [{ ...paseoProject, projectRootPath: root }] }) },
+      workspaces: { ...paseo.workspaces, list: async () => ({ entries: [{ ...paseoWorkspace, workspaceDirectory: root, projectRootPath: root }], pageInfo: { nextCursor: null } }) },
+      agents: { create: createAgent },
+    } as unknown as PaseoApi;
+    contribute(server);
+    await hooks[0]({}, { paseo: retryPaseo });
+    const select = handled.get("goal-agent.project.select") as (input: { workspaceId: string }, context: { paseo: PaseoApi }) => Promise<unknown>;
+    await select({ workspaceId: "project:v1:proj_1" }, { paseo: retryPaseo });
+    const store = new StateStore(root);
+    const questionnaire = {
+      schemaVersion: 1 as const,
+      questions: [{
+        id: "q1", title: "Format?", firstPrinciples: "Interoperability", decisionImpact: "Changes output", kind: "single" as const,
+        options: [{ id: "csv", label: "CSV", benefits: "Simple", costs: "None", risks: "None" }, { id: "json", label: "JSON", benefits: "Typed", costs: "None", risks: "None" }],
+        recommendedOptionId: "csv", recommendationReason: "Common format", reversibility: "easy" as const, required: true,
+      }],
+    };
+    await store.write("goals", "goal_retry", GoalRecordSchema.parse({
+      schemaVersion: 2, id: "goal_retry", workspaceId: "project:v1:proj_1", status: "blocked", resumeStatus: "clarifying",
+      blockedReason: "Provider unavailable", clarificationPhase: "blocked", rawInput: "Add export", createdAt: "2026-12-02T00:00:00.000Z",
+      provider: "missing/legacy",
+      questionnaire, questionnaireAnswers: [{ questionId: "q1", selectedOptionIds: ["json"], customResponse: "JSON", skipped: false }],
+    }));
+    const retry = handled.get("goal-agent.goal.retry-clarification") as (input: { workspaceId: string; goalId: string; provider: string }, context: { paseo: PaseoApi }) => Promise<GoalRecord>;
+    await expect(retry({ workspaceId: "project:v1:proj_1", goalId: "goal_retry", provider: "missing/model" }, { paseo: retryPaseo })).rejects.toThrow(/unavailable/);
+    expect(await store.read("goals", "goal_retry")).toMatchObject({ status: "blocked", provider: "missing/legacy" });
+    expect(createAgent).not.toHaveBeenCalled();
+    const first = retry({ workspaceId: "project:v1:proj_1", goalId: "goal_retry", provider: requestedProvider }, { paseo: retryPaseo });
+    const second = retry({ workspaceId: "project:v1:proj_1", goalId: "goal_retry", provider: requestedProvider }, { paseo: retryPaseo });
+    const results = await Promise.allSettled([first, second]);
+    expect(results.filter((result) => result.status === "rejected")).toEqual([
+      expect.objectContaining({ reason: expect.objectContaining({ code: expect.stringMatching(/INVALID_TRANSITION|GOAL_CHANGED/) }) }),
+    ]);
+    const completed = results.find((result) => result.status === "fulfilled");
+    expect(completed).toBeDefined();
+    if (completed?.status !== "fulfilled") throw new Error("One clarification retry must complete");
+    const result = completed.value;
+    expect(createAgent).toHaveBeenCalledOnce();
+    expect(createAgent).toHaveBeenCalledWith(expect.objectContaining({ config: expect.objectContaining({ provider: "custom/model/4" }) }));
+    expect(createAgent.mock.calls[0]).toEqual([expect.objectContaining({ prompt: expect.stringContaining("JSON") })]);
+    expect(result).toMatchObject({
+      status: "awaiting-confirmation",
+      questionnaireAnswers: [{ questionId: "q1", selectedOptionIds: ["json"] }],
+      revision: 1,
+    });
+    expect(result.provider).toBe(requestedProvider === "automatic" ? undefined : requestedProvider);
+    expect(result.blockedReason).toBeUndefined();
+    expect(result.resumeStatus).toBeUndefined();
+  });
+
+  it("rejects clarification retry across Project ownership and while paused or observing", async () => {
+    const root = await mkdtemp(join(tmpdir(), "boot-clarification-retry-gates-"));
+    const { handled, hooks, server } = countingHarness(hostValues(root));
+    contribute(server);
+    await hooks[0]({}, { paseo });
+    const selection = await (handled.get("goal-agent.project.select") as (input: { workspaceId: string }) => Promise<{ revision: string }>)({ workspaceId: "project:v1:proj_1" });
+    const store = new StateStore(root);
+    const goal = GoalRecordSchema.parse({
+      schemaVersion: 2, id: "goal_retry_gate", workspaceId: "project:v1:proj_1", status: "blocked",
+      resumeStatus: "clarifying", blockedReason: "Provider unavailable", clarificationPhase: "blocked",
+      rawInput: "Add export", createdAt: "2026-12-02T00:00:00.000Z",
+    });
+    await store.write("goals", goal.id, goal);
+    const approveRisk = handled.get("goal-agent.goal.approve-risk") as (input: { workspaceId: string; goalId: string; decision: string; reason: string }) => Promise<unknown>;
+    await expect(approveRisk({ workspaceId: goal.workspaceId!, goalId: goal.id, decision: "approve", reason: "Try again" })).rejects.toMatchObject({ code: "INVALID_TRANSITION" });
+    const retry = handled.get("goal-agent.goal.retry-clarification") as (input: { workspaceId: string; goalId: string; provider: string }) => Promise<unknown>;
+    await expect(retry({ workspaceId: "project:v1:other", goalId: goal.id, provider: "codex/gpt-5.4" })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(retry({ workspaceId: goal.workspaceId!, goalId: goal.id, provider: "codex/gpt-5.4" })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    const save = handled.get("goal-agent.project-settings.save") as (input: { workspaceId: string; revision: string; values: Record<string, unknown> }) => Promise<unknown>;
+    await save({ workspaceId: goal.workspaceId!, revision: selection.revision, values: { automationMode: "propose", paused: true } });
+    await expect(retry({ workspaceId: goal.workspaceId!, goalId: goal.id, provider: "codex/gpt-5.4" })).rejects.toMatchObject({ code: "INVALID_INPUT" });
   });
 
   it("rejects approving an RSI opportunity on a paused workspace", async () => {
@@ -875,6 +986,7 @@ describe("Workspace-scoped runtime gates", () => {
       refresh: async () => ({ agent: { status: "idle" } }),
     }));
     const nonGitPaseo = {
+      ...paseo,
       workspaces: {
         list: async () => ({ entries: [{ ...paseoWorkspace, workspaceDirectory: repo, projectRootPath: repo, projectKind: "non_git", gitRuntime: null }], pageInfo: { nextCursor: null } }),
         ref: (id: string) => ({ refresh: async () => ({ ...paseoWorkspace, id, workspaceDirectory: repo, projectRootPath: repo, projectKind: "non_git", gitRuntime: null }) }),

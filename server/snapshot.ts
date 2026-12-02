@@ -71,6 +71,7 @@ type StoredGoal = {
   blockedReason?: string;
   humanStopped?: boolean;
   createdAt?: string;
+  provider?: string;
 };
 
 type StoredEvidence = {
@@ -178,6 +179,7 @@ export function readSnapshot(options: SnapshotOptions): GoalSnapshot {
     resumeStatus: goal.resumeStatus ?? null,
     blockedReason: goal.blockedReason ?? null,
     humanStopped: goal.humanStopped ?? false,
+    provider: goal.provider,
   }));
 
   // Goals are the ownership root. Goal-owned rows (executions, evidence, legacy run evidence) join
