@@ -77,6 +77,21 @@ A Git install compiles without `node_modules`, so the plugin may not import the 
 contract instead. A directory install is skipped by the updater: edit the directory and run
 `paseo plugin reload goal-agent`.
 
+Deploy a code change to a daemon that holds the Git install:
+
+```bash
+# local
+npm run verify
+git push github main
+
+# daemon
+paseo plugin update goal-agent --check   # preview the proposed revision
+paseo plugin update goal-agent --yes     # apply
+paseo plugin ls goal-agent               # expect running at the new revision
+```
+
+The daemon follows the remote default HEAD, so a push is enough: no file copy and no reload.
+
 Set **`stateDir`** through Paseo's native settings or `paseo plugin settings` on first run. The Goal agent
 Host form displays this native-authoritative value read-only; it cannot move the state store. `stateDir` is
 deliberately not defaulted to a development path. There is nothing else to configure for identity: a project
