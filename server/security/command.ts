@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { DomainError } from "../errors";
 
 export type CommandResult = { exitCode: number; stdout: string; stderr: string; timedOut: boolean; durationMs: number };
-export type CommandOptions = { cwd?: string; timeoutMs?: number; maxOutputBytes?: number };
+export type CommandOptions = { cwd?: string; timeoutMs?: number; maxOutputBytes?: number; exactStdout?: boolean };
 
 export function redact(text: string): string {
   return text
@@ -16,18 +16,20 @@ export function runCommand(argv: string[], options: CommandOptions = {}): Promis
   const started = Date.now();
   return new Promise((resolve, reject) => {
     const child = spawn(argv[0], argv.slice(1), { cwd: options.cwd, shell: false, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = "";
-    let stderr = "";
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
     let outputBytes = 0;
+    let truncated = false;
     let timedOut = false;
     const limit = options.maxOutputBytes ?? 1_000_000;
-    const collect = (current: string, chunk: Buffer): string => {
-      outputBytes += chunk.length;
-      if (outputBytes > limit) return current + "\n[OUTPUT TRUNCATED]";
-      return current + chunk.toString("utf8");
+    const collect = (chunks: Buffer[], chunk: Buffer): void => {
+      const remaining = Math.max(0, limit - outputBytes);
+      if (chunk.length > remaining) truncated = true;
+      if (remaining) chunks.push(chunk.subarray(0, remaining));
+      outputBytes += Math.min(remaining, chunk.length);
     };
-    child.stdout.on("data", (chunk: Buffer) => { stdout = collect(stdout, chunk); });
-    child.stderr.on("data", (chunk: Buffer) => { stderr = collect(stderr, chunk); });
+    child.stdout.on("data", (chunk: Buffer) => collect(stdout, chunk));
+    child.stderr.on("data", (chunk: Buffer) => collect(stderr, chunk));
     const timer = setTimeout(() => {
       timedOut = true;
       try { if (child.pid && process.platform !== "win32") process.kill(-child.pid, "SIGKILL"); else child.kill("SIGKILL"); } catch { /* already exited */ }
@@ -35,7 +37,15 @@ export function runCommand(argv: string[], options: CommandOptions = {}): Promis
     child.on("error", (error) => { clearTimeout(timer); reject(error); });
     child.on("close", (code) => {
       clearTimeout(timer);
-      resolve({ exitCode: timedOut ? 124 : code ?? 1, stdout: redact(stdout), stderr: redact(stderr), timedOut, durationMs: Date.now() - started });
+      if (options.exactStdout && truncated) return reject(new DomainError("VERIFICATION_FAILED", "Command output exceeded the limit for exact path verification"));
+      const bytes = Buffer.concat(stdout);
+      let text: string;
+      try {
+        text = options.exactStdout ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes) : redact(bytes.toString("utf8"));
+      } catch {
+        return reject(new DomainError("VERIFICATION_FAILED", "Command returned paths that cannot be verified as UTF-8"));
+      }
+      resolve({ exitCode: timedOut ? 124 : code ?? 1, stdout: text + (truncated ? "\n[OUTPUT TRUNCATED]" : ""), stderr: redact(Buffer.concat(stderr).toString("utf8")), timedOut, durationMs: Date.now() - started });
     });
   });
 }

@@ -116,6 +116,7 @@ export function goalOwnerId(goal: GoalRecord): string | undefined {
 export const WorkflowRunSchema = z.object({
   schemaVersion: z.literal(1), id: z.string(), goalId: z.string(), attempt: z.number(), status: z.string(),
   baseSha: z.string().optional(), headSha: z.string().optional(), worktreePath: z.string().optional(),
+  verificationEvidenceIds: z.array(z.string()).optional(),
   /** Ephemeral execution Worktree (Paseo Workspace) created for this run. */
   workspaceId: z.string().optional(),
   /** Management Workspace that owns this run; distinct from the ephemeral execution Worktree. Absent on pre-migration runs. */
@@ -128,6 +129,7 @@ export const WorkflowRunSchema = z.object({
 export type WorkflowRun = z.infer<typeof WorkflowRunSchema>;
 export const EvidenceRecordSchema = z.object({
   schemaVersion: z.literal(1), id: z.string(), goalId: z.string(), runId: z.string(),
+  criterionId: z.string().optional(),
   kind: z.enum(["command", "red", "break", "review", "real_use", "diff", "pr", "screenshot"]),
   label: z.string(), status: z.enum(["passed", "failed", "not_run"]), command: z.array(z.string()).optional(),
   exitCode: z.number().optional(), artifactPath: z.string().optional(), observedSha: z.string().optional(),

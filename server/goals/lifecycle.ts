@@ -61,6 +61,8 @@ export function transitionGoal(goal: GoalRecord, event: GoalEvent): GoalRecord {
     if (goal.status !== "awaiting-confirmation") throw new DomainError("INVALID_TRANSITION", "Only awaiting-confirmation goals can confirm");
     const parsed = GoalSpecSchema.safeParse(event.spec);
     if (!parsed.success) throw new DomainError("INVALID_SPEC", `Invalid spec: ${parsed.error.message}`);
+    const criteria = parsed.data.acceptanceCriteria;
+    if (new Set(criteria.map(criterion => criterion.id)).size !== criteria.length) throw new DomainError("INVALID_SPEC", "Acceptance criterion IDs must be unique");
     if (goal.specHash && goal.specHash === hashSpec(parsed.data)) throw new DomainError("INVALID_SPEC", "Specification has not changed");
     next.spec = parsed.data;
     next.specRevision = goal.specRevision + 1;

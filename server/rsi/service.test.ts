@@ -152,4 +152,99 @@ describe("ProjectRsiService", () => {
     await expect(service.reconcileGoal(goal.id, "verifying")).resolves.toBeUndefined();
     expect(await store.read<{ status: string }>("opportunities", owned.id)).toMatchObject({ status: "verifying" });
   });
+
+  /**
+   * A Goal that merged without the opportunity ever reaching `verifying` still leaves the
+   * opportunity in the stage the outcome describes. The synchronisation advances one legal step
+   * at a time, so the skipped stage is filled in rather than jumped over.
+   */
+  it("advances an opportunity through the stages its Goal skipped", async () => {
+    const goals = new GoalService({ store, clock: () => now });
+    const ownedGoal = goal({ id: "goal_a", status: "merged" });
+    await store.write("goals", ownedGoal.id, ownedGoal);
+    const owned = opportunity({ id: "o_exec", status: "executing", goalId: ownedGoal.id });
+    await store.write("opportunities", owned.id, owned);
+    const service = new ProjectRsiService({ store, goals, analysis: { run: vi.fn() } as never, opportunities: new OpportunityService({ store, now: () => now }), policy, trustedCommands: [], headSha: async () => "a".repeat(40), now: () => now });
+
+    await service.reconcileGoal(ownedGoal.id, "merged");
+
+    expect(await store.read("opportunities", owned.id)).toMatchObject({ status: "merged", goalId: ownedGoal.id });
+  });
+
+  it("changes nothing when the outcome is synchronised twice", async () => {
+    const goals = new GoalService({ store, clock: () => now });
+    const ownedGoal = goal({ id: "goal_a", status: "merged" });
+    await store.write("goals", ownedGoal.id, ownedGoal);
+    const owned = opportunity({ id: "o_exec", status: "executing", goalId: ownedGoal.id });
+    await store.write("opportunities", owned.id, owned);
+    const service = new ProjectRsiService({ store, goals, analysis: { run: vi.fn() } as never, opportunities: new OpportunityService({ store, now: () => now }), policy, trustedCommands: [], headSha: async () => "a".repeat(40), now: () => now });
+
+    await service.reconcileGoal(ownedGoal.id, "merged");
+    const events = (await store.list("events")).length;
+    await service.reconcileGoal(ownedGoal.id, "merged");
+
+    expect(await store.read("opportunities", owned.id)).toMatchObject({ status: "merged" });
+    expect((await store.list("events")).length).toBe(events);
+  });
+
+  it("invalidates the opportunity of a Goal that failed", async () => {
+    const goals = new GoalService({ store, clock: () => now });
+    const ownedGoal = goal({ id: "goal_a", status: "failed" });
+    await store.write("goals", ownedGoal.id, ownedGoal);
+    const owned = opportunity({ id: "o_exec", status: "executing", goalId: ownedGoal.id });
+    await store.write("opportunities", owned.id, owned);
+    const service = new ProjectRsiService({ store, goals, analysis: { run: vi.fn() } as never, opportunities: new OpportunityService({ store, now: () => now }), policy, trustedCommands: [], headSha: async () => "a".repeat(40), now: () => now });
+
+    await expect(service.reconcileGoal(ownedGoal.id, "failed")).resolves.toBeUndefined();
+
+    expect(await store.read("opportunities", owned.id)).toMatchObject({ status: "invalid" });
+  });
+
+  it("links the opportunity to its Goal before the handoff", async () => {
+    const goals = new GoalService({ store, clock: () => now });
+    const owned = opportunity({ id: "o_b", status: "approved" });
+    await store.write("opportunities", owned.id, owned);
+    const service = new ProjectRsiService({ store, goals, analysis: { run: vi.fn() } as never, opportunities: new OpportunityService({ store, now: () => now }), policy, trustedCommands: [], headSha: async () => "a".repeat(40), now: () => now });
+
+    const created = await service.executeOpportunity(owned);
+
+    expect(await store.read("opportunities", owned.id)).toMatchObject({ goalId: created.id });
+  });
+
+  /**
+   * The handoff can be interrupted between the link and the confirmation. The Goal is then
+   * stranded in `clarifying` and would wait forever: a retry has to continue the handoff
+   * instead of returning the stranded Goal.
+   */
+  it("continues the handoff of a linked Goal that is still clarifying", async () => {
+    const goals = new GoalService({ store, clock: () => now });
+    const stranded = await goals.create({ workspaceId: SCOPE_A, rawInput: "Fix export", source: { kind: "manual" } }, "goal-agent");
+    const linked = opportunity({ id: "o_stranded", status: "approved", goalId: stranded.id });
+    await store.write("opportunities", linked.id, linked);
+    const service = new ProjectRsiService({ store, goals, analysis: { run: vi.fn() } as never, opportunities: new OpportunityService({ store, now: () => now }), policy, trustedCommands: [], headSha: async () => "a".repeat(40), now: () => now });
+
+    const result = await service.executeOpportunity(linked);
+
+    expect(result.id).toBe(stranded.id);
+    expect(result.status).toBe("approved");
+    expect(result.kind).toBe("rsi");
+    expect(await store.read("opportunities", linked.id)).toMatchObject({ status: "executing", goalId: stranded.id });
+    // The Goal was continued, not replaced: no second Goal was created for the opportunity.
+    expect(await store.list("goals")).toHaveLength(1);
+  });
+
+  it("does not confirm a linked Goal that already left the handoff", async () => {
+    const goals = new GoalService({ store, clock: () => now });
+    const running = goal({ id: "goal_running", status: "running" });
+    await store.write("goals", running.id, running);
+    const linked = opportunity({ id: "o_running", status: "executing", goalId: running.id });
+    await store.write("opportunities", linked.id, linked);
+    const service = new ProjectRsiService({ store, goals, analysis: { run: vi.fn() } as never, opportunities: new OpportunityService({ store, now: () => now }), policy, trustedCommands: [], headSha: async () => "a".repeat(40), now: () => now });
+
+    const result = await service.executeOpportunity(linked);
+
+    expect(result.status).toBe("running");
+    expect(await store.read("opportunities", linked.id)).toMatchObject({ status: "executing" });
+    expect(await store.list("goals")).toHaveLength(1);
+  });
 });

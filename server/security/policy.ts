@@ -31,10 +31,20 @@ export function evaluateMerge(input: MergeGateInput): MergeDecision {
   if (input.goal.status !== "approved" && input.goal.status !== "pr-open" && input.goal.status !== "merging") return deny("Goal is not confirmed", true);
   if (input.reviewedSha !== input.remoteHeadSha) return deny("HEAD changed since review");
   if (input.evidence.some((item) => item.required && item.status !== "passed")) return deny("Required verification is failed or not_run");
+  if (!hasRequiredEvidence(input.goal, input.evidence, input.reviewedSha)) return deny("Required acceptance evidence of this HEAD is missing");
   if (!input.evidence.some((item) => item.kind === "review" && item.status === "passed" && item.observedSha === input.reviewedSha)) return deny("Independent review of this HEAD is missing");
   if (!input.vetoWindowEnded) return deny("Human veto window has not ended");
   if (input.workspace.automationMode !== "auto-low-risk") return deny("Propose mode requires a person to merge", true);
   return { allowed: true, reason: "Low-risk change passed all gates" };
+}
+
+export function hasRequiredEvidence(goal: GoalRecord, evidence: EvidenceRecord[], sha: string): boolean {
+  const criteria = goal.spec?.acceptanceCriteria ?? goal.acceptance;
+  if (new Set(criteria.map(criterion => criterion.id)).size !== criteria.length) return false;
+  return criteria.filter(criterion => criterion.required).every(criterion => {
+    const kind = criterion.kind === "independent_review" ? "review" : criterion.kind === "objective_gate" ? "command" : criterion.kind;
+    return evidence.some(item => item.goalId === goal.id && item.observedSha === sha && item.status === "passed" && item.kind === kind && item.criterionId === criterion.id);
+  });
 }
 
 export function assertAllowedPaths(goal: GoalRecord, paths: string[]): void {

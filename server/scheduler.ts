@@ -9,6 +9,27 @@ export type SchedulerServices = {
   nightly?: (workspaceId: string) => Promise<void>;
   maintenance?: (workspaceId: string) => Promise<void>;
 };
+export type ExecutionLockStatus = "pending" | "confirmed" | "failed" | "unknown";
+/**
+ * One lock per Goal.
+ *
+ * `pending` is an execution in flight and its lease covers the run. `confirmed` is a settled
+ * dispatch: the lease has expired — a settled Goal must never hold the Workspace for an hour —
+ * and `nextAttemptAt` says when it may be dispatched again. That is how a Goal waiting on CI, a
+ * veto window, or a person is revisited on the next normal tick. `failed` and `unknown` locks
+ * are re-dispatchable: the execution they described is gone.
+ */
+export type ExecutionLock = {
+  executionId: string;
+  goalId: string;
+  step: string;
+  leaseExpiresAt: string;
+  status: ExecutionLockStatus;
+  /** Earliest time a settled Goal may be dispatched again. */
+  nextAttemptAt?: string;
+  /** Note for the operations log. */
+  note?: string;
+};
 export type SchedulerOptions = {
   store: StateStore;
   services: SchedulerServices;
@@ -23,32 +44,58 @@ export type SchedulerOptions = {
   isWorkspaceExecutable?: (workspaceId: string) => Promise<boolean>;
   now?: () => string;
   tickMs?: number;
+  /** Lease that covers one execution. */
+  runLeaseMs?: number;
+  /** Delay before a settled Goal is dispatched again. Defaults to the tick interval. */
+  retryMs?: number;
 };
 
-type LockRecord = { executionId: string; goalId: string; step: string; leaseExpiresAt: string; status: string };
 /** A bound Project scope and its pause state, read from the persisted configuration. */
 type ProjectEntry = { scope: string; paused?: boolean };
-const ACTIVE_GOAL_STATUSES = new Set(["approved", "ready", "rsi-cooldown", "pr-open", "running", "reviewing"]);
+/**
+ * Goals the scheduler may dispatch.
+ *
+ * `verifying` is dispatchable because an interrupted verification has to be noticed: without it
+ * a Goal that died between implementation and review would stay `verifying` forever. A cooldown
+ * Goal is waiting, not waiting to be executed, so it is not dispatchable.
+ * `merging` is dispatchable for the same reason: a Goal that died between "the merge was
+ * decided" and "the merge effect was recorded" has to be noticed and continued.
+ */
+const ACTIVE_GOAL_STATUSES = new Set(["approved", "ready", "pr-open", "running", "reviewing", "verifying", "merging"]);
 
 export class Scheduler {
   private timer: ReturnType<typeof setInterval> | null = null;
   private running = false;
   private background = new Set<Promise<void>>();
+  /**
+   * The global work queue.
+   *
+   * Execution stays globally serial: one Goal runs at a time across every Project, so
+   * repositories, ports, databases, and verification environments cannot collide. The queue is
+   * the only place a run happens, which also keeps the tick short: a tick claims the Goals it
+   * may start and returns, and the queue runs them one after another.
+   */
+  private queue: Promise<void> = Promise.resolve();
+  /** Goal ids that are waiting in the queue; a Goal is never queued twice. */
+  private queued = new Set<string>();
   private store: StateStore;
   private services: SchedulerServices;
   private isWorkspaceAvailable?: (workspaceId: string) => Promise<boolean>;
   private isWorkspaceExecutable?: (workspaceId: string) => Promise<boolean>;
   private now: () => string;
   private tickMs: number;
+  private runLeaseMs: number;
+  private retryMs: number;
 
-  constructor({ store, services, isWorkspaceAvailable, isWorkspaceExecutable, now = () => new Date().toISOString(), tickMs = 30_000 }: SchedulerOptions) {
+  constructor({ store, services, isWorkspaceAvailable, isWorkspaceExecutable, now = () => new Date().toISOString(), tickMs = 30_000, runLeaseMs = 3_600_000, retryMs }: SchedulerOptions) {
     this.store = store; this.services = services; this.isWorkspaceAvailable = isWorkspaceAvailable;
     this.isWorkspaceExecutable = isWorkspaceExecutable; this.now = now; this.tickMs = tickMs;
+    this.runLeaseMs = runLeaseMs; this.retryMs = retryMs ?? tickMs;
   }
 
   async start(): Promise<void> {
     if (this.timer) return;
-    this.timer = setInterval(() => { void this.tick(); }, this.tickMs);
+    this.timer = setInterval(() => { void this.tick().catch(() => undefined); }, this.tickMs);
     (this.timer as unknown as { unref?: () => void }).unref?.();
     await this.tick();
   }
@@ -57,13 +104,160 @@ export class Scheduler {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     while (this.running) await new Promise((resolve) => setTimeout(resolve, 10));
-    await Promise.allSettled([...this.background]);
+    await Promise.allSettled([this.queue, ...this.background]);
   }
 
   private schedule(work: (() => Promise<void>) | undefined): void {
     if (!work) return;
     const task = Promise.resolve().then(work).catch(() => undefined).finally(() => this.background.delete(task));
     this.background.add(task);
+  }
+
+  private live(lock: ExecutionLock): boolean {
+    return Date.parse(lock.leaseExpiresAt) > Date.parse(this.now());
+  }
+
+  /**
+   * Whether a lock still holds its Goal.
+   *
+   * A pending lock is an execution in flight and holds the Goal until its lease ends. A settled
+   * lock holds the Goal only until its next attempt is due, so a Goal waiting on CI or a veto
+   * window is revisited on the next tick instead of waiting out an hour-long lease. A failed or
+   * recovered lock holds nothing: the execution it described is gone.
+   */
+  private holdsDispatch(lock: ExecutionLock): boolean {
+    if (lock.status === "pending") return this.live(lock);
+    if (lock.status === "confirmed") {
+      // A live lease still holds the Goal: it is either an execution that has not settled yet
+      // or a lease written before the retry cadence existed.
+      if (this.live(lock)) return true;
+      if (!lock.nextAttemptAt) return false;
+      return Date.parse(lock.nextAttemptAt) > Date.parse(this.now());
+    }
+    return false;
+  }
+
+  /**
+   * Queues a Goal for execution.
+   *
+   * The tick only claims the Goal and hands the work over. Awaiting the run inside the tick would
+   * hold the tick — and with it the boot, every RPC, and the agent turn hook — for as long as the
+   * execution takes, and the planner agent of that execution waits for the same hook. The queue
+   * runs the work one Goal at a time, so execution stays globally serial.
+   */
+  private enqueue(workspaceId: string, goal: GoalRecord, lock: ExecutionLock): void {
+    this.queued.add(goal.id);
+    const work = async () => {
+      // A Goal can wait in the queue for a long time — behind another Project's execution, or
+      // behind a run that waited for a person. Everything that decides whether this Goal may
+      // start is re-read here, right before it starts: the Goal itself, the Project it belongs
+      // to, and the lock that owns the dispatch. A Goal that was canceled, paused, or blocked in
+      // the meantime must not start, and a Project that was paused or archived must not run.
+      const eligible = await this.eligible(workspaceId, goal.id, lock);
+      if (!eligible.ok) {
+        await this.settleGoal(eligible.goal ?? { ...goal }, lock);
+        return;
+      }
+      try {
+        await this.services.run(workspaceId, eligible.goal);
+      } catch (error) {
+        await this.failGoal(eligible.goal, lock, error);
+        return;
+      }
+      await this.settleGoal(eligible.goal, lock);
+    };
+    this.queue = this.queue
+      .then(work)
+      .catch(() => undefined)
+      .finally(() => { this.queued.delete(goal.id); });
+  }
+
+  /**
+   * Whether a queued Goal may still start.
+   *
+   * The tick checked the same gates when it claimed the Goal, but the Goal may have waited in
+   * the queue in between. The check is repeated here, against the state as it is now.
+   */
+  private async eligible(workspaceId: string, goalId: string, lock: ExecutionLock): Promise<{ ok: true; goal: GoalRecord } | { ok: false; goal?: GoalRecord }> {
+    const stored = await this.store.read<GoalRecord>("goals", goalId);
+    if (!stored) return { ok: false };
+    let goal: GoalRecord;
+    try {
+      goal = GoalRecordSchema.parse(stored);
+    } catch {
+      return { ok: false, goal: stored };
+    }
+    if (!ACTIVE_GOAL_STATUSES.has(goal.status)) return { ok: false, goal };
+    if (goal.workspaceId !== workspaceId) return { ok: false, goal };
+    // The lock has to still be the one this dispatch owns. A recovery that reclaimed it, or a
+    // person that released the Goal, means the dispatch is no longer the owner of the Goal.
+    const current = await this.store.read<ExecutionLock>("locks", goalId);
+    if (!current || current.executionId !== lock.executionId) return { ok: false, goal };
+    const config = (await this.store.list<ProjectEntry>("project-configs")).find((item) => item.scope === workspaceId);
+    if (!config || config.paused) return { ok: false, goal };
+    if (this.isWorkspaceAvailable) {
+      let available = false;
+      try {
+        available = await this.isWorkspaceAvailable(workspaceId);
+      } catch {
+        available = false;
+      }
+      if (!available) return { ok: false, goal };
+    }
+    if (this.isWorkspaceExecutable) {
+      let executable = false;
+      try {
+        executable = await this.isWorkspaceExecutable(workspaceId);
+      } catch {
+        executable = false;
+      }
+      if (!executable) return { ok: false, goal };
+    }
+    return { ok: true, goal };
+  }
+
+  /**
+   * Releases the lease of a finished dispatch and schedules the next attempt.
+   *
+   * The lease expires immediately: a settled Goal is waiting, not executing, so it must not
+   * reserve the Workspace. The next attempt keeps the Goal moving — a Goal waiting on CI or a
+   * veto window is checked again on the next normal tick.
+   */
+  private async settleGoal(goal: GoalRecord, lock: ExecutionLock): Promise<void> {
+    const current = await this.store.read<GoalRecord>("goals", goal.id);
+    const settled: ExecutionLock = { ...lock, status: "confirmed", leaseExpiresAt: this.now() };
+    if (current && ACTIVE_GOAL_STATUSES.has(current.status)) {
+      settled.nextAttemptAt = new Date(Date.parse(this.now()) + this.retryMs).toISOString();
+    }
+    await this.writeLock(goal.id, settled);
+  }
+
+  private async failGoal(goal: GoalRecord, lock: ExecutionLock, error: unknown): Promise<void> {
+    // A failed dispatch releases the lease as well: the Workspace must not stay reserved for a
+    // run that no longer exists.
+    await this.writeLock(goal.id, { ...lock, status: "failed", leaseExpiresAt: this.now() });
+    const current = await this.store.read<GoalRecord>("goals", goal.id);
+    if (!current) return;
+    if (["paused", "canceled", "rejected", "merged", "failed", "blocked"].includes(current.status)) return;
+    try {
+      await this.store.write("goals", goal.id, transitionGoal(current, { type: "fail", reason: String(error) }));
+    } catch {
+      // The Goal reached a terminal state on its own; the lock is released either way.
+    }
+  }
+
+  /**
+   * Writes the lock of a dispatch, but only while this dispatch still owns it.
+   *
+   * A lock that was reclaimed in the meantime — by the state recovery, or by a person who
+   * released the Goal — belongs to someone else now, and a late write would resurrect a lease
+   * for an execution that is not running.
+   */
+  private async writeLock(goalId: string, lock: ExecutionLock): Promise<boolean> {
+    const current = await this.store.read<ExecutionLock>("locks", goalId);
+    if (!current || current.executionId !== lock.executionId) return false;
+    await this.store.write("locks", goalId, lock);
+    return true;
   }
 
   async tick(): Promise<void> {
@@ -73,14 +267,13 @@ export class Scheduler {
       const goals = await this.store.list<GoalRecord>("goals");
       const configs = await this.store.list<ProjectEntry>("project-configs");
       const configById = new Map(configs.map((config) => [config.scope, config]));
-      const locks = await this.store.list<LockRecord>("locks");
+      const locks = await this.store.list<ExecutionLock>("locks");
       const workspaceByGoal = new Map<string, string>();
       const activeGoalIds = new Set<string>();
       for (const goal of goals) {
         if (goal.workspaceId) workspaceByGoal.set(goal.id, goal.workspaceId);
         if (ACTIVE_GOAL_STATUSES.has(goal.status)) activeGoalIds.add(goal.id);
       }
-      const live = (lock: LockRecord) => Date.parse(lock.leaseExpiresAt) > Date.parse(this.now());
       const availability = new Map<string, boolean>();
       const executable = new Map<string, boolean>();
       const available = async (workspaceId: string): Promise<boolean> => {
@@ -109,28 +302,20 @@ export class Scheduler {
         if (!config || config.paused) continue;
         if (!(await available(workspaceId)) || !(await canExecute(workspaceId))) continue;
         const own = locks.find((lock) => lock.goalId === goal.id);
-        if (own && live(own)) continue;
+        if (own && this.holdsDispatch(own)) continue;
+        if (this.queued.has(goal.id)) continue;
         // One active Goal per Workspace: any live lease for another active Goal means that
         // Workspace has work in flight (or a crashed run awaiting recovery). A confirmed lease is
-        // still busy; only a terminal/paused Goal releases the Workspace for its next Goal.
-        const busy = locks.some((lock) => lock.goalId !== goal.id && live(lock) && activeGoalIds.has(lock.goalId) && workspaceByGoal.get(lock.goalId) === workspaceId);
+        // still busy; only a terminal/paused Goal releases the Workspace for its next Goal. A
+        // failed dispatch released its lease already and never reserves the Workspace.
+        const busy = locks.some((lock) => lock.goalId !== goal.id && lock.status !== "failed" && this.live(lock) && activeGoalIds.has(lock.goalId) && workspaceByGoal.get(lock.goalId) === workspaceId);
         if (busy) continue;
         const executionId = randomUUID();
-        const leaseExpiresAt = new Date(Date.parse(this.now()) + 3_600_000).toISOString();
-        const lock: LockRecord = { executionId, goalId: goal.id, step: "run", leaseExpiresAt, status: "pending" };
+        const leaseExpiresAt = new Date(Date.parse(this.now()) + this.runLeaseMs).toISOString();
+        const lock: ExecutionLock = { executionId, goalId: goal.id, step: "run", leaseExpiresAt, status: "pending" };
         await this.store.write("locks", goal.id, lock);
         locks.push(lock);
-        try {
-          await this.services.run(workspaceId, goal);
-          lock.status = "confirmed";
-          await this.store.write("locks", goal.id, { ...lock });
-        } catch (error) {
-          const current = await this.store.read<GoalRecord>("goals", goal.id);
-          if (!current || ["paused", "canceled", "rejected", "merged"].includes(current.status)) continue;
-          lock.status = "failed";
-          await this.store.write("locks", goal.id, { ...lock });
-          await this.store.write("goals", goal.id, transitionGoal(current, { type: "fail", reason: String(error) }));
-        }
+        this.enqueue(workspaceId, goal, lock);
       }
       for (const config of configs) {
         if (config.paused) continue;

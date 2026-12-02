@@ -74,7 +74,12 @@ scope. Both settings surfaces use an optimistic revision and reject stale edits.
 Provider and model choices come from Paseo's ready, enabled provider catalog. Clarification,
 planning, execution, RSI review, and independent review validate their selected model before
 creating agents. Clarification-blocked Goals can retry with another available provider/model while
-keeping their questionnaire answers.
+keeping their questionnaire answers. `automatic` follows the configured Paseo agent profile and
+launches it with the profile's mode, thinking option, and provider options; while a provider is
+still loading, the plugin waits instead of handing the work to another ready model, and profiles
+that disagree about the launch settings of the same model are refused rather than resolved by
+chance. A Project in `observe` mode launches no agent, so its Goals are stored as drafts without a
+provider check.
 
 ### Archive, directory loss, and Paseo outage
 
@@ -94,12 +99,26 @@ read-only RSI analysis, but never enters code execution or auto-implementation.
 3. Confirm the structured specification. This pins a SHA-256 spec hash and revision.
 4. The scheduler creates an isolated `goal/<goalId>` worktree from the Project's configured base branch,
    plans, implements, and commits. The run records `ownerWorkspaceId` (the managing Project scope) alongside
-   `workspaceId` (the actual execution Workspace). The Project root is never modified directly.
-5. Objective gates run against the committed HEAD. Required failures and `Not run` results stop delivery.
-6. A separate background agent reviews the same HEAD. Only `PASS` at the start of its response is accepted.
+   `workspaceId` (the actual execution Workspace). The Project root is never modified directly. The delivery
+   collects everything the implementation left in that worktree — commits the agent made itself, staged and
+   unstaged edits, deletions and new files — into one commit, and checks the path boundaries against the final
+   diff. A worktree that is already clean is delivered as it is: no empty commit is written.
+5. Objective, Red, Break and real-use criteria may specify a trusted argv and expected exit code.
+   Every required artifact must be a file inside the execution worktree. A required failure or
+   `not_run` result stops delivery.
+6. A separate background agent receives the confirmed specification, acceptance criteria, base commit
+   and implementation commit. It returns an overall verdict and evidence keyed by the IDs of the
+   explicit independent-review criteria. Acceptance and review evidence refer to the same commit.
 7. The branch is pushed, a PR is opened, and CI is checked. `propose` mode waits for a person;
-   `auto-low-risk` also requires the veto window to end.
-8. Merge uses `gh pr merge --match-head-commit <reviewedSha>`, then confirms the remote merge SHA.
+   `auto-low-risk` also requires the veto window to end. Checks that are still queued leave the pull request
+   open and the Goal retryable; only a check that really failed fails the Goal, and a `gh` that cannot answer
+   counts as queued, never as a pass. A Goal whose record lost its veto deadline gets a full window back,
+   counted from the moment the loss is noticed, so a missing deadline delays a merge and never allows an early
+   one.
+8. Merge uses `gh pr merge --match-head-commit <reviewedSha>`, then confirms the remote merge SHA. The reviewed
+   commit is the commit that is pushed; a worktree that moved after the review is refused before anything
+   reaches the remote. `gh` addresses the repository the `origin` remote names: a checkout path is never passed
+   as a repository, and a remote on a host `gh` cannot address stops the delivery instead of guessing one.
 
 Pause, resume, cancel, and risk decisions are available in the console. Permission requests block the goal
 and produce an audit notification; the plugin never answers them. After handling the request in Paseo,
@@ -204,7 +223,7 @@ Effects are reconciled in the repository of the Project that owns their Goal. A 
 Project owner stays ownerless and read-only: recovery neither reconciles it against a guessed repository
 nor changes its Goal, effect, lock, or cooldown state. Mapping the Goal is the only way to make it runtime-owned.
 
-- `pending`/`unknown` push: compare the remote branch SHA.
+- `pending`/`unknown` push: compare the remote branch SHA with the commit that was reviewed.
 - `pending`/`unknown` PR: check whether the PR exists.
 - `pending`/`unknown` merge: check PR state and confirm the merged SHA.
 - Confirmed effects are never replayed.
@@ -213,6 +232,49 @@ nor changes its Goal, effect, lock, or cooldown state. Mapping the Goal is the o
 Expired execution leases become `unknown` and are reconciled before new work. If a permission request or
 external failure blocks a goal, resolve it in Paseo or inspect the effect, then use the console's risk
 approval with a reason.
+
+### Interrupted executions
+
+An interrupted execution is never replayed. Every execution records a checkpoint as it is created — the
+worktree, the planner agent, the implementation agent, and the provider launch — so the plugin knows
+exactly what existed before the process died. State recovery marks the lock of an interrupted execution
+`unknown` and releases its lease, and records a `recovery.execution.interrupted` audit event for a Goal
+that was still `running` or `verifying`.
+
+What may be continued depends on how far the execution got:
+
+- A Goal whose implementation agent was still running is continued: the plugin re-attaches to that agent
+  and keeps the work it made. A Goal that only reached the planner is continued by re-attaching to the
+  planner, reading back the plan it produced, and implementing that plan in the same worktree. A Goal
+  whose worktree exists but whose plan does not is planned again in that worktree. A Goal whose run
+  predates the checkpoint still recorded its implementation agent; that agent is re-attached to, never
+  replaced by a second one.
+- A Goal whose verification was interrupted is resumed on the commit that was already recorded. The
+  verification is only resumed when the run records a base, a head, and a worktree, when the worktree
+  still points at that head, and when no outbound effect — a push, a pull request, a merge — was recorded.
+  The commit is not rewritten, and the evidence already recorded for that commit is reused.
+- A Goal that was interrupted between "the merge was decided" and "the merge effect was recorded" is
+  returned to the pull-request stage: the merge effect is written before the merge is issued, so without
+  it no merge was ever sent. The veto deadline it already had is kept, so the merge is never allowed
+  earlier than that window.
+- A Goal that cannot be continued safely is blocked with a reason that names an action a person can
+  actually take in the console. Its recorded evidence and effects are kept, and nothing is replayed: a
+  blocked Goal is never failed and never silently retried.
+
+Execution is globally serial: one Goal runs at a time across every Project, so the repositories, ports,
+and verification environments of two Projects are never used at the same time. The tick only claims Goals
+and hands them to that single queue, so a tick — and with it the boot, every RPC, and the agent turn hook —
+is never held by a running execution. That matters at startup, because the planner agent of the first
+execution waits for the agent turn hook. A Goal can wait in that queue for a long time, so everything
+that decides whether it may start is read again right before it starts: the Goal, its Project, and the
+lock that owns the dispatch. A Goal that was canceled, paused, or blocked in the meantime does not start,
+a Project that was paused or archived does not run, and a lock that was reclaimed in the meantime is not
+written over.
+
+A Goal that waits for CI, for the veto window, or for a person keeps its Goal but holds no lease: a
+settled dispatch expires its lease immediately and schedules the next attempt for the following tick. Such
+a Goal is therefore revisited on every normal tick without holding its Project for an hour, and it never
+keeps another Project from starting its own work.
 
 ## Logs and sensitive data
 

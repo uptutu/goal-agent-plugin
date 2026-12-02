@@ -6,6 +6,51 @@ import { automaticProvider } from "../shared/project";
 import { useMessages } from "./messages";
 
 type Choice = { value: string; label: string };
+type CatalogModel = { id: string; label: string; isSelectable?: boolean };
+type CatalogEntry = { provider: string; label?: string | null; status: string; enabled: boolean; models?: CatalogModel[] };
+
+/** The provider surface the picker needs. */
+export type ProviderCatalogApi = {
+  providers: {
+    snapshot?: (options?: { cwd?: string }) => Promise<unknown>;
+    waitForReady: (options?: { cwd?: string; timeoutMs?: number }) => Promise<unknown>;
+  };
+};
+
+/** The entries the picker can offer: ready, enabled providers that carry models. */
+function usableEntries(entries: CatalogEntry[]): CatalogEntry[] {
+  return entries.filter((entry) => entry.status === "ready" && entry.enabled && (entry.models ?? []).length > 0);
+}
+
+/**
+ * Reads the provider catalog for the picker.
+ *
+ * `providers.waitForReady` settles only once every provider finished discovery, so one slow
+ * provider used to hide the providers that were already ready. The snapshot is read first and the
+ * blocking wait runs only when the snapshot has nothing usable to offer.
+ */
+export async function readProviderCatalog(paseo: ProviderCatalogApi, cwd?: string): Promise<CatalogEntry[]> {
+  const snapshot = await readSnapshotEntries(paseo, cwd);
+  if (usableEntries(snapshot).length > 0) return snapshot;
+  return toEntries(await paseo.providers.waitForReady({ cwd, timeoutMs: 15_000 }));
+}
+
+/** The current snapshot, or an empty catalog when the host does not offer one. */
+async function readSnapshotEntries(paseo: ProviderCatalogApi, cwd?: string): Promise<CatalogEntry[]> {
+  const snapshot = paseo.providers.snapshot;
+  if (typeof snapshot !== "function") return [];
+  try {
+    return toEntries(await snapshot({ cwd }));
+  } catch {
+    return [];
+  }
+}
+
+/** The catalog entries of a provider payload. */
+function toEntries(payload: unknown): CatalogEntry[] {
+  const entries = (payload as { entries?: unknown } | undefined)?.entries;
+  return Array.isArray(entries) ? (entries as CatalogEntry[]) : [];
+}
 
 export function ProviderSelect({ label, value, cwd, onValueChange, inherit = false, inheritLabel }: {
   label: string;
@@ -23,7 +68,7 @@ export function ProviderSelect({ label, value, cwd, onValueChange, inherit = fal
   }), [paseo, client]);
   const catalog = useQuery({
     queryKey: ["goal-agent", "provider-catalog", cwd ?? ""],
-    queryFn: () => paseo.providers.waitForReady({ cwd, timeoutMs: 15_000 }),
+    queryFn: async () => ({ entries: await readProviderCatalog(paseo, cwd) }),
     staleTime: 30_000,
     refetchOnMount: "always",
   });

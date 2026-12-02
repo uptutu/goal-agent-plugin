@@ -84,4 +84,26 @@ describe("OpportunityService", () => {
     expect(opportunity.score).toBeGreaterThan(0.7);
     expect(opportunity.scoreBreakdown).toHaveProperty("goalAlignment");
   });
+
+  it("links an opportunity to its Goal without changing its stage", async () => {
+    const { opportunity } = await service.create(newOpportunity({ goalId: undefined }));
+    const linked = await service.transition(opportunity.id, { type: "link", goalId: "goal_9" });
+    expect(linked).toMatchObject({ goalId: "goal_9", status: opportunity.status });
+  });
+
+  it("never links an opportunity to a second Goal and never repeats the link", async () => {
+    const { opportunity } = await service.create(newOpportunity({ goalId: undefined }));
+    await service.transition(opportunity.id, { type: "link", goalId: "goal_9" });
+    await expect(service.transition(opportunity.id, { type: "link", goalId: "goal_9" })).resolves.toMatchObject({ goalId: "goal_9" });
+    await expect(service.transition(opportunity.id, { type: "link", goalId: "goal_10" })).rejects.toThrow(/already belongs/i);
+  });
+
+  it("invalidates an opportunity whose Goal failed", async () => {
+    const { opportunity } = await service.create(newOpportunity());
+    await service.transition(opportunity.id, { type: "triage" });
+    await service.transition(opportunity.id, { type: "approve", actor: "goal-agent", reason: "low risk" });
+    await service.transition(opportunity.id, { type: "start", goalId: "goal_1" });
+    const invalid = await service.transition(opportunity.id, { type: "invalidate", reason: "Goal failed" });
+    expect(invalid.status).toBe("invalid");
+  });
 });

@@ -147,7 +147,7 @@ export class GoalService {
 
   async saveQuestionnaireDraft(goalId: string, answers: ClarificationAnswer[]): Promise<GoalRecord> {
     const goal = await this.get(goalId);
-    if (goal.status !== "clarifying" || !goal.questionnaire) throw new DomainError("INVALID_TRANSITION", "Goal is not accepting questionnaire answers");
+    if (goal.status !== "clarifying" || !goal.questionnaire || ["generating", "understanding"].includes(goal.clarificationPhase)) throw new DomainError("INVALID_TRANSITION", "Goal is not accepting questionnaire answers");
     const known = new Map(goal.questionnaire.questions.map((question) => [question.id, question]));
     const seen = new Set<string>();
     for (const answer of answers) {
@@ -160,7 +160,10 @@ export class GoalService {
       if (answer.selectedOptionIds.length > 1 && question.kind === "single") throw new DomainError("INVALID_ANSWERS", `Single-choice question has multiple selections: ${answer.questionId}`);
     }
     const next = { ...goal, questionnaireAnswers: goal.questionnaire.questions.map((question) => answers.find((answer) => answer.questionId === question.id) ?? { questionId: question.id, selectedOptionIds: [], customResponse: "", skipped: !question.required }) };
-    await this.store.write("goals", goalId, next);
+    const saved = await this.store.compareAndSwap<GoalRecord>("goals", goalId, current =>
+      current?.status === goal.status && (current.revision ?? 0) === goal.revision &&
+      current.clarificationRequestId === goal.clarificationRequestId && (current.clarificationPhase ?? "idle") === goal.clarificationPhase, next);
+    if (!saved) throw new DomainError("GOAL_CHANGED", "Goal changed while saving the questionnaire draft");
     return next;
   }
 

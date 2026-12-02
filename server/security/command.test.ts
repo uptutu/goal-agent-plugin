@@ -8,6 +8,11 @@ const run: WorkflowRun = WorkflowRunSchema.parse({ schemaVersion: 1, id: "run1",
 const criteria: AcceptanceCriterion[] = [{ id: "ac1", description: "tests", kind: "objective_gate", command: [process.execPath, "-e", "process.exit(1)"], expectedExitCode: 0, requiredArtifacts: [], appliesToPaths: [], required: true }];
 
 describe("command execution", () => {
+  it("preserves machine-readable paths and refuses incomplete output", async () => {
+    const command = [process.execPath, "-e", "process.stdout.write('token=fixture\\0private.txt\\0')"];
+    expect((await runCommand(command, { exactStdout: true })).stdout.split("\0")).toEqual(["token=fixture", "private.txt", ""]);
+    await expect(runCommand(command, { exactStdout: true, maxOutputBytes: 8 })).rejects.toThrow(/exceeded the limit/);
+  });
   it("uses argv without a shell", async () => {
     const result = await runCommand([process.execPath, "-e", "process.stdout.write('ok')"]);
     expect(result).toMatchObject({ exitCode: 0, stdout: "ok" });

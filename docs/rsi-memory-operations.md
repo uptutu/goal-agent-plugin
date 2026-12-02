@@ -50,6 +50,19 @@ Deferred, rejected, duplicate, and invalid states are retained. Creation fingerp
 the Project, so the same finding in two Projects is two opportunities. Implementation rechecks baseline SHA
 and goal revision, and the Goal it creates inherits the opportunity's own Project scope.
 
+An opportunity learns which Goal it became as soon as that Goal exists, so the outcome of the Goal can
+always be synchronised back into the RSI record even when the process dies in between. The synchronisation
+advances one legal stage at a time and is idempotent: a Goal that skipped a stage — merged before the
+opportunity ever reached `verifying` — still leaves the opportunity in the stage its outcome describes, and
+a repeated synchronisation after a restart changes nothing and writes no event. A Goal that failed, was
+blocked, canceled, or rejected invalidates its opportunity. A synchronisation that cannot be applied is
+recorded as `rsi.opportunity.sync.failed`; it never decides the fate of the Goal it belongs to.
+
+The handoff from an opportunity to its Goal is continued, not restarted. A process that dies between the
+link and the confirmation leaves a Goal that still waits for a confirmation, and a retry continues that
+handoff instead of creating a second Goal. A Goal that already left the handoff is not confirmed again;
+the opportunity only catches up with the stage its Goal is in.
+
 The RSI screen shows the selected Project's reports, scores, evidence, decisions, memory, skill proposals,
 and policy suggestions. All manual decisions require a reason and are audited as `paseo-client`. A decision on
 an object owned by another Project fails as `NOT_FOUND`.

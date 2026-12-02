@@ -1,6 +1,6 @@
 import { isValidElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ProviderSelect } from "./provider-select";
+import { ProviderSelect, readProviderCatalog } from "./provider-select";
 
 const runtime = vi.hoisted(() => ({
   query: vi.fn(),
@@ -90,5 +90,24 @@ describe("provider selection control", () => {
     expect(runtime.invalidate).toHaveBeenCalledWith({ queryKey: ["goal-agent", "provider-catalog"] });
     runtime.cleanup?.();
     expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+});
+
+describe("provider catalog reads", () => {
+  it("offers a ready provider while another one is still loading", async () => {
+    const waitForReady = vi.fn(() => new Promise<never>(() => {}));
+    const entries = [
+      { provider: "fast", label: "Fast", status: "ready", enabled: true, models: [{ id: "m1", label: "M1" }] },
+      { provider: "slow", label: "Slow", status: "loading", enabled: true, models: [{ id: "m2", label: "M2" }] },
+    ];
+    await expect(readProviderCatalog({ providers: { snapshot: async () => ({ entries }), waitForReady } })).resolves.toEqual(entries);
+    expect(waitForReady).not.toHaveBeenCalled();
+  });
+
+  it("waits for the catalog when the snapshot has nothing usable", async () => {
+    const waited = [{ provider: "late", label: "Late", status: "ready", enabled: true, models: [{ id: "m", label: "M" }] }];
+    const waitForReady = vi.fn(async () => ({ entries: waited }));
+    await expect(readProviderCatalog({ providers: { snapshot: async () => ({ entries: [] }), waitForReady } })).resolves.toEqual(waited);
+    expect(waitForReady).toHaveBeenCalledOnce();
   });
 });

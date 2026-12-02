@@ -7,13 +7,14 @@ export type NewOpportunity = Omit<RsiOpportunity, "id" | "fingerprint" | "score"
 export type OpportunityEvent =
   | { type: "triage" } | { type: "propose" } | { type: "approve"; actor: "paseo-client" | "goal-agent"; reason: string }
   | { type: "reject"; reason: string } | { type: "defer"; reason: string } | { type: "start"; goalId?: string } | { type: "verify" }
-  | { type: "merge"; goalId: string } | { type: "duplicate"; canonicalId: string } | { type: "invalidate"; reason: string };
+  | { type: "merge"; goalId: string } | { type: "duplicate"; canonicalId: string } | { type: "invalidate"; reason: string }
+  | { type: "link"; goalId: string };
 export type OpportunityScore = { total: number; breakdown: Record<string, number> };
 
 const allowed: Record<RsiOpportunityStatus, RsiOpportunityStatus[]> = {
   discovered: ["triaged", "duplicate", "invalid", "rejected"], triaged: ["proposed", "approved", "deferred", "rejected", "duplicate", "invalid"],
   proposed: ["approved", "deferred", "rejected", "duplicate", "invalid"], approved: ["executing", "deferred", "rejected"],
-  executing: ["verifying", "rejected"], verifying: ["merged", "executing", "rejected"], merged: [],
+  executing: ["verifying", "rejected", "invalid"], verifying: ["merged", "executing", "rejected", "invalid"], merged: [],
   deferred: ["triaged", "proposed", "rejected"], rejected: ["triaged"], duplicate: [], invalid: ["triaged"],
 };
 
@@ -73,6 +74,16 @@ export class OpportunityService {
 
   async transition(id: string, event: OpportunityEvent, actor: "paseo-client" | "goal-agent" = "goal-agent"): Promise<RsiOpportunity> {
     const current = await this.get(id);
+    // Linking records which Goal an opportunity became without changing its stage. It is
+    // idempotent: a repeated link is not an event, so a restart cannot spam the audit log.
+    if (event.type === "link") {
+      if (current.goalId === event.goalId) return current;
+      if (current.goalId) throw new DomainError("INVALID_TRANSITION", `Opportunity already belongs to Goal ${current.goalId}`);
+      const linked = RsiOpportunitySchema.parse({ ...current, goalId: event.goalId, updatedAt: this.now() });
+      await this.options.store.write("opportunities", id, linked);
+      await this.audit("rsi.opportunity.link", linked, actor);
+      return linked;
+    }
     const nextStatus: RsiOpportunityStatus | undefined = event.type === "triage" ? "triaged"
       : event.type === "propose" ? "proposed" : event.type === "approve" ? "approved"
       : event.type === "reject" ? "rejected" : event.type === "defer" ? "deferred"

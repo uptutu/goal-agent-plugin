@@ -6,7 +6,7 @@ import { GoalRecordSchema, type GoalRecord } from "../shared/model";
 import { ProjectConfigSchema, projectScope, type ProjectConfig } from "../shared/project";
 import { StateStore } from "./state/store";
 import { workspaceStateKey } from "./workspaces/key";
-import { Scheduler } from "./scheduler";
+import { Scheduler, type ExecutionLock } from "./scheduler";
 
 const SCOPE_A = projectScope("proj_a");
 const SCOPE_B = projectScope("proj_b");
@@ -42,11 +42,17 @@ function liveLock(goalId: string, status = "pending") {
 }
 
 describe("Scheduler", () => {
+  /**
+   * A tick only claims a Goal; the dispatch runs in the global queue afterwards. `stop` waits
+   * for that queue, so a test can assert on the dispatch without racing it.
+   */
   it("runs a goal with its own workspace config", async () => {
     await seedWorkspace(SCOPE_A);
     const goalA = await seedGoal("goal_a");
     const run = vi.fn().mockResolvedValue(undefined);
-    await new Scheduler({ store, services: { run }, now }).tick();
+    const scheduler = new Scheduler({ store, services: { run }, now });
+    await scheduler.tick();
+    await scheduler.stop();
     expect(run).toHaveBeenCalledWith(SCOPE_A, expect.objectContaining({ id: goalA.id }));
   });
 
@@ -56,6 +62,7 @@ describe("Scheduler", () => {
     const run = vi.fn().mockResolvedValue(undefined);
     const scheduler = new Scheduler({ store, services: { run }, now, tickMs: 30_000 });
     await scheduler.tick(); await scheduler.tick();
+    await scheduler.stop();
     expect(run).toHaveBeenCalledTimes(1);
   });
 
@@ -64,7 +71,9 @@ describe("Scheduler", () => {
     const goalA = await seedGoal("goal_1");
     await store.write("locks", goalA.id, { executionId: "old", goalId: goalA.id, step: "run", leaseExpiresAt: "2026-12-01T00:00:00.000Z", status: "unknown" });
     const run = vi.fn().mockResolvedValue(undefined);
-    await new Scheduler({ store, services: { run }, now, tickMs: 30_000 }).tick();
+    const scheduler = new Scheduler({ store, services: { run }, now, tickMs: 30_000 });
+    await scheduler.tick();
+    await scheduler.stop();
     expect(run).toHaveBeenCalledTimes(1);
   });
 
@@ -77,6 +86,7 @@ describe("Scheduler", () => {
     const run = vi.fn().mockResolvedValue(undefined);
     const scheduler = new Scheduler({ store, services: { run }, now, isWorkspaceAvailable: async (workspaceId) => workspaceId !== SCOPE_C });
     await scheduler.tick();
+    await scheduler.stop();
     expect(run).not.toHaveBeenCalled();
     for (const id of ["goal_b", "goal_c", "goal_legacy"]) expect(await store.read("locks", id)).toBeNull();
   });
@@ -84,7 +94,9 @@ describe("Scheduler", () => {
   it("skips goals whose workspace has no persisted config", async () => {
     await seedGoal("goal_orphan", "approved", SCOPE_MISSING);
     const run = vi.fn().mockResolvedValue(undefined);
-    await new Scheduler({ store, services: { run }, now }).tick();
+    const scheduler = new Scheduler({ store, services: { run }, now });
+    await scheduler.tick();
+    await scheduler.stop();
     expect(run).not.toHaveBeenCalled();
     expect(await store.read("locks", "goal_orphan")).toBeNull();
   });
@@ -96,7 +108,9 @@ describe("Scheduler", () => {
     const scan = vi.fn().mockResolvedValue(undefined);
     const nightly = vi.fn().mockResolvedValue(undefined);
     const maintenance = vi.fn().mockResolvedValue(undefined);
-    await new Scheduler({ store, services: { run, scan, nightly, maintenance }, now }).tick();
+    const scheduler = new Scheduler({ store, services: { run, scan, nightly, maintenance }, now });
+    await scheduler.tick();
+    await scheduler.stop();
     expect(run).toHaveBeenCalledWith(SCOPE_PATH, expect.objectContaining({ id: "goal_a" }));
     for (const service of [scan, nightly, maintenance]) expect(service).toHaveBeenCalledWith(SCOPE_PATH);
   });
@@ -109,7 +123,9 @@ describe("Scheduler", () => {
     await seedGoal("goal_3", "ready", SCOPE_B);
     await store.write("locks", first.id, liveLock(first.id));
     const run = vi.fn().mockResolvedValue(undefined);
-    await new Scheduler({ store, services: { run }, now }).tick();
+    const scheduler = new Scheduler({ store, services: { run }, now });
+    await scheduler.tick();
+    await scheduler.stop();
     expect(run).toHaveBeenCalledTimes(1);
     expect(run).toHaveBeenCalledWith(SCOPE_B, expect.objectContaining({ id: "goal_3" }));
   });
@@ -123,7 +139,9 @@ describe("Scheduler", () => {
     await store.write("locks", active.id, liveLock(active.id, "confirmed"));
     const run = vi.fn().mockResolvedValue(undefined);
 
-    await new Scheduler({ store, services: { run }, now }).tick();
+    const scheduler = new Scheduler({ store, services: { run }, now });
+    await scheduler.tick();
+    await scheduler.stop();
 
     expect(run).toHaveBeenCalledTimes(1);
     expect(run).toHaveBeenCalledWith(SCOPE_B, expect.objectContaining({ id: other.id }));
@@ -136,7 +154,9 @@ describe("Scheduler", () => {
     await store.write("locks", merged.id, liveLock(merged.id, "confirmed"));
     const run = vi.fn().mockResolvedValue(undefined);
 
-    await new Scheduler({ store, services: { run }, now }).tick();
+    const scheduler = new Scheduler({ store, services: { run }, now });
+    await scheduler.tick();
+    await scheduler.stop();
 
     expect(run).toHaveBeenCalledWith(SCOPE_A, expect.objectContaining({ id: waiting.id }));
   });
@@ -189,5 +209,156 @@ describe("Scheduler", () => {
       await new Scheduler({ store, services: { run }, now }).tick();
     }
     expect(run).not.toHaveBeenCalled();
+  });
+
+  /**
+   * Execution stays globally serial: repositories, ports, databases, and verification
+   * environments of two Projects must never be used at the same time.
+ */
+  it("runs one Goal at a time across Projects", async () => {
+    await seedWorkspace(SCOPE_A);
+    await seedWorkspace(SCOPE_B);
+    await seedGoal("goal_a", "ready", SCOPE_A);
+    await seedGoal("goal_b", "ready", SCOPE_B);
+    let active = 0;
+    let maxActive = 0;
+    const run = vi.fn(async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+ await new Promise((resolve) => setTimeout(resolve, 5));
+      active -= 1;
+    });
+    const scheduler = new Scheduler({ store, services: { run }, now });
+    await scheduler.tick();
+    await scheduler.stop();
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(maxActive).toBe(1);
+  });
+
+  /**
+   * A Goal that waits for CI or for the veto window is revisited on the next normal tick. That
+   * retry must never keep another Project from starting its own work.
+   */
+  it("does not let a waiting pull request starve another Project", async () => {
+    await seedWorkspace(SCOPE_A);
+    await seedWorkspace(SCOPE_B);
+    const waiting = await seedGoal("goal_pr", "pr-open", SCOPE_A);
+    await seedGoal("goal_b", "ready", SCOPE_B);
+    await store.write("locks", waiting.id, {
+      executionId: "exec_pr", goalId: waiting.id, step: "run",
+      leaseExpiresAt: "2026-12-01T00:00:00.000Z", status: "confirmed", nextAttemptAt: "2026-12-01T00:30:00.000Z",
+    });
+    const run = vi.fn().mockResolvedValue(undefined);
+    const scheduler = new Scheduler({ store, services: { run }, now });
+    await scheduler.tick();
+    await scheduler.stop();
+    expect(run).toHaveBeenCalledWith(SCOPE_B, expect.objectContaining({ id: "goal_b" }));
+    expect(run).toHaveBeenCalledWith(SCOPE_A, expect.objectContaining({ id: waiting.id }));
+  });
+
+  /**
+   * The first tick must not hold the boot: the planner agent of that very tick waits for the
+   * agent turn hook, which waits for the boot that started the tick.
+   */
+  it("starts without waiting for the first execution", async () => {
+    await seedWorkspace(SCOPE_A);
+    await seedGoal("goal_a", "ready", SCOPE_A);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const run = vi.fn(() => gate);
+    const scheduler = new Scheduler({ store, services: { run }, now, tickMs: 30_000 });
+    // The boot returns while the execution is still running: the gate is never released before
+    // `start` resolves, so a boot that waited for the execution could not return at all.
+    await scheduler.start();
+    release();
+    await scheduler.stop();
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it("settles a finished Goal without an hour-long lease and schedules the next attempt", async () => {
+    await seedWorkspace(SCOPE_A);
+    const goal = await seedGoal("goal_a", "ready", SCOPE_A);
+    const run = vi.fn().mockResolvedValue(undefined);
+    const scheduler = new Scheduler({ store, services: { run }, now });
+    await scheduler.tick();
+    await scheduler.stop();
+    const lock = await store.read<ExecutionLock>("locks", goal.id);
+    expect(lock?.status).toBe("confirmed");
+    expect(Date.parse(lock!.leaseExpiresAt)).toBeLessThanOrEqual(Date.parse(now()));
+    expect(lock?.nextAttemptAt).toBeTruthy();
+  });
+
+  it("releases the lease of a failed dispatch so the Project is not blocked", async () => {
+    await seedWorkspace(SCOPE_A);
+    const goal = await seedGoal("goal_a", "ready", SCOPE_A);
+    const run = vi.fn().mockRejectedValue(new Error("provider down"));
+    const scheduler = new Scheduler({ store, services: { run }, now });
+    await scheduler.tick();
+    await scheduler.stop();
+    const lock = await store.read<ExecutionLock>("locks", goal.id);
+    expect(lock?.status).toBe("failed");
+    expect(Date.parse(lock!.leaseExpiresAt)).toBeLessThanOrEqual(Date.parse(now()));
+  });
+
+  /**
+   * A Goal can wait in the queue behind another Project's execution. Whatever happened to it
+   * in the meantime decides whether it may still start.
+   */
+  describe("queue eligibility", () => {
+    async function queuedBehindABlockedRun(options: { isWorkspaceAvailable?: (scope: string) => Promise<boolean> } = {}) {
+      await seedWorkspace(SCOPE_A);
+      await seedWorkspace(SCOPE_B);
+      const first = await seedGoal("goal_first", "approved", SCOPE_A);
+      const second = await seedGoal("goal_second", "approved", SCOPE_B);
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const run = vi.fn(async (_workspaceId: string, goal: GoalRecord) => {
+        if (goal.id === first.id) await gate;
+      });
+      const scheduler = new Scheduler({ store, services: { run }, now, tickMs: 30_000, ...options });
+      await scheduler.tick();
+      return { scheduler, run, release, first, second };
+    }
+
+    it("does not start a Goal that was canceled while it waited in the queue", async () => {
+      const { scheduler, run, release, second } = await queuedBehindABlockedRun();
+      await store.write("goals", second.id, { ...second, status: "canceled" });
+      release();
+      await scheduler.stop();
+      expect(run).not.toHaveBeenCalledWith(SCOPE_B, expect.objectContaining({ id: "goal_second" }));
+      const lock = await store.read<ExecutionLock>("locks", second.id);
+      expect(lock?.status).toBe("confirmed");
+      expect(Date.parse(lock!.leaseExpiresAt)).toBeLessThanOrEqual(Date.parse(now()));
+    });
+
+    it("does not start a Goal whose Project was paused while it waited in the queue", async () => {
+      const { scheduler, run, release, second } = await queuedBehindABlockedRun();
+      await store.write("project-configs", workspaceStateKey(SCOPE_B), workspaceConfig(SCOPE_B, { paused: true }));
+      release();
+      await scheduler.stop();
+      expect(run).not.toHaveBeenCalledWith(SCOPE_B, expect.objectContaining({ id: "goal_second" }));
+    });
+
+    it("does not start a Goal whose lock was reclaimed while it waited in the queue", async () => {
+      const { scheduler, run, release, second } = await queuedBehindABlockedRun();
+      await store.write("locks", second.id, { ...liveLock(second.id), executionId: "exec_reclaimed" });
+      release();
+      await scheduler.stop();
+      expect(run).not.toHaveBeenCalledWith(SCOPE_B, expect.objectContaining({ id: "goal_second" }));
+      const lock = await store.read<ExecutionLock>("locks", second.id);
+      expect(lock?.executionId).toBe("exec_reclaimed");
+    });
+
+    it("does not start a Goal whose Project became unavailable while it waited in the queue", async () => {
+      const gates = { available: true };
+      const { scheduler, run, release, second } = await queuedBehindABlockedRun({
+        isWorkspaceAvailable: async (scope: string) => (scope === SCOPE_B ? gates.available : true),
+      });
+      gates.available = false;
+      release();
+      await scheduler.stop();
+      expect(run).not.toHaveBeenCalledWith(SCOPE_B, expect.objectContaining({ id: "goal_second" }));
+      expect(second.id).toBeTruthy();
+    });
   });
 });

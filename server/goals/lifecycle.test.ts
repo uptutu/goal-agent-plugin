@@ -27,6 +27,10 @@ describe("transitionGoal", () => {
     expect(next.acceptance).toEqual(spec.acceptanceCriteria);
     expect(next.boundaries.allowPaths).toEqual(spec.allowedPaths);
   });
+  it("requires distinct criterion IDs before accepting a specification", () => {
+    const criteria = [spec.acceptanceCriteria[0], { ...spec.acceptanceCriteria[0], description: "A second requirement" }];
+    expect(() => transitionGoal(base, { type: "confirm", spec: { ...spec, acceptanceCriteria: criteria } })).toThrow(/IDs must be unique/);
+  });
   it("requires confirmation to revise a confirmed spec", () => {
     const approved = transitionGoal(base, { type: "confirm", spec });
     expect(() => transitionGoal(approved, { type: "confirm", spec })).toThrow(/awaiting-confirmation/i);
