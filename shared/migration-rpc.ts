@@ -1,0 +1,50 @@
+import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+import { WorkspaceIdSchema } from "./workspace";
+
+/**
+ * Workspace migration surface. `status` reports the current journal so the client can show which
+ * legacy projects are still unmapped; `map-legacy-project` applies one operator decision.
+ *
+ * Mapping is never automatic from the client's side: the input names an exact legacy project and an
+ * exact Workspace, and carries the journal `revision` the operator was looking at, so a concurrent
+ * migration run invalidates the decision instead of silently re-owning records.
+ */
+export const LegacyRecordSummarySchema = z.object({
+  id: z.string().min(1),
+  title: z.string(),
+  status: z.string(),
+  kind: z.enum(["proposal", "approval"]),
+});
+export type LegacyRecordSummary = z.infer<typeof LegacyRecordSummarySchema>;
+
+const MigrationStatusSchema = z.object({
+  /** Current journal revision; empty when no migration has run yet. */
+  revision: z.string(),
+  /** Legacy project ID → Workspace ID for every resolved owner. */
+  mapped: z.record(z.string(), WorkspaceIdSchema).default({}),
+  /** Legacy project IDs that stay legacy and read-only until an operator maps them. */
+  unmapped: z.array(z.string()).default([]),
+  /** Ownerless legacy proposals/approvals, surfaced read-only; migration never assigns them. */
+  unowned: z.array(LegacyRecordSummarySchema).optional(),
+  changedGoals: z.number().int().nonnegative().default(0),
+});
+
+export const migrationStatusRpc = defineRpc({
+  name: "goal-agent.migration.status",
+  input: z.object({}),
+  output: MigrationStatusSchema,
+});
+
+export const mapLegacyProjectRpc = defineRpc({
+  name: "goal-agent.migration.map-legacy-project",
+  input: z.object({
+    legacyProjectId: z.string().min(1),
+    workspaceId: WorkspaceIdSchema,
+    /** The journal revision the operator decided against; a stale one fails as INVALID_INPUT. */
+    revision: z.string().min(1),
+  }),
+  output: MigrationStatusSchema,
+});
+
+export type MigrationStatus = z.infer<typeof MigrationStatusSchema>;

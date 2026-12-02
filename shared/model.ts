@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { WorkspaceIdSchema } from "./workspace";
 
 const iso = z.iso.datetime();
 export const GoalStatusSchema = z.enum([
@@ -62,8 +63,14 @@ export const ClarificationMessageSchema = z.object({
   specRevision: z.number().default(0),
 });
 export type ClarificationMessage = z.infer<typeof ClarificationMessageSchema>;
-export const GoalRecordSchema = z.object({
-  schemaVersion: z.literal(1), id: z.string(), projectId: z.string(), revision: z.number().default(0),
+export const GoalRecordV1Schema = z.object({
+  schemaVersion: z.literal(1),
+  id: z.string(),
+  /** Legacy project identity. Kept required on v1 so pre-migration records stay parseable. */
+  projectId: z.string(),
+  /** Migration-backfilled owner; absent means the Goal is still legacy-global. */
+  workspaceId: WorkspaceIdSchema.optional(),
+  revision: z.number().default(0),
   parentGoalId: z.string().optional(), kind: GoalKindSchema.default("product"), source: GoalSourceSchema.optional(),
   status: GoalStatusSchema, rawInput: z.string(), spec: GoalSpecSchema.optional(), specRevision: z.number().default(0),
   specHash: z.string().optional(), acceptance: z.array(AcceptanceCriterionSchema).default([]),
@@ -80,11 +87,38 @@ export const GoalRecordSchema = z.object({
   restatement: z.string().optional(), assumptions: z.array(z.string()).default([]),
   riskApproval: z.object({ decision: z.enum(["approve", "reject"]), reason: z.string(), at: iso }).optional(),
 });
+export type GoalRecordV1 = z.infer<typeof GoalRecordV1Schema>;
+
+const goalRecordV2Shape = GoalRecordV1Schema.shape;
+export const GoalRecordV2Schema = z.object({
+  ...goalRecordV2Shape,
+  schemaVersion: z.literal(2),
+  /** Retained only so pre-v2 records stay parseable; never written for v2 Goals. */
+  projectId: z.string().optional(),
+  workspaceId: WorkspaceIdSchema,
+});
+export type GoalRecordV2 = z.infer<typeof GoalRecordV2Schema>;
+
+/** Goal records: schema v1 (legacy project-scoped) and v2 (Workspace-owned) coexist during the migration window. */
+export const GoalRecordSchema = z.discriminatedUnion("schemaVersion", [GoalRecordV1Schema, GoalRecordV2Schema]);
 export type GoalRecord = z.infer<typeof GoalRecordSchema>;
+
+/**
+ * Runtime Goal ownership. Only an explicit `workspaceId` is authoritative: an unmapped legacy
+ * `projectId` is ownerless and must never become a Workspace identity through string equality.
+ * Legacy `projectId` resolution belongs exclusively to the migration's explicit mapping.
+ */
+export function goalOwnerId(goal: GoalRecord): string | undefined {
+  return goal.workspaceId;
+}
 export const WorkflowRunSchema = z.object({
   schemaVersion: z.literal(1), id: z.string(), goalId: z.string(), attempt: z.number(), status: z.string(),
   baseSha: z.string().optional(), headSha: z.string().optional(), worktreePath: z.string().optional(),
-  workspaceId: z.string().optional(), agentIds: z.array(z.string()).default([]), currentStep: z.string().default("planning"),
+  /** Ephemeral execution Worktree (Paseo Workspace) created for this run. */
+  workspaceId: z.string().optional(),
+  /** Management Workspace that owns this run; distinct from the ephemeral execution Worktree. Absent on pre-migration runs. */
+  ownerWorkspaceId: z.string().optional(),
+  agentIds: z.array(z.string()).default([]), currentStep: z.string().default("planning"),
   startedAt: iso, finishedAt: iso.optional(), stopReason: z.string().optional(),
   plan: z.array(z.object({ id: z.string(), title: z.string(), outcome: z.string(), dependsOn: z.array(z.string()), acceptanceIds: z.array(z.string()), stopCondition: z.string() })).default([]),
   usage: z.object({ inputTokens: z.number().optional(), outputTokens: z.number().optional(), costUsd: z.number().optional() }).optional(),
@@ -99,16 +133,35 @@ export const EvidenceRecordSchema = z.object({
 });
 export type EvidenceRecord = z.infer<typeof EvidenceRecordSchema>;
 export const LessonRecordSchema = z.object({
-  schemaVersion: z.literal(1), id: z.string(), projectId: z.string(), rule: z.string(), reason: z.string(),
+  schemaVersion: z.literal(1), id: z.string(),
+  /** Legacy project identity. Kept optional so pre-migration lessons stay parseable. */
+  projectId: z.string().optional(),
+  /** Workspace owner; absent on pre-migration lessons that only carry the legacy `projectId`. */
+  workspaceId: WorkspaceIdSchema.optional(),
+  rule: z.string(), reason: z.string(),
   evidenceRefs: z.array(z.string()).default([]), fixRefs: z.array(z.string()).default([]), doneRight: z.array(z.string()).default([]),
   seenDates: z.array(z.string()).default([]), status: z.enum(["candidate", "promoted", "retired"]).default("candidate"),
 });
 export type LessonRecord = z.infer<typeof LessonRecordSchema>;
+/** Runtime lesson ownership; legacy `projectId` is migration-only and never a Workspace identity. */
+export function lessonOwnerId(lesson: { workspaceId?: string; projectId?: string }): string | undefined {
+  return lesson.workspaceId;
+}
+/**
+ * Legacy single-project configuration. **Migration reads only** — nothing writes this schema or the
+ * `projects` collection any more. The Workspace migration still reads persisted records to recover
+ * each legacy owner's `repoPath`, which is what it matches against a Paseo Workspace directory, so
+ * the shape has to stay parseable until the user confirms every record is mapped. Runtime
+ * configuration is `WorkspaceConfig` in `shared/workspace.ts`.
+ *
+ * @deprecated Read-only during the migration window; use `WorkspaceConfig` for anything new.
+ */
 export const ProjectConfigSchema = z.object({
   id: z.string().regex(/^[a-zA-Z0-9_-]+$/), repoPath: z.string(), defaultBranch: z.string(), provider: z.string(), verificationProfile: z.string(),
   automationMode: z.enum(["observe", "propose", "auto-low-risk"]), nightlyTime: z.string(), timezone: z.string(),
   vetoWindowMinutes: z.number().nonnegative(), mergeMethod: z.enum(["squash", "merge", "rebase"]), rsiCooldownMinutes: z.number().positive(),
 });
+/** @deprecated See `ProjectConfigSchema`; runtime code uses `WorkspaceConfig`. */
 export type ProjectConfig = z.infer<typeof ProjectConfigSchema>;
 export const StoredEventSchema = z.object({
   schemaVersion: z.literal(1), id: z.string(), at: iso, actor: z.enum(["paseo-client", "goal-agent", "system"]),

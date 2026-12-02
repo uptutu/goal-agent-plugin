@@ -3,30 +3,27 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 
-import { goalSnapshotRpc } from "../shared/snapshot";
-import { isWaitingForPerson } from "./goal-view";
+import { goalSidebarCountRpc } from "../shared/sidebar";
+import { useMessages } from "./messages";
+import { sidebarBadgeCount } from "./sidebar-count";
 
 export function GoalAgentItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
-  const snapshot = useRpc(goalSnapshotRpc);
+  const { t } = useMessages();
+  const countRpc = useRpc(goalSidebarCountRpc);
+  // The badge remains a Host-level aggregate. Its dedicated read-only RPC avoids resurrecting an
+  // unscoped snapshot, and its own query key cannot merge with any Workspace snapshot observer.
   const query = useQuery({
     queryKey: ["goal-agent", "sidebar-count"],
-    queryFn: () => snapshot({}),
+    queryFn: () => countRpc({}),
     refetchInterval: 30_000,
   });
 
-  const data = query.data;
-  // The badge is the one number that matters: how much work is waiting for a
-  // person. Everything else can wait for the screen.
-  const waiting = data
-    ? data.goals.filter((goal) => isWaitingForPerson(goal.status)).length +
-      data.proposals.filter((proposal) => proposal.status === "pending-approval").length +
-      data.approvals.length
-    : 0;
+  const waiting = sidebarBadgeCount(query.data);
 
   return (
     <SidebarRow
       icon="Target"
-      label={waiting > 0 ? `Goals (${waiting})` : "Goals"}
+      label={waiting > 0 ? t("shell.sidebarCount", { count: waiting }) : t("nav.goals")}
       active={currentScreen?.screenId === "main"}
       onPress={() => openScreen({ screenId: "main" })}
     />

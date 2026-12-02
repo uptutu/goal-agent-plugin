@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { Effect, EvidenceRecord, GoalRecord, ProjectConfig, WorkflowRun } from "../../shared/model";
+import type { Effect, EvidenceRecord, GoalRecord, WorkflowRun } from "../../shared/model";
+import type { WorkspaceConfig } from "../../shared/workspace";
 import { DomainError } from "../errors";
 import { transitionGoal } from "../goals/lifecycle";
 import { StateStore } from "../state/store";
@@ -36,16 +37,16 @@ export class WorkflowPipeline {
     await this.store.write("effects", id, { schemaVersion: 1, id, goalId, kind, status, ...extra });
   }
 
-  async resumeExisting(project: ProjectConfig, initial: GoalRecord): Promise<{ status: string; runId: string }> {
+  async resumeExisting(workspace: WorkspaceConfig, initial: GoalRecord): Promise<{ status: string; runId: string }> {
     const goal = await this.store.read<GoalRecord>("goals", initial.id) ?? initial;
     const run = (await this.store.list<WorkflowRun>("runs")).filter((item) => item.goalId === goal.id).sort((a, b) => b.attempt - a.attempt)[0];
     if (!run) throw new DomainError("NOT_FOUND", "No run to resume");
     const execution = await this.executor.resumeRun(goal, run);
     await this.store.write("runs", run.id, run);
-    return this.complete(project, goal, run, execution);
+    return this.complete(workspace, goal, run, execution);
   }
 
-  async resumePr(project: ProjectConfig, initial: GoalRecord): Promise<{ status: string; runId: string }> {
+  async resumePr(workspace: WorkspaceConfig, initial: GoalRecord): Promise<{ status: string; runId: string }> {
     let goal = await this.store.read<GoalRecord>("goals", initial.id) ?? initial;
     if (!["pr-open", "reviewing"].includes(goal.status)) return { status: goal.status, runId: "" };
     const runs = (await this.store.list<WorkflowRun>("runs")).filter((run) => run.goalId === goal.id).sort((a, b) => b.attempt - a.attempt);
@@ -57,25 +58,25 @@ export class WorkflowPipeline {
       const push = await this.store.read<Effect>("effects", `${goal.id}-push`);
       if (push?.status !== "confirmed") throw new DomainError("EFFECT_UNKNOWN", "Push was not confirmed");
       await this.effect(goal.id, "pr", "pending");
-      const pr = await this.github.createPr({ project, goal, run, evidence, branch: `goal/${goal.id}`, headSha: run.headSha });
+      const pr = await this.github.createPr({ workspace, goal, run, evidence, branch: `goal/${goal.id}`, headSha: run.headSha });
       await this.effect(goal.id, "pr", "confirmed", { prNumber: pr.number, sha: pr.headSha });
       effect = await this.store.read<Effect>("effects", `${goal.id}-pr`);
       const updatedGoal = transitionGoal(goal, { type: "set", status: "pr-open" });
-      updatedGoal.mergeReadyAt = new Date(Date.parse(this.now()) + project.vetoWindowMinutes * 60_000).toISOString();
+      updatedGoal.mergeReadyAt = new Date(Date.parse(this.now()) + workspace.vetoWindowMinutes * 60_000).toISOString();
       await this.saveGoal(updatedGoal, goal);
       goal = updatedGoal;
     }
     if (!effect?.prNumber) throw new DomainError("EFFECT_UNKNOWN", "PR number is missing");
     const remoteHeadSha = await this.git.remoteHead(`goal/${goal.id}`, run.worktreePath);
-    const decision = evaluateMerge({ project, goal, changedPaths: await this.git.changedPaths(run.baseSha ?? "HEAD~1", run.worktreePath), evidence, reviewedSha: run.headSha, remoteHeadSha, vetoWindowEnded: Date.parse(this.now()) >= Date.parse(goal.mergeReadyAt ?? "0"), humanStopped: goal.humanStopped });
+    const decision = evaluateMerge({ workspace, goal, changedPaths: await this.git.changedPaths(run.baseSha ?? "HEAD~1", run.worktreePath), evidence, reviewedSha: run.headSha, remoteHeadSha, vetoWindowEnded: Date.parse(this.now()) >= Date.parse(goal.mergeReadyAt ?? "0"), humanStopped: goal.humanStopped });
     if (!decision.allowed) return { status: "awaiting-human", runId: run.id };
-    const checks = await this.github.waitForChecks({ project, prNumber: effect.prNumber, headSha: run.headSha });
+    const checks = await this.github.waitForChecks({ workspace, prNumber: effect.prNumber, headSha: run.headSha });
     if (!checks.passed) throw new DomainError("CHECKS_FAILED", "Required CI checks failed");
     const updatedGoal = transitionGoal(goal, { type: "set", status: "merging" });
     await this.saveGoal(updatedGoal, goal);
     goal = updatedGoal;
     await this.effect(goal.id, "merge", "pending", { prNumber: effect.prNumber, sha: run.headSha });
-    const merged = await this.github.merge({ project, prNumber: effect.prNumber, reviewedSha: run.headSha, remoteHeadSha, mergeMethod: project.mergeMethod });
+    const merged = await this.github.merge({ workspace, prNumber: effect.prNumber, reviewedSha: run.headSha, remoteHeadSha, mergeMethod: workspace.mergeMethod });
     await this.effect(goal.id, "merge", "confirmed", { prNumber: effect.prNumber, sha: merged.mergedSha });
     const mergedGoal = transitionGoal(goal, { type: "merge", sha: merged.mergedSha });
     mergedGoal.mergedAt = merged.mergedAt;
@@ -86,9 +87,9 @@ export class WorkflowPipeline {
     return { status: "merged", runId: run.id };
   }
 
-  async run(project: ProjectConfig, initial: GoalRecord): Promise<{ status: string; runId: string }> {
+  async run(workspace: WorkspaceConfig, initial: GoalRecord): Promise<{ status: string; runId: string }> {
     let goal = await this.store.read<GoalRecord>("goals", initial.id) ?? initial;
-    if (project.automationMode === "observe") {
+    if (workspace.automationMode === "observe") {
       const observed = transitionGoal(goal, { type: "block", reason: "Observe mode: no code changes are created" });
       await this.saveGoal(observed, goal);
       return { status: "observe", runId: "" };
@@ -102,17 +103,17 @@ export class WorkflowPipeline {
 
     let execution: Awaited<ReturnType<PaseoExecutor["startRun"]>>;
     try {
-      execution = await this.executor.startRun(project, goal, run);
+      execution = await this.executor.startRun(workspace, goal, run);
     } catch (error) {
       const current = await this.store.read<GoalRecord>("goals", goal.id);
       if (current && ["paused", "canceled", "rejected"].includes(current.status)) return { status: "stopped", runId: run.id };
       throw error;
     }
     await this.store.write("runs", run.id, run);
-    return this.complete(project, goal, run, execution);
+    return this.complete(workspace, goal, run, execution);
   }
 
-  private async complete(project: ProjectConfig, initialGoal: GoalRecord, run: WorkflowRun, execution: Awaited<ReturnType<PaseoExecutor["startRun"]>>): Promise<{ status: string; runId: string }> {
+  private async complete(workspace: WorkspaceConfig, initialGoal: GoalRecord, run: WorkflowRun, execution: Awaited<ReturnType<PaseoExecutor["startRun"]>>): Promise<{ status: string; runId: string }> {
     let goal = initialGoal;
     let updatedGoal: GoalRecord;
     if (execution.status !== "idle") {
@@ -178,25 +179,25 @@ export class WorkflowPipeline {
     const currentBeforePr = await this.store.read<GoalRecord>("goals", goal.id);
     if (currentBeforePr && ["paused", "canceled", "rejected"].includes(currentBeforePr.status)) return { status: "stopped", runId: run.id };
     await this.effect(goal.id, "pr", "pending");
-    const pr = await this.github.createPr({ project, goal, run, evidence, branch: `goal/${goal.id}`, headSha: run.headSha });
+    const pr = await this.github.createPr({ workspace, goal, run, evidence, branch: `goal/${goal.id}`, headSha: run.headSha });
     await this.effect(goal.id, "pr", "confirmed", { prNumber: pr.number, sha: pr.headSha });
     updatedGoal = transitionGoal(goal, { type: "set", status: "pr-open" });
-    updatedGoal.mergeReadyAt = new Date(Date.parse(this.now()) + project.vetoWindowMinutes * 60_000).toISOString();
+    updatedGoal.mergeReadyAt = new Date(Date.parse(this.now()) + workspace.vetoWindowMinutes * 60_000).toISOString();
     await this.saveGoal(updatedGoal, goal);
     goal = updatedGoal;
     run.status = "pr-open"; run.currentStep = "checks";
     await this.store.write("runs", run.id, run);
-    const checks = await this.github.waitForChecks({ project, prNumber: pr.number, headSha: run.headSha });
+    const checks = await this.github.waitForChecks({ workspace, prNumber: pr.number, headSha: run.headSha });
     if (!checks.passed) throw new DomainError("CHECKS_FAILED", "Required CI checks failed");
     const remoteHeadSha = await this.git.remoteHead(`goal/${goal.id}`, cwd);
-    const decision = evaluateMerge({ project, goal, changedPaths, evidence, reviewedSha: reviewEvidence.observedSha, remoteHeadSha, vetoWindowEnded: Date.parse(this.now()) >= Date.parse(goal.mergeReadyAt!), humanStopped: goal.humanStopped });
+    const decision = evaluateMerge({ workspace, goal, changedPaths, evidence, reviewedSha: reviewEvidence.observedSha, remoteHeadSha, vetoWindowEnded: Date.parse(this.now()) >= Date.parse(goal.mergeReadyAt!), humanStopped: goal.humanStopped });
     await this.store.appendEvent({ schemaVersion: 1, id: randomUUID(), at: this.now(), actor: "goal-agent", action: "merge.evaluate", goalId: goal.id, result: decision.allowed ? "allowed" : "blocked", details: { reason: decision.reason } });
     if (!decision.allowed) return { status: "awaiting-human", runId: run.id };
     updatedGoal = transitionGoal(goal, { type: "set", status: "merging" });
     await this.saveGoal(updatedGoal, goal);
     goal = updatedGoal;
     await this.effect(goal.id, "merge", "pending", { prNumber: pr.number, sha: reviewEvidence.observedSha });
-    const merged = await this.github.merge({ project, prNumber: pr.number, reviewedSha: reviewEvidence.observedSha, remoteHeadSha, mergeMethod: project.mergeMethod });
+    const merged = await this.github.merge({ workspace, prNumber: pr.number, reviewedSha: reviewEvidence.observedSha, remoteHeadSha, mergeMethod: workspace.mergeMethod });
     await this.effect(goal.id, "merge", "confirmed", { prNumber: pr.number, sha: merged.mergedSha });
     const mergedGoal = transitionGoal(goal, { type: "merge", sha: merged.mergedSha });
     mergedGoal.mergedAt = merged.mergedAt;

@@ -2,8 +2,9 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ProjectConfig } from "../../shared/model";
+import { GoalRecordSchema, type GoalRecord } from "../../shared/model";
 import { RsiOpportunitySchema, RsiPolicySchema, RsiReportSchema, type RsiOpportunity } from "../../shared/rsi-model";
+import type { WorkspaceConfig } from "../../shared/workspace";
 import { GoalService } from "../goals/service";
 import { StateStore } from "../state/store";
 import { OpportunityService } from "./opportunities";
@@ -11,11 +12,23 @@ import { ProjectRsiService } from "./service";
 
 let store: StateStore;
 const now = "2026-12-01T00:00:00.000Z";
-const project: ProjectConfig = { id: "p1", repoPath: "/repo", defaultBranch: "main", provider: "codex/gpt-5.4", verificationProfile: "default", automationMode: "auto-low-risk", nightlyTime: "03:00", timezone: "UTC", vetoWindowMinutes: 60, mergeMethod: "squash", rsiCooldownMinutes: 60 };
+function workspace(overrides: Partial<WorkspaceConfig> = {}): WorkspaceConfig {
+  return {
+    schemaVersion: 2, workspaceId: "wks_a", paseoProjectId: "proj_a", repoPath: "/repo", baseBranch: "main",
+    bindingVersion: 1, boundAt: now, lastSeenAt: now,
+    provider: "codex/gpt-5.4", verificationProfile: "default", automationMode: "auto-low-risk",
+    nightlyTime: "03:00", timezone: "UTC", vetoWindowMinutes: 60, mergeMethod: "squash", rsiCooldownMinutes: 60,
+    rsiPolicy: RsiPolicySchema.parse({}), paused: false, ...overrides,
+  };
+}
+const workspaceA = workspace();
 const policy = RsiPolicySchema.parse({ enabled: true, allowedOpportunityTypes: ["logic"], allowedPaths: ["src/**"], allowLogicFixes: true });
+function goal(overrides: Record<string, unknown> = {}): GoalRecord {
+  return GoalRecordSchema.parse({ schemaVersion: 2, id: "goal_a", workspaceId: "wks_a", status: "running", rawInput: "Goal", createdAt: now, ...overrides });
+}
 function opportunity(overrides: Partial<RsiOpportunity> = {}): RsiOpportunity {
   return RsiOpportunitySchema.parse({
-    schemaVersion: 1, id: "o1", projectId: "p1", dimension: "logic", type: "logic", title: "Fix export", summary: "Empty input fails",
+    schemaVersion: 1, id: "o1", workspaceId: "wks_a", dimension: "logic", type: "logic", title: "Fix export", summary: "Empty input fails",
     evidence: [{ kind: "test", ref: "test", summary: "reproduced" }], acceptance: [{ id: "ac1", description: "regression passes", kind: "objective_gate", command: ["npm", "test"] }, { id: "red1", description: "old behavior fails", kind: "red", command: ["npm", "test"] }],
     paths: ["src/export.ts"], risk: "low", confidence: 0.9, value: 0.8, urgency: 0.5, effort: 0.3, goalAlignment: 0.9,
     baselineSha: "a".repeat(40), evidenceAt: now, fingerprint: "fp", createdAt: now, updatedAt: now, ...overrides,
@@ -27,24 +40,90 @@ describe("ProjectRsiService", () => {
   it("persists a report and at most one auto implementation per scan", async () => {
     const goals = new GoalService({ store, clock: () => now });
     const create = vi.spyOn(goals, "create");
-    const report = RsiReportSchema.parse({ schemaVersion: 1, id: "report1", projectId: "p1", trigger: "weekly", status: "complete", dimensions: [], opportunityIds: ["o1", "o2"], opportunities: [opportunity(), opportunity({ id: "o2", title: "Fix second", fingerprint: "fp2" })], startedAt: now, finishedAt: now });
+    const report = RsiReportSchema.parse({ schemaVersion: 1, id: "report1", workspaceId: "wks_a", trigger: "weekly", status: "complete", dimensions: [], opportunityIds: ["o1", "o2"], opportunities: [opportunity(), opportunity({ id: "o2", title: "Fix second", fingerprint: "fp2" })], startedAt: now, finishedAt: now });
     const service = new ProjectRsiService({ store, goals, analysis: { run: vi.fn().mockResolvedValue(report) } as never, opportunities: new OpportunityService({ store, now: () => now }), policy, trustedCommands: [["npm", "test"]], headSha: async () => "a".repeat(40), now: () => now });
-    await service.scan(project, "weekly", []);
+    await service.scan(workspaceA, "weekly", []);
     expect(await store.list("rsi-reports")).toHaveLength(1);
     expect(create).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: "wks_a" }), expect.anything());
+  });
+
+  it("scans only goals from the selected workspace", async () => {
+    const goals = new GoalService({ store, clock: () => now });
+    const goalA = goal({ id: "goal_a", workspaceId: "wks_a" });
+    const goalB = goal({ id: "goal_b", workspaceId: "wks_b" });
+    const goalLegacy = GoalRecordSchema.parse({ schemaVersion: 1, id: "goal_legacy", projectId: "wks_a", status: "running", rawInput: "Legacy", createdAt: now });
+    const report = RsiReportSchema.parse({ schemaVersion: 1, id: "report1", workspaceId: "wks_a", trigger: "manual", status: "complete", dimensions: [], opportunityIds: [], opportunities: [], startedAt: now, finishedAt: now });
+    const analysis = { run: vi.fn().mockResolvedValue(report) };
+    const service = new ProjectRsiService({ store, goals, analysis: analysis as never, opportunities: new OpportunityService({ store, now: () => now }), policy, trustedCommands: [], headSha: async () => "a".repeat(40), now: () => now });
+    await service.scan(workspaceA, "manual", [goalA, goalB, goalLegacy]);
+    expect(analysis.run).toHaveBeenCalledWith(expect.objectContaining({ workspace: workspaceA, goals: [goalA] }));
+    expect((await store.list("rsi-reports"))[0]).toMatchObject({ workspaceId: "wks_a" });
   });
 
   it("persists a failed report when analysis throws", async () => {
     const goals = new GoalService({ store, clock: () => now });
     const service = new ProjectRsiService({ store, goals, analysis: { run: vi.fn().mockRejectedValue(new Error("provider down")) } as never, opportunities: new OpportunityService({ store, now: () => now }), policy, trustedCommands: [["npm", "test"]], headSha: async () => "a".repeat(40), now: () => now });
-    await expect(service.scan(project, "manual", [])).rejects.toThrow(/provider down/i);
-    expect(await store.list("rsi-reports")).toContainEqual(expect.objectContaining({ status: "failed", unavailable: [expect.stringContaining("provider down")] }));
+    await expect(service.scan(workspaceA, "manual", [])).rejects.toThrow(/provider down/i);
+    expect(await store.list("rsi-reports")).toContainEqual(expect.objectContaining({ status: "failed", workspaceId: "wks_a", unavailable: [expect.stringContaining("provider down")] }));
   });
   it("keeps non-auto opportunities in the backlog", async () => {
     const goals = new GoalService({ store, clock: () => now });
-    const report = RsiReportSchema.parse({ schemaVersion: 1, id: "report1", projectId: "p1", trigger: "weekly", status: "complete", dimensions: [], opportunityIds: ["o1"], opportunities: [opportunity({ type: "feature", dimension: "feature" })], startedAt: now, finishedAt: now });
+    const report = RsiReportSchema.parse({ schemaVersion: 1, id: "report1", workspaceId: "wks_a", trigger: "weekly", status: "complete", dimensions: [], opportunityIds: ["o1"], opportunities: [opportunity({ type: "feature", dimension: "feature" })], startedAt: now, finishedAt: now });
     const service = new ProjectRsiService({ store, goals, analysis: { run: vi.fn().mockResolvedValue(report) } as never, opportunities: new OpportunityService({ store, now: () => now }), policy, trustedCommands: [["npm", "test"]], headSha: async () => "a".repeat(40), now: () => now });
-    await service.scan(project, "weekly", []);
+    await service.scan(workspaceA, "weekly", []);
     expect(await store.list("opportunities")).toContainEqual(expect.objectContaining({ status: "proposed" }));
+  });
+
+  it("creates the auto-implementation goal in the opportunity's own workspace", async () => {
+    const goals = new GoalService({ store, clock: () => now });
+    const create = vi.spyOn(goals, "create");
+    const owned = opportunity({ id: "o_b", workspaceId: "wks_b", status: "approved" });
+    await store.write("opportunities", owned.id, owned);
+    const service = new ProjectRsiService({ store, goals, analysis: { run: vi.fn() } as never, opportunities: new OpportunityService({ store, now: () => now }), policy, trustedCommands: [["npm", "test"]], headSha: async () => "a".repeat(40), now: () => now });
+    await service.executeOpportunity(owned);
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: "wks_b" }), expect.anything());
+  });
+
+  it("does not reconcile an ownerless legacy opportunity through its colliding project id", async () => {
+    const goals = new GoalService({ store, clock: () => now });
+    const ownedGoal = goal({ id: "goal_owned" });
+    await store.write("goals", ownedGoal.id, ownedGoal);
+    const legacy = opportunity({ id: "o_legacy_reconcile", workspaceId: undefined, projectId: "wks_a", status: "executing", goalId: ownedGoal.id });
+    await store.write("opportunities", legacy.id, legacy);
+    const service = new ProjectRsiService({ store, goals, analysis: { run: vi.fn() } as never, opportunities: new OpportunityService({ store, now: () => now }), policy, trustedCommands: [], headSha: async () => "a".repeat(40), now: () => now });
+    await service.reconcileGoal(ownedGoal.id, "verifying");
+    expect(await store.read("opportunities", legacy.id)).toMatchObject({ status: "executing" });
+  });
+
+  it("never executes an ownerless legacy opportunity through a colliding workspace id", async () => {
+    const goals = new GoalService({ store, clock: () => now });
+    const create = vi.spyOn(goals, "create");
+    const legacy = opportunity({ id: "o_legacy", workspaceId: undefined, projectId: "wks_a", status: "approved" });
+    await store.write("opportunities", legacy.id, legacy);
+    const service = new ProjectRsiService({ store, goals, analysis: { run: vi.fn() } as never, opportunities: new OpportunityService({ store, now: () => now }), policy, trustedCommands: [], headSha: async () => "a".repeat(40), now: () => now });
+    await expect(service.executeOpportunity(legacy)).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    expect(create).not.toHaveBeenCalled();
+    expect(await store.read("opportunities", legacy.id)).toMatchObject({ status: "approved" });
+  });
+
+  /**
+   * `index.server.ts` builds a non-scan service whose `policy` and `headSha` both throw, because RSI
+   * policy is Workspace-owned and that service is not bound to a Workspace — supplying either would
+   * be a guess at some other Workspace's policy. This pins that neither path reads them, so the
+   * throwing dependencies can never surface on a real call.
+   */
+  it("reads neither policy nor baseline SHA outside a scan", async () => {
+    const goals = new GoalService({ store, clock: () => now });
+    const owned = opportunity({ id: "o_c", workspaceId: "wks_b", status: "approved" });
+    await store.write("opportunities", owned.id, owned);
+    const throwing = () => { throw new Error("only available during scans"); };
+    const service = new ProjectRsiService({
+      store, goals, analysis: { run: vi.fn() } as never, opportunities: new OpportunityService({ store, now: () => now }),
+      policy: throwing, trustedCommands: [["npm", "test"]], headSha: async () => throwing(), now: () => now,
+    });
+    const goal = await service.executeOpportunity(owned);
+    await expect(service.reconcileGoal(goal.id, "verifying")).resolves.toBeUndefined();
+    expect(await store.read<{ status: string }>("opportunities", owned.id)).toMatchObject({ status: "verifying" });
   });
 });

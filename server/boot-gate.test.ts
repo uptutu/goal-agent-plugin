@@ -16,6 +16,19 @@ describe("boot gate", () => {
     gate.reset(); gate.attach(); await gate.done();
     expect(boot).toHaveBeenCalledTimes(2);
   });
+  it("retries after a failed initialization instead of caching the rejection", async () => {
+    const boot = vi.fn()
+      .mockRejectedValueOnce(new Error("registration failed"))
+      .mockResolvedValue(undefined);
+    const gate = createBootGate(boot);
+    gate.attach();
+    await expect(gate.done()).rejects.toThrow("registration failed");
+    // A cached rejection would wedge every later RPC behind the same error until a settings save.
+    gate.attach();
+    await expect(gate.done()).resolves.toBeUndefined();
+    expect(boot).toHaveBeenCalledTimes(2);
+  });
+
   it("shares one initialization across concurrent first calls", async () => {
     const boot = vi.fn().mockResolvedValue(undefined);
     const gate = createBootGate(boot);

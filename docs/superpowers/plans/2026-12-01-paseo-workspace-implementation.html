@@ -1,0 +1,1217 @@
+<!DOCTYPE html>
+<!-- ==================================================================
+     LONG DOCUMENT TEMPLATE · parchment design system
+     多页 A4 白皮书/技术报告/年度总结
+     结构：封面 -> 目录 -> 执行摘要 -> 正文章节 -> 附录
+     ================================================================== -->
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>Paseo Workspace Goal Agent 实施计划</title>
+<meta name="author" content="Goal Agent Plugin">
+<meta name="description" content="Paseo Workspace Goal Agent 四阶段实施计划，含任务、接口、测试与验收。">
+<meta name="keywords" content="Paseo, Workspace, Goal Agent, RSI, 实施计划, 迁移">
+<meta name="generator" content="Kami">
+<style>
+  /* Regular weight */
+  @font-face {
+    font-family: "TsangerJinKai02";
+    src: url("../fonts/TsangerJinKai02-W04.ttf") format("truetype"),
+       url("https://cdn.jsdelivr.net/gh/tw93/Kami@main/assets/fonts/TsangerJinKai02-W04.ttf") format("truetype");
+    font-weight: 400;
+    font-style: normal;
+  }
+
+  /* Bold weight - W05 for all bold variants */
+  @font-face {
+    font-family: "TsangerJinKai02";
+    src: url("../fonts/TsangerJinKai02-W05.ttf") format("truetype"),
+       url("https://cdn.jsdelivr.net/gh/tw93/Kami@main/assets/fonts/TsangerJinKai02-W05.ttf") format("truetype");
+    font-weight: 500;
+    font-style: normal;
+  }
+
+  @page {
+    size: A4;
+    margin: 20mm 22mm 22mm 22mm;
+    background: #f5f4ed;
+
+    @top-right {
+      content: string(section-title);
+      font-family: "TsangerJinKai02", "Source Han Serif SC",
+                   "Noto Serif CJK SC", "Songti SC", Georgia, serif;
+      font-size: 8pt;
+      color: #6b6a64;
+    }
+
+    @bottom-center {
+      content: counter(page) "  ·  Paseo Workspace Goal Agent 实施计划";
+      font-family: "TsangerJinKai02", "Source Han Serif SC",
+                   "Noto Serif CJK SC", "Songti SC", Georgia, serif;
+      font-size: 9pt;
+      color: #6b6a64;
+    }
+  }
+
+  @page:first {
+    @top-right { content: ""; }
+    @bottom-center { content: ""; }
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --parchment: #f5f4ed;
+    --ivory:     #faf9f5;
+    --near-black:#141413;
+    --dark-warm: #3d3d3a;
+    --olive:     #504e49;
+    --stone:     #6b6a64;
+    --brand:     #1B365D;
+    --border:    #e8e6dc;
+    --border-soft:#e5e3d8;
+    --tag-bg:    #E4ECF5;
+    --serif: "TsangerJinKai02", "Source Han Serif SC", "Source Han Serif CN", "Noto Serif CJK SC", "Noto Serif SC", "Songti SC", "STSong", "SimSun", Georgia, serif;
+    --sans: var(--serif);
+
+    --rhythm-module:  14pt;
+    --rhythm-section: 18pt;
+  }
+
+  html, body { background: var(--parchment); }
+
+  @media screen {
+    body { max-width: 210mm; margin: 0 auto; padding: 20mm 22mm 22mm 22mm; }
+  }
+
+  body {
+    color: var(--near-black);
+    font-family: var(--serif);
+    font-size: 10.5pt;
+    line-height: 1.55;
+    letter-spacing: 0.3pt;
+    widows: 3;
+    orphans: 3;
+  }
+
+  .sans {
+    font-family: var(--sans);
+  }
+
+  /* ========== COVER ========== */
+  .cover {
+    min-height: 240mm;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 40mm 0 0 0;
+    break-after: page;
+  }
+  .cover-eyebrow {
+    font-family: var(--sans);
+    font-size: 10pt;
+    color: var(--brand);
+    letter-spacing: 1.5pt;
+    text-transform: uppercase;
+    font-weight: 500;
+    margin-bottom: 18pt;
+  }
+  .cover-title {
+    font-size: 36pt;
+    font-weight: 500;
+    color: var(--near-black);
+    line-height: 1.15;
+    letter-spacing: 0.3pt;
+    margin-bottom: 16pt;
+  }
+  .cover-sub {
+    font-family: var(--sans);
+    font-size: 14pt;
+    color: var(--olive);
+    line-height: 1.5;
+    max-width: 85%;
+    margin-bottom: 30pt;
+  }
+  .cover-meta {
+    font-family: var(--sans);
+    font-size: 10pt;
+    color: var(--stone);
+    line-height: 1.5;
+  }
+  .cover-meta strong {
+    color: var(--dark-warm);
+    font-weight: 500;
+  }
+
+  /* ========== TOC（目录）========== */
+  .toc { break-after: page; }
+  .toc h2 {
+    font-size: 22pt;
+    font-weight: 500;
+    margin-bottom: var(--rhythm-module);
+  }
+  .toc-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    padding: 6pt 0;
+    border-bottom: 0.3pt dotted var(--border);
+    font-size: 11pt;
+  }
+  .toc-item:last-of-type { border-bottom: none; }
+  .toc-num {
+    color: var(--brand);
+    font-weight: 500;
+    min-width: 30pt;
+  }
+  .toc-title {
+    flex: 1;
+    color: var(--near-black);
+    padding-left: 6pt;
+    text-decoration: none;
+    /* Stays a block: WeasyPrint 70.0 resolves target-counter to 0 on a flex
+       anchor, so the page numbers below must not sit in a flex container. */
+    display: block;
+  }
+  .toc-title[href]::after {
+    content: target-counter(attr(href), page);
+    color: var(--stone);
+    font-variant-numeric: tabular-nums;
+    float: right;
+  }
+
+  /* ========== HEADINGS ========== */
+  h1 {
+    font-size: 22pt;
+    font-weight: 500;
+    line-height: 1.2;
+    margin: 0 0 10pt 0;
+    color: var(--near-black);
+    break-after: avoid;
+    string-set: section-title content();
+  }
+
+  .running-title { string-set: section-title content(); }
+
+  h2 {
+    font-size: 16pt;
+    font-weight: 500;
+    line-height: 1.25;
+    margin: 24pt 0 8pt 0;
+    color: var(--near-black);
+    break-after: avoid;
+  }
+
+  h3 {
+    font-size: 13pt;
+    font-weight: 500;
+    line-height: 1.3;
+    margin: 18pt 0 6pt 0;
+    color: var(--dark-warm);
+    break-after: avoid;
+  }
+
+  .chapter-num {
+    font-family: var(--sans);
+    font-size: 10pt;
+    color: var(--brand);
+    letter-spacing: 1pt;
+    text-transform: uppercase;
+    margin-bottom: 6pt;
+  }
+
+  /* ========== PARAGRAPHS ========== */
+  p {
+    margin: 0 0 10pt 0;
+    line-height: 1.55;
+    color: var(--near-black);
+    widows: 2;
+    orphans: 2;
+  }
+
+  .lead {
+    font-size: 12pt;
+    line-height: 1.55;
+    color: var(--dark-warm);
+    margin-bottom: var(--rhythm-module);
+  }
+
+  .hl { color: var(--brand); font-weight: 500; }
+  strong { font-weight: 500; }
+
+  /* ========== LISTS ========== */
+  ul, ol {
+    margin: 6pt 0 10pt 0;
+    padding-left: 20pt;
+    line-height: 1.55;
+  }
+  ul li::marker { color: var(--brand); }
+  ol li::marker { color: var(--brand); font-weight: 500; }
+
+  /* ========== QUOTE ========== */
+  blockquote, .quote {
+    margin: 12pt 16pt;
+    padding: 4pt 0;
+    color: var(--olive);
+    line-height: 1.55;
+    break-inside: avoid;
+  }
+  blockquote .cite, .quote .cite {
+    display: block;
+    font-size: 9pt;
+    color: var(--stone);
+    margin-top: 4pt;
+  }
+
+  /* ========== CODE ========== */
+  /* Mono first for English glyphs, then CJK fallback so Chinese comments
+     inside code/pre render correctly. A mono-only chain causes missing
+     glyphs rendered as "?" or missing-glyph boxes in WeasyPrint when the system lacks
+     a mono font with CJK coverage. */
+  code {
+    font-family: "JetBrains Mono", "SF Mono", Consolas,
+                 "TsangerJinKai02", "Source Han Serif SC",
+                 "Noto Serif CJK SC", "Songti SC", monospace;
+    font-size: 9pt;
+    background: var(--ivory);
+    padding: 1pt 4pt;
+    border-radius: 2pt;
+    color: var(--dark-warm);
+  }
+  pre {
+    font-family: "JetBrains Mono", "SF Mono", Consolas,
+                 "TsangerJinKai02", "Source Han Serif SC",
+                 "Noto Serif CJK SC", "Songti SC", monospace;
+    font-size: 9pt;
+    line-height: 1.5;
+    background: var(--ivory);
+    border-radius: 4pt;
+    padding: 10pt 14pt;
+    margin: 10pt 0;
+    white-space: pre-wrap;
+    color: var(--near-black);
+    break-inside: avoid;
+  }
+  pre code { background: transparent; padding: 0; font-size: inherit; }
+
+  /* ========== TABLE (kami-table) ========== */
+  table, .kami-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 9.5pt;
+    margin: 12pt 0;
+    break-inside: avoid;
+  }
+  table th, .kami-table th {
+    text-align: left;
+    font-weight: 500;
+    color: var(--dark-warm);
+    padding: 6pt 8pt;
+    border-bottom: 0.6pt solid var(--border);
+    background: transparent;
+  }
+  table td, .kami-table td {
+    padding: 5pt 8pt;
+    border-bottom: 0.25pt solid var(--border);
+    vertical-align: top;
+  }
+  table.compact th, .kami-table.compact th { padding: 3pt 6pt; font-size: 8pt; }
+  table.compact td, .kami-table.compact td { padding: 2.5pt 6pt; font-size: 8pt; line-height: 1.4; }
+  table.financial td:not(:first-child), .kami-table.financial td:not(:first-child) {
+    text-align: right; font-variant-numeric: tabular-nums;
+  }
+  table.financial th:not(:first-child), .kami-table.financial th:not(:first-child) { text-align: right; }
+  table.striped tbody tr:nth-child(even) td, .kami-table.striped tbody tr:nth-child(even) td {
+    background: var(--ivory);
+  }
+  table .total td, .kami-table .total td {
+    font-weight: 500; border-top: 0.6pt solid var(--border); border-bottom: none; color: var(--near-black);
+  }
+
+  /* ========== CALLOUT ========== */
+  .callout {
+    background: var(--ivory);
+    padding: 10pt 14pt;
+    border-radius: 3pt;
+    margin: 12pt 0;
+    line-height: 1.55;
+    break-inside: avoid;
+  }
+  .callout blockquote,
+  .callout .quote {
+    margin: 6pt 0;
+    color: var(--olive);
+  }
+  .callout blockquote:first-child,
+  .callout .quote:first-child { margin-top: 0; }
+  .callout blockquote:last-child,
+  .callout .quote:last-child  { margin-bottom: 0; }
+
+  .takeaway {
+    background: var(--ivory);
+    border-radius: 4pt;
+    padding: 10pt 14pt;
+    margin: 14pt 0;
+    break-inside: avoid;
+  }
+  .takeaway-label {
+    font-family: var(--sans);
+    font-size: 9pt;
+    color: var(--brand);
+    letter-spacing: 0.5pt;
+    text-transform: uppercase;
+    margin-bottom: 4pt;
+  }
+
+  /* ========== TAG ========== */
+  .tag {
+    display: inline-block;
+    background: var(--tag-bg);
+    color: var(--brand);
+    font-family: var(--sans);
+    font-size: 9pt;
+    font-weight: 500;
+    padding: 1pt 6pt;
+    border-radius: 3pt;
+    margin-right: 4pt;
+  }
+
+  /* ========== FIGURE ========== */
+  figure {
+    margin: 14pt 0;
+    break-inside: avoid;
+  }
+  figure img {
+    max-width: 100%;
+    border-radius: 4pt;
+  }
+  /* Inline diagrams (e.g. a Mermaid-sourced SVG via scripts/mermaid_normalize.py):
+     center and cap width so the figure never bleeds past the text column. */
+  figure svg {
+    display: block;
+    margin: 0 auto;
+    max-width: 78%;
+    height: auto;
+  }
+  figcaption {
+    font-family: var(--sans);
+    font-size: 9pt;
+    color: var(--stone);
+    margin-top: 6pt;
+    text-align: center;
+  }
+
+  /* ========== EXECUTIVE SUMMARY ========== */
+  .exec-summary {
+    background: var(--ivory);
+    border-radius: 6pt;
+    padding: 16pt 20pt;
+    margin: 14pt 0;
+    break-inside: avoid;
+  }
+  .exec-summary h2 {
+    margin-top: 0;
+    font-size: 13pt;
+  }
+
+  /* ========== CHAPTER BREAK ========== */
+  .chapter { break-before: page; }
+</style>
+</head>
+<body>
+<section class="cover">
+  <div>
+    <div class="cover-eyebrow">实施计划 · 待执行方式确认</div>
+    <div class="cover-title">Paseo Workspace Goal Agent 实施计划</div>
+    <div class="cover-sub">四个可独立合并的阶段，十三项带测试与接口的任务</div>
+  </div>
+  <div class="cover-meta">
+    <strong>Goal Agent Plugin</strong><br>
+    版本 V1.0  ·  2026.12.01<br>
+    状态：计划完成，等待审阅与执行方式选择
+  </div>
+</section>
+
+<section class="toc">
+  <h2>目录</h2>
+  <div class="toc-item"><span class="toc-num">01</span><a class="toc-title" href="#ch-summary">执行摘要</a></div>
+  <div class="toc-item"><span class="toc-num">02</span><a class="toc-title" href="#ch-constraints">全局约束与审查重点</a></div>
+  <div class="toc-item"><span class="toc-num">03</span><a class="toc-title" href="#ch-phase-1">Phase 1：身份、选择与双读快照</a></div>
+  <div class="toc-item"><span class="toc-num">04</span><a class="toc-title" href="#ch-phase-2">Phase 2：Goal 归属与执行</a></div>
+  <div class="toc-item"><span class="toc-num">05</span><a class="toc-title" href="#ch-phase-3">Phase 3：RSI、记忆与设置隔离</a></div>
+  <div class="toc-item"><span class="toc-num">06</span><a class="toc-title" href="#ch-phase-4">Phase 4：迁移、清理与验收</a></div>
+  <div class="toc-item"><span class="toc-num">07</span><a class="toc-title" href="#ch-handoff">执行交接与参考资料</a></div>
+</section>
+
+<section class="chapter" id="ch-summary">
+  <div class="chapter-num">01 · Executive Summary ·</div>
+  <h1>执行摘要</h1>
+  <p class="lead">本计划把已批准的 Workspace 设计拆成可执行任务。第一阶段建立身份与选择，第二阶段改造 Goal 执行，第三阶段隔离 RSI 与记忆，第四阶段完成迁移、清理和真实 Paseo 验收。每项任务都定义文件、接口、失败测试和验证命令，且保留现有安全门禁。</p>
+  <h2>核心 Takeaways：</h2>
+  <ul><li>Phase 1 交付 Workspace 身份、Registry、选择 RPC 和双读快照。</li><li>Phase 2 交付 Workspace 归属的 Goal、执行 Worktree 和调度。</li><li>Phase 3 交付独立 RSI、项目记忆、夜审、维护和设置。</li><li>Phase 4 交付备份迁移、Legacy 人工映射和真实主机验收。</li><li>所有阶段保持可回滚状态，未经授权不提交代码。</li></ul>
+  <div class="takeaway"><div class="takeaway-label">执行方式</div><p>计划完成后请选择 Subagent-driven 或 Native。推荐 Subagent-driven，因为任务跨越 Shared、Server、Client、迁移和真实主机验收，且每项任务都有独立接口与测试门禁。</p></div>
+  <h2>阶段交付</h2>
+  <table>
+    <thead><tr><th>阶段</th><th>任务</th><th>可独立合并的结果</th></tr></thead>
+    <tbody>
+      <tr><td>Phase 1</td><td>Task 1–4</td><td>Workspace 身份、选择与双读快照</td></tr>
+      <tr><td>Phase 2</td><td>Task 5–8</td><td>Workspace 归属的 Goal 与执行调度</td></tr>
+      <tr><td>Phase 3</td><td>Task 9–11</td><td>独立 RSI、项目记忆、夜审和设置</td></tr>
+      <tr><td>Phase 4</td><td>Task 12–13</td><td>迁移、Legacy 映射、清理与真实验收</td></tr>
+    </tbody>
+  </table>
+  <h2>完成标准</h2>
+  <ul>
+    <li>每个任务先有失败测试，再实现并通过 focused tests 与 typecheck。</li>
+    <li>每个阶段结束运行 npm run verify，并保留 Not run 清单。</li>
+    <li>Workspace 之间不串 Goal、RSI、记忆、设置和调度状态。</li>
+    <li>旧数据通过备份迁移或显式 Legacy 映射保留，不猜测归属。</li>
+  </ul>
+</section>
+
+<section class="chapter" id="ch-constraints">
+<div class="chapter-num">02 · Constraints ·</div>
+<h1>全局约束与审查重点</h1>
+<p class="lead">实施必须先锁定身份、目录、并发、迁移和安全边界。五项审查重点覆盖同目录多 Workspace、归档、跨 Workspace 越权、迁移歧义以及不透明 ID 与 Paseo 故障。</p>
+<ul>
+<li>Paseo minimum remains <code>&gt;=0.17.6</code>; do not raise it without evidence from the installed SDK.</li>
+<li>A Workspace ID is an opaque stable string. Compare exact values only; never use it as a filesystem path.</li>
+<li><code>stateDir</code> and global memory remain Host-level. Workspace configuration records use a SHA-256 safe storage key.</li>
+<li>The same repository's different Paseo Worktrees are independent Workspaces with independent Goals and RSI.</li>
+<li>Goal implementation still runs in a new isolated Paseo Worktree; never execute directly in the management Workspace directory.</li>
+<li>No arbitrary shell RPC. Commands remain argv-based with <code>shell: false</code>, redaction, truncation, and timeout.</li>
+<li>Existing confirmation, evidence, independent review, permission, HEAD-binding, and veto-window gates remain unchanged.</li>
+<li>Cross-Workspace RPC access must return <code>NOT_FOUND</code> or <code>INVALID_INPUT</code>; never mutate another Workspace's record.</li>
+<li>Workspace archive, directory loss, or Paseo outage blocks new execution but preserves historical state.</li>
+<li>Migration must be idempotent, journaled, non-destructive, and require a backup before writing.</li>
+<li>Do not commit, push, or open a PR without explicit user authorization.</li>
+<li>Every task ends with focused tests and <code><span style="white-space:nowrap">npm run typecheck</span></code>; run <code><span style="white-space:nowrap">npm run verify</span></code> at each phase boundary.</li>
+</ul>
+<h2 id="review-focus">Review Focus</h2>
+<ul>
+<li><strong>Same directory, multiple Workspaces:</strong> identity and duplicate detection must use <code>workspaceId</code>, never directory alone. Pinned by Task 2 and Task 9 tests.</li>
+<li><strong>Archived or moved Workspace during a run:</strong> new work is blocked, historical state remains readable, and existing runs keep their execution Worktree. Pinned by Task 2 and Task 8 tests.</li>
+<li><strong>Cross-Workspace object ID:</strong> a Goal, opportunity, memory, skill, or policy ID from Workspace B must not be mutable through Workspace A. Pinned by Task 6 and Task 11 tests.</li>
+<li><strong>Ambiguous or unmatched legacy project:</strong> migration must not guess; records remain Legacy until explicit mapping. Pinned by Task 12 tests.</li>
+<li><strong>Opaque ID or Paseo outage:</strong> storage keys stay safe, list pagination is complete, and persisted snapshots degrade to read-only. Pinned by Task 1, Task 2, and Task 4 tests.</li>
+</ul>
+
+</section>
+
+<section class="chapter" id="ch-phase-1">
+<div class="chapter-num">03 · Phase 1 ·</div>
+<h1>Phase 1：身份、选择与双读快照</h1>
+<p class="lead">第一阶段建立 Workspace 模型、Resolver、Registry、选择 RPC 和选择器，同时保留旧行为。完成后可浏览 Workspace 与已映射历史数据。</p>
+<h3 id="task-1-add-workspace-schemas-and-safe-storage-keys">Task 1: Add Workspace schemas and safe storage keys</h3>
+<p><strong>Files:</strong></p>
+<ul>
+<li>Create: <code><span style="white-space:nowrap">shared/workspace.ts</span></code></li>
+<li>Create: <code><span style="white-space:nowrap">server/workspaces/key.ts</span></code></li>
+<li>Create: <code><span style="white-space:nowrap">server/workspaces/key.test.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">shared/settings.ts</span></code></li>
+</ul>
+<p><strong>Interfaces:</strong></p>
+<ul>
+<li>Produces: <code>WorkspaceIdSchema</code>, <code>WorkspaceSummarySchema</code>, <code>WorkspaceConfigSchema</code>, <code>WorkspaceDefaultsSchema</code>, <code>WorkspaceSettingsSchema</code>, <code>WorkspaceConfig</code>, <code>WorkspaceSummary</code>, <code>WorkspaceDefaults</code>, <code>WorkspaceSettings</code>.</li>
+<li>Produces: <code>workspaceStateKey(workspaceId: string): string</code> in <code><span style="white-space:nowrap">server/workspaces/key.ts</span></code>.</li>
+</ul>
+<h3 id="step-1-write-failing-tests-for-opaque-ids-and-safe-keys">Step 1: Write failing tests for opaque IDs and safe keys</h3>
+<pre><code class="language-ts">import { describe, expect, it } from &quot;vitest&quot;;
+import { workspaceStateKey } from &quot;./key&quot;;
+
+describe(&quot;workspaceStateKey&quot;, () =&gt; {
+  it(&quot;is deterministic, path-safe, and opaque&quot;, () =&gt; {
+    const id = &quot;wks/opaque:value&quot;;
+    expect(workspaceStateKey(id)).toMatch(/^[a-f0-9]{64}$/);
+    expect(workspaceStateKey(id)).not.toContain(id);
+    expect(workspaceStateKey(id)).toBe(workspaceStateKey(id));
+  });
+});
+</code></pre>
+<h3 id="step-2-run-the-test-and-verify-it-fails">Step 2: Run the test and verify it fails</h3>
+<p>Run: <code>npm test -- <span style="white-space:nowrap">server/workspaces/key.test.ts</span></code></p>
+<p>Expected:&nbsp;FAIL because <code><span style="white-space:nowrap">server/workspaces/key.ts</span></code> does not exist.</p>
+<h3 id="step-3-implement-the-schemas-and-hash-key">Step 3: Implement the schemas and hash key</h3>
+<p>Create <code><span style="white-space:nowrap">shared/workspace.ts</span></code> with:</p>
+<ul>
+<li><code>WorkspaceIdSchema = z.string().min(1)</code>.</li>
+<li><code>WorkspaceSummarySchema</code> fields: <code>workspaceId</code>, <code>title</code>, <code>paseoProjectId</code>, <code>projectDisplayName</code>, <code>directory</code>, <code>branch</code>, <code>status</code>, <code>configured</code>, <code>paused</code>, <code>available</code>, <code>unavailableReason</code>.</li>
+<li><code>WorkspaceConfigSchema</code> identity fields: <code>schemaVersion</code>, <code>workspaceId</code>, <code>paseoProjectId</code>, <code>repoPath</code>, <code>baseBranch</code>, <code>bindingVersion</code>, <code>boundAt</code>, <code>lastSeenAt</code>.</li>
+<li><code>WorkspaceConfigSchema</code> policy fields: <code>provider</code>, <code>verificationProfile</code>, <code>automationMode</code>, <code>nightlyTime</code>, <code>timezone</code>, <code>vetoWindowMinutes</code>, <code>mergeMethod</code>, <code>rsiCooldownMinutes</code>, <code>rsiPolicy</code>, <code>paused</code>.</li>
+<li><code>WorkspaceDefaultsSchema</code> contains the Host-level defaults used when a Workspace is first bound.</li>
+<li><code>WorkspaceSettingsSchema</code> contains the editable Workspace policy fields and omits all identity and binding fields.</li>
+</ul>
+<p>Create <code><span style="white-space:nowrap">server/workspaces/key.ts</span></code> using <code>createHash("sha256").update(workspaceId).digest("hex")</code>.</p>
+<p>Update <code><span style="white-space:nowrap">shared/settings.ts</span></code> to version 4 and keep <code>projectId</code>/<code>repoPath</code> as deprecated optional compatibility fields while adding the Workspace default fields.</p>
+<h3 id="step-4-run-tests-and-typecheck">Step 4: Run tests and typecheck</h3>
+<p>Run: <code>npm test -- <span style="white-space:nowrap">server/workspaces/key.test.ts</span> &amp;&amp;<wbr> <span style="white-space:nowrap">npm run typecheck</span></code></p>
+<p>Expected:&nbsp;PASS.</p>
+<h3 id="step-5-stop-for-review">Step 5: Stop for review</h3>
+<p>Leave changes uncommitted. Reviewer checks schema names, opaque-ID handling, and settings migration.</p>
+<h3 id="task-2-implement-paseo-workspace-resolution-and-registry">Task 2: Implement Paseo Workspace resolution and registry</h3>
+<p><strong>Files:</strong></p>
+<ul>
+<li>Create: <code><span style="white-space:nowrap">server/workspaces/resolver.ts</span></code></li>
+<li>Create: <code><span style="white-space:nowrap">server/workspaces/registry.ts</span></code></li>
+<li>Create: <code><span style="white-space:nowrap">server/workspaces/resolver.test.ts</span></code></li>
+<li>Create: <code><span style="white-space:nowrap">server/workspaces/registry.test.ts</span></code></li>
+</ul>
+<p><strong>Interfaces:</strong></p>
+<ul>
+<li>Consumes: <code>WorkspaceConfig</code>, <code>WorkspaceSummary</code>, <code>WorkspaceDefaults</code>, <code>workspaceStateKey</code>.</li>
+<li>Produces: <code>ResolvedWorkspace</code>, <code>WorkspaceSelection</code>, <code>PaseoWorkspaceResolver</code>, <code>WorkspaceRegistry</code>.</li>
+<li><code>WorkspaceSelection = { workspace: WorkspaceSummary;<wbr> config: WorkspaceConfig;<wbr> revision: string }</code>.</li>
+<li><code>PaseoWorkspaceResolver.list(): Promise&lt;WorkspaceSummary[]&gt;</code>.</li>
+<li><code>PaseoWorkspaceResolver.resolve(workspaceId: string): Promise&lt;ResolvedWorkspace&gt;</code>.</li>
+<li><code>WorkspaceRegistry.select(workspaceId: string): Promise&lt;WorkspaceSelection&gt;</code>.</li>
+<li><code>WorkspaceRegistry.get(workspaceId: string): Promise&lt;WorkspaceConfig | null&gt;</code>.</li>
+<li><code>WorkspaceRegistry.list(): Promise&lt;WorkspaceConfig[]&gt;</code>.</li>
+</ul>
+<h3 id="step-1-write-failing-resolver-tests">Step 1: Write failing resolver tests</h3>
+<pre><code class="language-ts">it(&quot;lists every page without background workspaces&quot;, async () =&gt; {
+  // Assert both pages are returned and includeBackground is false.
+});
+
+it(&quot;resolves by exact opaque workspace ID&quot;, async () =&gt; {
+  // Assert repoPath equals workspaceDirectory, not client input.
+});
+
+it(&quot;marks archived or missing workspaces unavailable&quot;, async () =&gt; {
+  // Assert available=false and history is not deleted.
+});
+
+it(&quot;degrades to persisted config when the Paseo list fails&quot;, async () =&gt; {
+  // Assert registry.get works while resolver.list rejects.
+});
+</code></pre>
+<h3 id="step-2-write-failing-registry-tests">Step 2: Write failing registry tests</h3>
+<pre><code class="language-ts">it(&quot;creates a config keyed by the hash of the workspace ID&quot;, async () =&gt; {
+  const result = await registry.select(&quot;wks/opaque:value&quot;);
+  expect(result.config.workspaceId).toBe(&quot;wks/opaque:value&quot;);
+  const key = workspaceStateKey(&quot;wks/opaque:value&quot;);
+  expect(await store.read(&quot;workspace-configs&quot;, key)).not.toBeNull();
+});
+
+it(&quot;keeps same-directory workspaces independent&quot;, async () =&gt; {
+  await registry.select(&quot;wks_a&quot;);
+  await registry.select(&quot;wks_b&quot;);
+  const ids = (await registry.list()).map((item) =&gt; item.workspaceId);
+  expect(ids.sort()).toEqual([&quot;wks_a&quot;, &quot;wks_b&quot;]);
+});
+</code></pre>
+<h3 id="step-3-run-tests-and-verify-they-fail">Step 3: Run tests and verify they fail</h3>
+<p>Run: <code>npm test -- <span style="white-space:nowrap">server/workspaces/resolver.test.ts</span> <span style="white-space:nowrap">server/workspaces/registry.test.ts</span></code></p>
+<p>Expected:&nbsp;FAIL because the modules do not exist.</p>
+<h3 id="step-4-implement-resolver-and-registry">Step 4: Implement resolver and registry</h3>
+<p>Implement pagination through <code>paseo.workspaces.list</code> until <code>pageInfo.nextCursor</code> is null, with <code>includeBackground: false</code>. Resolve single Workspaces with <code>paseo.workspaces.ref(workspaceId).refresh()</code>. Reject background Workspaces for management selection with <code>INVALID_INPUT</code>. Treat <code>workspaceDirectory</code> as the execution directory and <code>projectRootPath</code> as project metadata. Set <code>available=false</code> for archived, missing, or inaccessible Workspaces.</p>
+<p>Implement <code>WorkspaceRegistry</code> on top of <code>StateStore</code> and <code>workspaceStateKey</code>. <code>select</code> validates through the resolver, creates a version-2 config from Host defaults when absent, updates <code>lastSeenAt</code>, and returns a revision hash of the operational config fields excluding <code>lastSeenAt</code>.</p>
+<h3 id="step-5-run-tests-and-typecheck">Step 5: Run tests and typecheck</h3>
+<p>Run: <code>npm test -- <span style="white-space:nowrap">server/workspaces/resolver.test.ts</span> <span style="white-space:nowrap">server/workspaces/registry.test.ts</span> &amp;&amp;<wbr> <span style="white-space:nowrap">npm run typecheck</span></code></p>
+<p>Expected:&nbsp;PASS.</p>
+<h3 id="step-6-stop-for-review">Step 6: Stop for review</h3>
+<p>Reviewer checks pagination, exact ID comparison, directory source, archive behavior, and same-directory isolation.</p>
+<h3 id="task-3-add-workspace-listselect-rpcs">Task 3: Add Workspace list/select RPCs</h3>
+<p><strong>Files:</strong></p>
+<ul>
+<li>Create: <code><span style="white-space:nowrap">shared/workspace-rpc.ts</span></code></li>
+<li>Create: <code><span style="white-space:nowrap">server/workspaces/api.ts</span></code></li>
+<li>Create: <code><span style="white-space:nowrap">server/workspaces/api.test.ts</span></code></li>
+<li>Modify: <code>index.server.ts</code></li>
+</ul>
+<p><strong>Interfaces:</strong></p>
+<ul>
+<li>Produces: <code>workspaceListRpc</code>, <code>workspaceSelectRpc</code>.</li>
+<li><code>workspaceListRpc</code>: input <code>{}</code>, output <code>{ workspaces: WorkspaceSummary[] }</code>.</li>
+<li><code>workspaceSelectRpc</code>: input <code>{ workspaceId: string }</code>, output <code>{ workspace: WorkspaceSummary;<wbr> config: WorkspaceConfig;<wbr> revision: string }</code>.</li>
+<li>Produces: <code>registerWorkspaceApi(server,<wbr> { registry })</code>.</li>
+</ul>
+<h3 id="step-1-write-failing-rpc-tests">Step 1: Write failing RPC tests</h3>
+<pre><code class="language-ts">it(&quot;rejects selecting an unknown workspace&quot;, async () =&gt; {
+  await expect(select({ workspaceId: &quot;missing&quot; }))
+    .rejects.toMatchObject({ code: &quot;NOT_FOUND&quot; });
+});
+
+it(&quot;keeps revision stable when only lastSeenAt changes&quot;, async () =&gt; {
+  const first = await select({ workspaceId: &quot;wks_a&quot; });
+  const second = await select({ workspaceId: &quot;wks_a&quot; });
+  expect(first.revision).toBe(second.revision);
+});
+</code></pre>
+<h3 id="step-2-run-tests-and-verify-they-fail">Step 2: Run tests and verify they fail</h3>
+<p>Run: <code>npm test -- <span style="white-space:nowrap">server/workspaces/api.test.ts</span></code></p>
+<p>Expected:&nbsp;FAIL because the RPC contracts and API module do not exist.</p>
+<h3 id="step-3-implement-rpc-contracts-and-registration">Step 3: Implement RPC contracts and registration</h3>
+<p>Add the two contracts to <code><span style="white-space:nowrap">shared/workspace-rpc.ts</span></code>. Add <code>registerWorkspaceApi</code> and call it from <code>index.server.ts</code> after the registry is constructed. Map resolver/registry errors to existing <code>DomainError</code> codes.</p>
+<h3 id="step-4-run-tests-and-typecheck_1">Step 4: Run tests and typecheck</h3>
+<p>Run: <code>npm test -- <span style="white-space:nowrap">server/workspaces/api.test.ts</span> &amp;&amp;<wbr> <span style="white-space:nowrap">npm run typecheck</span></code></p>
+<p>Expected:&nbsp;PASS.</p>
+<h3 id="step-5-stop-for-review_1">Step 5: Stop for review</h3>
+<p>Reviewer checks that no client-supplied path is accepted and that errors use existing domain codes.</p>
+<h3 id="task-4-add-workspace-picker-and-dual-read-snapshot">Task 4: Add Workspace picker and dual-read snapshot</h3>
+<p><strong>Files:</strong></p>
+<ul>
+<li>Create: <code><span style="white-space:nowrap">client/workspace-picker.tsx</span></code></li>
+<li>Create: <code><span style="white-space:nowrap">client/use-workspace-selection.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">shared/snapshot.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/snapshot.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/snapshot.test.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">client/screen.tsx</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">client/rsi-screen.tsx</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">client/sidebar-item.tsx</span></code></li>
+</ul>
+<p><strong>Interfaces:</strong></p>
+<ul>
+<li>Consumes: <code>workspaceListRpc</code>, <code>workspaceSelectRpc</code>, <code>goalSnapshotRpc</code>.</li>
+<li>Produces: <code>WorkspacePicker</code>, <code>useWorkspaceSelection</code>.</li>
+<li><code>goalSnapshotRpc.input</code> accepts optional <code>workspaceId</code> during Phase 1.</li>
+<li><code>readSnapshot(options)</code> accepts optional <code>workspaceId</code> and optional <code>workspace</code> summary.</li>
+</ul>
+<h3 id="step-1-write-failing-snapshot-tests">Step 1: Write failing snapshot tests</h3>
+<pre><code class="language-ts">it(&quot;returns only records for the requested workspace&quot;, () =&gt; {
+  const snapshot = readSnapshot({ stateDir, workspaceId: &quot;wks_a&quot; });
+  const goals = snapshot.goals.every(
+    (goal) =&gt; goal.workspaceId === &quot;wks_a&quot;,
+  );
+  expect(goals).toBe(true);
+  const reports = snapshot.rsiReports.every(
+    (report) =&gt; report.workspaceId === &quot;wks_a&quot;,
+  );
+  expect(reports).toBe(true);
+});
+
+it(&quot;preserves legacy global reads when workspaceId is omitted&quot;, () =&gt; {
+  const snapshot = readSnapshot({ stateDir });
+  expect(snapshot.goals).toHaveLength(2);
+});
+</code></pre>
+<h3 id="step-2-run-tests-and-verify-they-fail_1">Step 2: Run tests and verify they fail</h3>
+<p>Run: <code>npm test -- <span style="white-space:nowrap">server/snapshot.test.ts</span></code></p>
+<p>Expected:&nbsp;FAIL because workspace filtering is not implemented.</p>
+<h3 id="step-3-implement-snapshot-filtering-and-client-selection">Step 3: Implement snapshot filtering and client selection</h3>
+<p>Add <code>workspaceId</code> to snapshot row schemas as optional during Phase 1. Filter Goals, executions, evidence, lessons, nightly reports, events, RSI reports, opportunities, project memories, skill proposals, policy suggestions, and maintenance runs when <code>workspaceId</code> is present. Derive <code>runs</code> from the filtered Goal IDs. Keep legacy proposals and approvals only in the no-Workspace legacy snapshot until migration gives them an owner. Compute metrics from the filtered records. Read Workspace RSI state from <code><span style="white-space:nowrap">rsi-cycles</span></code>, not the legacy <code>rsi</code> collection. Keep the no-argument snapshot behavior unchanged.</p>
+<p>Implement <code>WorkspacePicker</code> with search, project name, branch, status, and unavailable reason. Implement <code>useWorkspaceSelection</code> to load the list, call <code>workspaceSelectRpc</code> on selection, and expose <code>{ workspaces,<wbr> selectedWorkspaceId,<wbr> selectWorkspace,<wbr> workspace,<wbr> config,<wbr> revision }</code>.</p>
+<p>Update <code>GoalAgentScreen</code> and <code>RsiScreen</code> query keys to <code>["goal-agent",<wbr> "snapshot",<wbr> workspaceId]</code>. Clear Goal selection and drafts on Workspace change. Keep sidebar badge aggregate behavior unchanged.</p>
+<h3 id="step-4-run-tests-and-typecheck_2">Step 4: Run tests and typecheck</h3>
+<p>Run: <code>npm test -- <span style="white-space:nowrap">server/snapshot.test.ts</span> &amp;&amp;<wbr> <span style="white-space:nowrap">npm run typecheck</span></code></p>
+<p>Expected:&nbsp;PASS.</p>
+<h3 id="step-5-run-phase-1-verification">Step 5: Run Phase 1 verification</h3>
+<p>Run: <code><span style="white-space:nowrap">npm run verify</span></code></p>
+<p>Expected:&nbsp;PASS.</p>
+<h3 id="step-6-stop-for-review_1">Step 6: Stop for review</h3>
+<p>Reviewer checks empty/offline/archived states, query-cache isolation, and legacy compatibility.</p>
+
+</section>
+
+<section style="margin-top:24pt" id="ch-phase-2">
+<div class="chapter-num">04 · Phase 2 ·</div>
+<h1>Phase 2：Goal 归属与执行</h1>
+<p class="lead">第二阶段让 Goal 创建、澄清、确认、执行和调度都使用所属 Workspace 的配置。执行记录同时保存 ownerWorkspaceId 与子 Worktree ID。</p>
+<h3 id="task-5-upgrade-goal-identity-and-goalservice">Task 5: Upgrade Goal identity and GoalService</h3>
+<p><strong>Files:</strong></p>
+<ul>
+<li>Modify: <code><span style="white-space:nowrap">shared/model.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/goals/service.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/goals/service.test.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/state/migrations.test.ts</span></code></li>
+</ul>
+<p><strong>Interfaces:</strong></p>
+<ul>
+<li>Produces: <code>GoalRecordSchema</code> accepting schema v1 legacy records and schema v2 records with required <code>workspaceId</code>.</li>
+<li><code>GoalService.create(input: { workspaceId: string;<wbr> rawInput: string;<wbr> source?: GoalSource }): Promise&lt;GoalRecord&gt;</code>.</li>
+<li><code>GoalService.list(workspaceId?: string): Promise&lt;GoalRecord[]&gt;</code>.</li>
+<li><code>GoalService.get(goalId: string,<wbr> expectedWorkspaceId?: string): Promise&lt;GoalRecord&gt;</code>.</li>
+</ul>
+<h3 id="step-1-write-failing-goalservice-tests">Step 1: Write failing GoalService tests</h3>
+<pre><code class="language-ts">it(&quot;creates a v2 goal owned by the selected workspace&quot;, async () =&gt; {
+  const goal = await service.create({
+    workspaceId: &quot;wks_a&quot;,
+    rawInput: &quot;Ship feature&quot;,
+  });
+  expect(goal.schemaVersion).toBe(2);
+  expect(goal.workspaceId).toBe(&quot;wks_a&quot;);
+});
+
+it(&quot;does not return another workspace's goal&quot;, async () =&gt; {
+  await expect(service.get(goalB.id, &quot;wks_a&quot;))
+    .rejects.toMatchObject({ code: &quot;NOT_FOUND&quot; });
+});
+
+it(&quot;lists only the requested workspace&quot;, async () =&gt; {
+  const ids = (await service.list(&quot;wks_a&quot;)).map((goal) =&gt; goal.id);
+  expect(ids).toEqual([goalA.id]);
+});
+</code></pre>
+<h3 id="step-2-run-tests-and-verify-they-fail">Step 2: Run tests and verify they fail</h3>
+<p>Run: <code>npm test -- <span style="white-space:nowrap">server/goals/service.test.ts</span></code></p>
+<p>Expected:&nbsp;FAIL because <code>workspaceId</code> is not part of creation or lookup.</p>
+<h3 id="step-3-implement-goal-schema-and-service-changes">Step 3: Implement Goal schema and service changes</h3>
+<p>Allow schema v1 and v2 during transition. Require <code>workspaceId</code> for v2 and retain optional legacy <code>projectId</code>. Update <code>create</code>, <code>list</code>, and <code>get</code>; <code>get</code> with <code>expectedWorkspaceId</code> must throw <code>NOT_FOUND</code> on mismatch.</p>
+<h3 id="step-4-run-tests-and-typecheck">Step 4: Run tests and typecheck</h3>
+<p>Run: <code>npm test -- <span style="white-space:nowrap">server/goals/service.test.ts</span> <span style="white-space:nowrap">server/state/migrations.test.ts</span> &amp;&amp;<wbr> <span style="white-space:nowrap">npm run typecheck</span></code></p>
+<p>Expected:&nbsp;PASS.</p>
+<h3 id="step-5-stop-for-review">Step 5: Stop for review</h3>
+<p>Reviewer checks v1 parsing, v2 creation, and ownership mismatch behavior.</p>
+<h3 id="task-6-scope-goal-rpcs-and-server-handlers">Task 6: Scope Goal RPCs and server handlers</h3>
+<p><strong>Files:</strong></p>
+<ul>
+<li>Create: <code><span style="white-space:nowrap">server/workspaces/ownership.ts</span></code></li>
+<li>Create: <code><span style="white-space:nowrap">server/workspaces/ownership.test.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">shared/rpc.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">shared/rpc.test.ts</span></code></li>
+<li>Modify: <code>index.server.ts</code></li>
+</ul>
+<p><strong>Interfaces:</strong></p>
+<ul>
+<li>Produces: <code>requireWorkspaceRecord&lt;T&gt;(store,<wbr> collection,<wbr> id,<wbr> workspaceId): Promise&lt;T&gt;</code>.</li>
+<li>All Goal RPC inputs gain <code>workspaceId: string</code>.</li>
+<li><code>goalCreateRpc</code> replaces <code>projectId</code> with <code>workspaceId</code>.</li>
+</ul>
+<h3 id="step-1-write-failing-ownership-and-rpc-tests">Step 1: Write failing ownership and RPC tests</h3>
+<pre><code class="language-ts">it(&quot;rejects a goal action from another workspace&quot;, async () =&gt; {
+  await expect(requireWorkspaceRecord(store, &quot;goals&quot;, goalB.id, &quot;wks_a&quot;))
+    .rejects.toMatchObject({ code: &quot;NOT_FOUND&quot; });
+});
+
+it(&quot;requires workspaceId on goal creation&quot;, () =&gt; {
+  const parsed = goalCreateRpc.input.safeParse({ rawInput: &quot;x&quot; });
+  expect(parsed.success).toBe(false);
+});
+</code></pre>
+<h3 id="step-2-run-tests-and-verify-they-fail_1">Step 2: Run tests and verify they fail</h3>
+<p>Run: <code>npm test -- <span style="white-space:nowrap">server/workspaces/ownership.test.ts</span> <span style="white-space:nowrap">shared/rpc.test.ts</span></code></p>
+<p>Expected:&nbsp;FAIL.</p>
+<h3 id="step-3-implement-ownership-helper-and-update-handlers">Step 3: Implement ownership helper and update handlers</h3>
+<p>Add <code>requireWorkspaceRecord</code> and use it in every Goal RPC handler before mutation. Update <code>clarify</code> to load the Workspace config by <code>goal.workspaceId</code>; remove the <code>currentProject</code> check from Goal creation.</p>
+<h3 id="step-4-run-tests-and-typecheck_1">Step 4: Run tests and typecheck</h3>
+<p>Run: <code>npm test -- <span style="white-space:nowrap">server/workspaces/ownership.test.ts</span> <span style="white-space:nowrap">shared/rpc.test.ts</span> &amp;&amp;<wbr> <span style="white-space:nowrap">npm run typecheck</span></code></p>
+<p>Expected:&nbsp;PASS.</p>
+<h3 id="step-5-stop-for-review_1">Step 5: Stop for review</h3>
+<p>Reviewer checks every Goal mutation path, including questionnaire, risk approval, and clarification callbacks.</p>
+<h3 id="task-7-bind-execution-runs-to-the-management-workspace">Task 7: Bind execution runs to the management Workspace</h3>
+<p><strong>Files:</strong></p>
+<ul>
+<li>Modify: <code><span style="white-space:nowrap">shared/model.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/execution/paseo.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/execution/paseo.test.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/execution/pipeline.ts</span></code></li>
+<li>Create: <code><span style="white-space:nowrap">server/execution/pipeline.test.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/delivery/github.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/security/policy.ts</span></code></li>
+</ul>
+<p><strong>Interfaces:</strong></p>
+<ul>
+<li>Produces: <code>WorkflowRun.ownerWorkspaceId</code>.</li>
+<li><code>PaseoExecutor.startRun(workspace: WorkspaceConfig,<wbr> goal: GoalRecord,<wbr> run: WorkflowRun)</code>.</li>
+<li><code>WorkflowPipeline.run/resumeExisting/resumePr</code> accept <code>WorkspaceConfig</code>.</li>
+<li><code>ProjectConfig</code> remains only for legacy migration reads; runtime signatures use <code>WorkspaceConfig</code>.</li>
+<li><code>GitHubDelivery.createPr</code> and all branch-base reads use <code>WorkspaceConfig.baseBranch</code>.</li>
+</ul>
+<h3 id="step-1-write-failing-executor-and-pipeline-tests">Step 1: Write failing executor and pipeline tests</h3>
+<pre><code class="language-ts">it(&quot;creates an owned execution worktree&quot;, async () =&gt; {
+  await executor.startRun(workspaceA, goalA, run);
+  expect(paseo.workspaces.create).toHaveBeenCalledWith(
+    expect.objectContaining({
+      source: expect.objectContaining({
+        cwd: workspaceA.repoPath,
+        baseBranch: workspaceA.baseBranch,
+      }),
+      metadata: expect.objectContaining({
+        ownerWorkspaceId: &quot;wks_a&quot;,
+        goalId: goalA.id,
+      }),
+    }),
+  );
+  expect(run.ownerWorkspaceId).toBe(&quot;wks_a&quot;);
+});
+
+it(&quot;keeps verification and merge gates bound to the same config&quot;, () =&gt; {
+  // Assert evaluateMerge receives workspaceA, not a global project.
+});
+</code></pre>
+<h3 id="step-2-run-tests-and-verify-they-fail_2">Step 2: Run tests and verify they fail</h3>
+<p>Run: <code>npm test -- <span style="white-space:nowrap">server/execution/paseo.test.ts</span> <span style="white-space:nowrap">server/execution/pipeline.test.ts</span></code></p>
+<p>Expected:&nbsp;FAIL.</p>
+<h3 id="step-3-implement-execution-ownership">Step 3: Implement execution ownership</h3>
+<p>Add <code>ownerWorkspaceId</code> to new runs. Use <code>WorkspaceConfig.repoPath</code> and <code>baseBranch</code> for worktree creation. Add <code>ownerWorkspaceId</code> to execution Workspace metadata. Update pipeline, delivery, policy, and analysis call sites from <code>ProjectConfig.defaultBranch</code> to <code>WorkspaceConfig.baseBranch</code>; keep <code>ProjectConfig</code> only for legacy migration reads.</p>
+<h3 id="step-4-run-tests-and-typecheck_2">Step 4: Run tests and typecheck</h3>
+<p>Run: <code>npm test -- <span style="white-space:nowrap">server/execution/paseo.test.ts</span> <span style="white-space:nowrap">server/execution/pipeline.test.ts</span> &amp;&amp;<wbr> <span style="white-space:nowrap">npm run typecheck</span></code></p>
+<p>Expected:&nbsp;PASS.</p>
+<h3 id="step-5-stop-for-review_2">Step 5: Stop for review</h3>
+<p>Reviewer checks no execution uses a global repository path and that existing HEAD/evidence gates are unchanged.</p>
+<h3 id="task-8-make-scheduling-workspace-aware">Task 8: Make scheduling Workspace-aware</h3>
+<p><strong>Files:</strong></p>
+<ul>
+<li>Modify: <code><span style="white-space:nowrap">server/scheduler.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/scheduler.test.ts</span></code></li>
+<li>Modify: <code>index.server.ts</code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/recovery.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/recovery.test.ts</span></code></li>
+</ul>
+<p><strong>Interfaces:</strong></p>
+<ul>
+<li><code>SchedulerServices.run(workspaceId: string,<wbr> goal: GoalRecord)</code>.</li>
+<li><code>SchedulerServices.scan/nightly/maintenance(workspaceId: string)</code>.</li>
+<li><code>SchedulerOptions.isWorkspaceAvailable?(workspaceId: string): Promise&lt;boolean&gt;</code>.</li>
+<li>Scheduler enumerates <code>workspace-configs</code>, skips paused/unavailable/unmapped entries, and loads each Goal's Workspace config.</li>
+</ul>
+<h3 id="step-1-write-failing-scheduler-tests">Step 1: Write failing scheduler tests</h3>
+<pre><code class="language-ts">it(&quot;runs a goal with its own workspace config&quot;, async () =&gt; {
+  await scheduler.tick();
+  expect(services.run).toHaveBeenCalledWith(
+    &quot;wks_a&quot;,
+    expect.objectContaining({ id: goalA.id }),
+  );
+});
+
+it(&quot;skips paused, unavailable, and unmapped workspaces&quot;, async () =&gt; {
+  // Seed paused wks_b, unavailable wks_c, and an unmapped legacy goal.
+  // Assert no run call is made for those records.
+});
+
+it(&quot;keeps one active goal per workspace&quot;, async () =&gt; {
+  // Seed two ready goals in wks_a; assert the second waits.
+});
+</code></pre>
+<h3 id="step-2-run-tests-and-verify-they-fail_3">Step 2: Run tests and verify they fail</h3>
+<p>Run: <code>npm test -- <span style="white-space:nowrap">server/scheduler.test.ts</span></code></p>
+<p>Expected:&nbsp;FAIL.</p>
+<h3 id="step-3-implement-scheduler-and-boot-changes">Step 3: Implement scheduler and boot changes</h3>
+<p>Remove the <code>currentProject</code> execution gate. Resolve Workspace configs per Goal and call <code>isWorkspaceAvailable</code> before run, scan, nightly, or maintenance work. Keep the existing sequential <code>await services.run(...)</code> behavior for global serial execution. Skip Goals without a Workspace mapping. Update recovery cooldown writes to use <code>goal.workspaceId</code> and the <code><span style="white-space:nowrap">rsi-cycles</span></code> collection.</p>
+<h3 id="step-4-run-tests-and-typecheck_3">Step 4: Run tests and typecheck</h3>
+<p>Run: <code>npm test -- <span style="white-space:nowrap">server/scheduler.test.ts</span> <span style="white-space:nowrap">server/recovery.test.ts</span> &amp;&amp;<wbr> <span style="white-space:nowrap">npm run typecheck</span></code></p>
+<p>Expected:&nbsp;PASS.</p>
+<h3 id="step-5-run-phase-2-verification">Step 5: Run Phase 2 verification</h3>
+<p>Run: <code><span style="white-space:nowrap">npm run verify</span></code></p>
+<p>Expected:&nbsp;PASS.</p>
+<h3 id="step-6-stop-for-review">Step 6: Stop for review</h3>
+<p>Reviewer checks concurrency, paused/unmapped behavior, restart recovery, and per-Workspace configuration.</p>
+
+</section>
+
+<section style="margin-top:24pt" id="ch-phase-3">
+<div class="chapter-num">05 · Phase 3 ·</div>
+<h1>Phase 3：RSI、记忆与设置隔离</h1>
+<p class="lead">第三阶段把 RSI、机会、项目记忆、夜审、维护和设置全部收敛到 Workspace 作用域。<span style="white-space:nowrap">全局</span>记忆仍跨 Workspace，但必须记录来源 Workspace。</p>
+<h3 id="task-9-scope-rsi-records-and-services">Task 9: Scope RSI records and services</h3>
+<p><strong>Files:</strong></p>
+<ul>
+<li>Modify: <code><span style="white-space:nowrap">shared/rsi-model.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/rsi/analysis.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/rsi/analysis.test.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/rsi/service.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/rsi/service.test.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/rsi/opportunities.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/rsi/opportunities.test.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/rsi/coordinator.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/rsi/coordinator.test.ts</span></code></li>
+</ul>
+<p><strong>Interfaces:</strong></p>
+<ul>
+<li>RSI Report, Opportunity, SkillProposal, PolicySuggestion, and MaintenanceRun gain <code>workspaceId</code>.</li>
+<li><code>ProjectRsiService.scan(workspace: WorkspaceConfig,<wbr> trigger,<wbr> goals)</code> filters by <code>workspace.workspaceId</code>.</li>
+<li><code>OpportunityService.create</code> fingerprints and deduplicates within <code>workspaceId</code>.</li>
+<li><code>RsiScanCoordinator</code> stores locks and cooldowns by <code>workspaceId</code>.</li>
+</ul>
+<h3 id="step-1-write-failing-rsi-isolation-tests">Step 1: Write failing RSI isolation tests</h3>
+<pre><code class="language-ts">it(&quot;does not deduplicate opportunities across workspaces&quot;, async () =&gt; {
+  const a = await opportunities.create({
+    ...candidate,
+    workspaceId: &quot;wks_a&quot;,
+  });
+  const b = await opportunities.create({
+    ...candidate,
+    workspaceId: &quot;wks_b&quot;,
+  });
+  expect(a.opportunity.id).not.toBe(b.opportunity.id);
+});
+
+it(&quot;scans only goals from the selected workspace&quot;, async () =&gt; {
+  await service.scan(workspaceA, &quot;manual&quot;, [goalA, goalB]);
+  expect(analysis.run).toHaveBeenCalledWith(
+    expect.objectContaining({ goals: [goalA] }),
+  );
+});
+
+it(&quot;keeps cooldown state independent per workspace&quot;, async () =&gt; {
+  await coordinator.onMerged(&quot;wks_a&quot;, now, 60);
+  const result = await coordinator.run(workspaceB, scan);
+  expect(result.status).not.toBe(&quot;cooling-down&quot;);
+});
+</code></pre>
+<h3 id="step-2-run-tests-and-verify-they-fail">Step 2: Run tests and verify they fail</h3>
+<p>Run: <code>npm test -- <span style="white-space:nowrap">server/rsi/analysis.test.ts</span> <span style="white-space:nowrap">server/rsi/service.test.ts</span> <span style="white-space:nowrap">server/rsi/opportunities.test.ts</span> <span style="white-space:nowrap">server/rsi/coordinator.test.ts</span></code></p>
+<p>Expected:&nbsp;FAIL.</p>
+<h3 id="step-3-implement-rsi-workspace-scoping">Step 3: Implement RSI Workspace scoping</h3>
+<p>Add <code>workspaceId</code> to schemas and all constructors. Replace <code>projectId</code> in fingerprints, duplicate filters, report scope, coordinator keys, and audit details with <code>workspaceId</code>. Keep optional legacy <code>projectId</code> during migration. Filter Goals before analysis and before <span style="white-space:nowrap">auto-execution</span> handoff.</p>
+<h3 id="step-4-run-tests-and-typecheck">Step 4: Run tests and typecheck</h3>
+<p>Run: <code>npm test -- <span style="white-space:nowrap">server/rsi/analysis.test.ts</span> <span style="white-space:nowrap">server/rsi/service.test.ts</span> <span style="white-space:nowrap">server/rsi/opportunities.test.ts</span> <span style="white-space:nowrap">server/rsi/coordinator.test.ts</span> &amp;&amp;<wbr> <span style="white-space:nowrap">npm run typecheck</span></code></p>
+<p>Expected:&nbsp;PASS.</p>
+<h3 id="step-5-stop-for-review">Step 5: Stop for review</h3>
+<p>Reviewer checks auto-implemented Goals inherit the same Workspace and no cross-Workspace opportunity can be approved.</p>
+<h3 id="task-10-scope-memory-nightly-and-maintenance">Task 10: Scope memory, nightly, and maintenance</h3>
+<p><strong>Files:</strong></p>
+<ul>
+<li>Modify: <code><span style="white-space:nowrap">shared/rsi-model.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/memory/store.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/memory/store.test.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/memory/ingestion.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/memory/ingestion.test.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/memory/retrieval.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/memory/retrieval.test.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/memory/promotion.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/memory/promotion.test.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/memory/maintenance.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/memory/maintenance.test.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/learning/nightly.ts</span></code></li>
+<li>Create: <code><span style="white-space:nowrap">server/learning/nightly.test.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/rsi/scheduler.ts</span></code></li>
+<li>Create: <code><span style="white-space:nowrap">server/rsi/scheduler.test.ts</span></code></li>
+</ul>
+<p><strong>Interfaces:</strong></p>
+<ul>
+<li><code>MemoryRecord.workspaceId</code> for project memory; global memory has no single Workspace.</li>
+<li><code>MemoryStore.listProject(workspaceId)</code>.</li>
+<li><code>RetrievalInput.workspaceId</code>.</li>
+<li><code>NightlyRunner.run(workspace: WorkspaceConfig,<wbr> date)</code> uses <code><span style="white-space:nowrap">${workspace.workspaceId}-${date}</span></code>.</li>
+<li>Maintenance and RSI schedule keys use <code>workspaceId</code>.</li>
+</ul>
+<h3 id="step-1-write-failing-isolation-tests">Step 1: Write failing isolation tests</h3>
+<pre><code class="language-ts">it(&quot;does not inject project memory from another workspace&quot;, async () =&gt; {
+  const result = await retrieveMemories({
+    store,
+    workspaceId: &quot;wks_a&quot;,
+    globalMemoryMode: &quot;read-only&quot;,
+  });
+  const scoped = result.every((item) =&gt;
+    item.record.scope === &quot;global&quot; || item.record.workspaceId === &quot;wks_a&quot;,
+  );
+  expect(scoped).toBe(true);
+});
+
+it(&quot;requires two distinct workspace IDs for global promotion&quot;, () =&gt; {
+  const same = evaluatePromotion({
+    ...memory,
+    projects: [&quot;wks_a&quot;, &quot;wks_a&quot;],
+  });
+  const different = evaluatePromotion({
+    ...memory,
+    projects: [&quot;wks_a&quot;, &quot;wks_b&quot;],
+  });
+  expect(same.allowed).toBe(false);
+  expect(different.allowed).toBe(true);
+});
+
+it(&quot;keeps nightly reports and lessons workspace-scoped&quot;, async () =&gt; {
+  await runner.run(workspaceA, &quot;2026-12-01&quot;);
+  await runner.run(workspaceB, &quot;2026-12-01&quot;);
+  const ids = (await store.list(&quot;nightly&quot;))
+    .map((item) =&gt; item.workspaceId)
+    .sort();
+  expect(ids).toEqual([&quot;wks_a&quot;, &quot;wks_b&quot;]);
+});
+</code></pre>
+<h3 id="step-2-run-tests-and-verify-they-fail_1">Step 2: Run tests and verify they fail</h3>
+<p>Run: <code>npm test -- <span style="white-space:nowrap">server/memory</span> <span style="white-space:nowrap">server/learning/nightly.test.ts</span> <span style="white-space:nowrap">server/rsi/scheduler.test.ts</span></code></p>
+<p>Expected:&nbsp;FAIL.</p>
+<h3 id="step-3-implement-workspace-scoping">Step 3: Implement Workspace scoping</h3>
+<p>Filter project memory by <code>workspaceId</code>, keep global memory Host-level, and record source Workspace IDs in <code>projects</code>. Scope nightly event reads, lesson merges, promotion Goals, maintenance runs, and schedule keys by Workspace. Update user-facing promotion copy from「两个项目」to「两个 Workspace」.</p>
+<h3 id="step-4-run-tests-and-typecheck_1">Step 4: Run tests and typecheck</h3>
+<p>Run: <code>npm test -- <span style="white-space:nowrap">server/memory</span> <span style="white-space:nowrap">server/learning/nightly.test.ts</span> <span style="white-space:nowrap">server/rsi/scheduler.test.ts</span> &amp;&amp;<wbr> <span style="white-space:nowrap">npm run typecheck</span></code></p>
+<p>Expected:&nbsp;PASS.</p>
+<h3 id="step-5-stop-for-review_1">Step 5: Stop for review</h3>
+<p>Reviewer checks global promotion, purge behavior, nightly idempotency, and cross-Workspace memory leakage.</p>
+<h3 id="task-11-scope-rsi-rpcs-settings-and-screens">Task 11: Scope RSI RPCs, settings, and screens</h3>
+<p><strong>Files:</strong></p>
+<ul>
+<li>Modify: <code><span style="white-space:nowrap">shared/rsi-rpc.ts</span></code></li>
+<li>Create: <code><span style="white-space:nowrap">shared/rsi-rpc.test.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">shared/settings-rpc.ts</span></code></li>
+<li>Create: <code><span style="white-space:nowrap">shared/settings-rpc.test.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/rsi-api.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/rsi-api.test.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">client/rsi-screen.tsx</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">client/settings-screen.tsx</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">client/goal-composer.tsx</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">client/goal-workspace.tsx</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">client/goal-views.tsx</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">client/overview-view.tsx</span></code></li>
+</ul>
+<p><strong>Interfaces:</strong></p>
+<ul>
+<li>All RSI RPC inputs gain <code>workspaceId</code>.</li>
+<li><code>workspaceSettingsReadRpc</code>: input <code>{ workspaceId }</code>, output <code>{ revision,<wbr> values: WorkspaceSettings }</code>.</li>
+<li><code>workspaceSettingsSaveRpc</code>: input <code>{ workspaceId,<wbr> revision,<wbr> values: WorkspaceSettings }</code>, output <code>{ revision,<wbr> values: WorkspaceSettings }</code>.</li>
+<li>Existing <code>settingsReadRpc/settingsSaveRpc</code> become Host runtime settings only.</li>
+<li><code>SettingsScreen</code> receives <code>workspaceId</code> and renders separate Host and Workspace sections.</li>
+</ul>
+<h3 id="step-1-write-failing-contract-and-api-tests">Step 1: Write failing contract and API tests</h3>
+<pre><code class="language-ts">it(&quot;rejects an RSI decision for another workspace&quot;, async () =&gt; {
+  await expect(decide({
+    workspaceId: &quot;wks_a&quot;,
+    opportunityId: opportunityB.id,
+    decision: &quot;reject&quot;,
+    reason: &quot;x&quot;,
+  })).rejects.toMatchObject({ code: &quot;NOT_FOUND&quot; });
+});
+
+it(&quot;rejects stale workspace settings revisions&quot;, async () =&gt; {
+  await expect(save({
+    workspaceId: &quot;wks_a&quot;,
+    revision: &quot;stale&quot;,
+    values,
+  })).rejects.toMatchObject({ code: &quot;INVALID_INPUT&quot; });
+});
+</code></pre>
+<h3 id="step-2-run-tests-and-verify-they-fail_2">Step 2: Run tests and verify they fail</h3>
+<p>Run: <code>npm test -- <span style="white-space:nowrap">shared/rsi-rpc.test.ts</span> <span style="white-space:nowrap">shared/settings-rpc.test.ts</span> <span style="white-space:nowrap">server/rsi-api.test.ts</span></code></p>
+<p>Expected:&nbsp;FAIL.</p>
+<h3 id="step-3-implement-rpc-and-ui-changes">Step 3: Implement RPC and UI changes</h3>
+<p>Add <code>workspaceId</code> to all RSI contracts and validate object ownership in <code>registerRsiApi</code>. Project-scoped objects must match <code>workspaceId</code>; global memory may be purged from any Workspace only with the existing explicit reason and confirmation. Split Host and Workspace settings contracts. Update RSI screen query keys and mutations. Pass <code>workspaceId</code> through Goal composer, detail, evidence, execution, and overview callbacks. Make repository path and Paseo project fields read-only in Workspace settings.</p>
+<h3 id="step-4-run-tests-and-typecheck_2">Step 4: Run tests and typecheck</h3>
+<p>Run: <code>npm test -- <span style="white-space:nowrap">shared/rsi-rpc.test.ts</span> <span style="white-space:nowrap">shared/settings-rpc.test.ts</span> <span style="white-space:nowrap">server/rsi-api.test.ts</span> &amp;&amp;<wbr> <span style="white-space:nowrap">npm run typecheck</span></code></p>
+<p>Expected:&nbsp;PASS.</p>
+<h3 id="step-5-run-phase-3-verification">Step 5: Run Phase 3 verification</h3>
+<p>Run: <code><span style="white-space:nowrap">npm run verify</span></code></p>
+<p>Expected:&nbsp;PASS.</p>
+<h3 id="step-6-stop-for-review">Step 6: Stop for review</h3>
+<p>Reviewer checks every mutation includes Workspace context and every screen clears transient state on Workspace change.</p>
+
+</section>
+
+<section style="margin-top:24pt" id="ch-phase-4">
+<div class="chapter-num">06 · Phase 4 ·</div>
+<h1>Phase 4：迁移、清理与验收</h1>
+<p class="lead">第四阶段完成备份迁移、Legacy 人工映射、旧写入路径清理和真实 Paseo 验收。只有这一阶段才移除废弃 projectId 写入。</p>
+<h3 id="task-12-implement-journaled-workspace-migration-and-manual-mapping">Task 12: Implement journaled Workspace migration and manual mapping</h3>
+<p><strong>Files:</strong></p>
+<ul>
+<li>Create: <code><span style="white-space:nowrap">server/state/workspace-migration.ts</span></code></li>
+<li>Create: <code><span style="white-space:nowrap">server/state/workspace-migration.test.ts</span></code></li>
+<li>Create: <code><span style="white-space:nowrap">shared/migration-rpc.ts</span></code></li>
+<li>Create: <code><span style="white-space:nowrap">shared/migration-rpc.test.ts</span></code></li>
+<li>Create: <code><span style="white-space:nowrap">server/workspaces/migration-api.ts</span></code></li>
+<li>Create: <code><span style="white-space:nowrap">server/workspaces/migration-api.test.ts</span></code></li>
+<li>Modify: <code>index.server.ts</code></li>
+<li>Modify: <code><span style="white-space:nowrap">client/screen.tsx</span></code></li>
+</ul>
+<p><strong>Interfaces:</strong></p>
+<ul>
+<li>Produces: <code>migrateWorkspaceState(input: { store: StateStore;<wbr> paseo: PaseoApi;<wbr> root: string;<wbr> now?: () =&gt;<wbr> string }): Promise&lt;WorkspaceMigrationReport&gt;</code>.</li>
+<li>Produces: <code>mapLegacyProject(input: { store: StateStore;<wbr> registry: WorkspaceRegistry;<wbr> legacyProjectId: string;<wbr> workspaceId: string;<wbr> revision: string }): Promise&lt;WorkspaceMigrationReport&gt;</code>.</li>
+<li><code>migrationStatusRpc</code>: input <code>{}</code>, output <code>{ revision,<wbr> mapped: Record&lt;string,<wbr> string&gt;,<wbr> unmapped: string[],<wbr> changedGoals: number }</code>.</li>
+<li><code>mapLegacyProjectRpc</code>: input <code>{ legacyProjectId,<wbr> workspaceId,<wbr> revision }</code>, output <code>{ revision,<wbr> mapped: Record&lt;string,<wbr> string&gt;,<wbr> unmapped: string[],<wbr> changedGoals: number }</code>.</li>
+</ul>
+<h3 id="step-1-write-failing-migration-tests">Step 1: Write failing migration tests</h3>
+<pre><code class="language-ts">it(&quot;automaps one exact match and backfills records&quot;, async () =&gt; {
+  const report = await migrateWorkspaceState({ store, paseo, root });
+  expect(report.mapped[&quot;project_1&quot;]).toBe(&quot;wks_a&quot;);
+  expect((await store.read(&quot;goals&quot;, goalA.id))?.workspaceId).toBe(&quot;wks_a&quot;);
+});
+
+it(&quot;does not guess when zero or multiple workspaces match&quot;, async () =&gt; {
+  const report = await migrateWorkspaceState({ store, paseo, root });
+  expect(report.unmapped).toContain(&quot;project_1&quot;);
+  const stored = await store.read(&quot;goals&quot;, goalA.id);
+  expect(stored?.workspaceId).toBeUndefined();
+});
+
+it(&quot;is idempotent and preserves a journal&quot;, async () =&gt; {
+  await migrateWorkspaceState({ store, paseo, root });
+  const second = await migrateWorkspaceState({ store, paseo, root });
+  expect(second.changedGoals).toBe(0);
+  expect(await store.read(&quot;meta&quot;, &quot;workspace-migration&quot;)).not.toBeNull();
+});
+</code></pre>
+<h3 id="step-2-run-tests-and-verify-they-fail">Step 2: Run tests and verify they fail</h3>
+<p>Run: <code>npm test -- <span style="white-space:nowrap">server/state/workspace-migration.test.ts</span> <span style="white-space:nowrap">shared/migration-rpc.test.ts</span> <span style="white-space:nowrap">server/workspaces/migration-api.test.ts</span></code></p>
+<p>Expected:&nbsp;FAIL.</p>
+<h3 id="step-3-implement-migration-and-mapping-rpcs">Step 3: Implement migration and mapping RPCs</h3>
+<p>Before writing, copy <code>stateDir</code> to a sibling backup directory. Paginate all non-background Paseo Workspaces. Match legacy <code>repoPath</code> by exact resolved path against <code>workspaceDirectory</code> or <code>projectRootPath</code>. Write a journal to <code>meta/workspace-migration</code>. Backfill <code>workspaceId</code> in Goals, RSI reports, opportunities, memories, skill proposals, policy suggestions, maintenance runs, lessons, nightly reports, and events. Set <code>WorkflowRun.ownerWorkspaceId</code> from its Goal, and backfill effects and locks through their <code>goalId</code>. Migrate <code><span style="white-space:nowrap">rsi-cycles</span></code> and <code>rsi-schedule</code> keys through the project-to-Workspace mapping. Records with zero or multiple matches remain unmapped.</p>
+<p>Implement <code>migrationStatusRpc</code> and <code>mapLegacyProjectRpc</code>; manual mapping requires the current journal revision and reruns the same idempotent backfill.</p>
+<h3 id="step-4-add-the-legacy-mapping-banner">Step 4: Add the Legacy mapping banner</h3>
+<p>Update <code>GoalAgentScreen</code> to show unmapped Legacy projects when the journal reports them. The banner opens a Workspace picker and calls <code>mapLegacyProjectRpc</code>; it must not offer automatic guessing.</p>
+<h3 id="step-5-run-tests-and-typecheck">Step 5: Run tests and typecheck</h3>
+<p>Run: <code>npm test -- <span style="white-space:nowrap">server/state/workspace-migration.test.ts</span> <span style="white-space:nowrap">shared/migration-rpc.test.ts</span> <span style="white-space:nowrap">server/workspaces/migration-api.test.ts</span> &amp;&amp;<wbr> <span style="white-space:nowrap">npm run typecheck</span></code></p>
+<p>Expected:&nbsp;PASS.</p>
+<h3 id="step-6-stop-for-review">Step 6: Stop for review</h3>
+<p>Reviewer checks backup creation, exact matching, journal idempotency, every migrated collection, and manual mapping authorization.</p>
+<h3 id="task-13-remove-legacy-write-paths-and-complete-acceptance">Task 13: Remove legacy write paths and complete acceptance</h3>
+<p><strong>Files:</strong></p>
+<ul>
+<li>Modify: <code><span style="white-space:nowrap">shared/model.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">shared/settings.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">shared/snapshot.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/snapshot.ts</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">server/state/migrations.ts</span></code></li>
+<li>Modify: <code>index.server.ts</code></li>
+<li>Modify: <code>README.md</code></li>
+<li>Modify: <code>OVERVIEW.md</code></li>
+<li>Modify: <code><span style="white-space:nowrap">docs/goal-agent-operations.md</span></code></li>
+<li>Modify: <code><span style="white-space:nowrap">docs/rsi-memory-operations.md</span></code></li>
+</ul>
+<p><strong>Interfaces:</strong></p>
+<ul>
+<li>Remove deprecated <code>ProjectConfig</code> write paths and Host-level <code>projectId</code>/<code>repoPath</code> as identity inputs.</li>
+<li>Keep read-only Legacy migration access until the user confirms all records are mapped.</li>
+<li><code>goalSnapshotRpc.input.workspaceId</code> becomes required.</li>
+</ul>
+<h3 id="step-1-add-regression-tests-for-the-final-contract">Step 1: Add regression tests for the final contract</h3>
+<pre><code class="language-ts">it(&quot;requires workspaceId for snapshots&quot;, () =&gt; {
+  expect(goalSnapshotRpc.input.safeParse({}).success).toBe(false);
+});
+
+it(&quot;does not write new records with legacy projectId&quot;, async () =&gt; {
+  const goal = await service.create({
+    workspaceId: &quot;wks_a&quot;,
+    rawInput: &quot;x&quot;,
+  });
+  expect(goal.projectId).toBeUndefined();
+});
+</code></pre>
+<h3 id="step-2-run-tests-and-verify-they-fail_1">Step 2: Run tests and verify they fail</h3>
+<p>Run: <code>npm test -- <span style="white-space:nowrap">shared/rpc.test.ts</span> <span style="white-space:nowrap">server/goals/service.test.ts</span></code></p>
+<p>Expected:&nbsp;FAIL until the final contract is enforced.</p>
+<h3 id="step-3-remove-legacy-write-paths">Step 3: Remove legacy write paths</h3>
+<p>Make <code>workspaceId</code> required in the snapshot RPC. Remove <code>projectId</code> from new Goal and Workspace config writes. Remove <code>currentProject</code> and Host-level repository identity from boot. Keep Legacy records readable through the migration journal.</p>
+<h3 id="step-4-update-operational-documentation">Step 4: Update operational documentation</h3>
+<p>Document Workspace selection, Host vs Workspace settings, migration backup and manual mapping, archive/outage behavior, and the new acceptance checklist. Remove instructions that tell users to configure <code>repoPath</code> as project identity.</p>
+<h3 id="step-5-run-full-verification">Step 5: Run full verification</h3>
+<p>Run: <code><span style="white-space:nowrap">npm run verify</span></code></p>
+<p>Expected:&nbsp;PASS.</p>
+<h3 id="step-6-run-real-paseo-acceptance">Step 6: Run real 真实 Paseo acceptance</h3>
+<p>Run:</p>
+<pre><code class="language-bash">paseo plugin ls goal-agent
+paseo plugin reload goal-agent
+paseo plugin logs goal-agent
+</code></pre>
+<p>Manual checks:</p>
+<ul>
+<li>Select Workspace A and B; Goals, RSI, memory, and settings do not mix.</li>
+<li>Create and confirm a Goal in A; execution Worktree metadata contains <code>ownerWorkspaceId=A</code>.</li>
+<li>Run RSI in A; reports and opportunities belong only to A.</li>
+<li>Archive A; history remains readable and no new execution starts.</li>
+<li>Restore A; existing state remains usable.</li>
+<li>Restart with a pending or unknown effect; recovery still reconciles correctly.</li>
+<li>Verify desktop, narrow-window, and dark-theme layouts.</li>
+</ul>
+<p>Record any check that cannot run as <strong>Not run</strong> with the reason.</p>
+<h3 id="step-7-stop-for-final-review">Step 7: Stop for final review</h3>
+<p>Leave changes uncommitted unless the user explicitly authorizes a commit. Reviewer checks the full branch against the approved design and the Review Focus list.</p>
+
+</section>
+
+<section class="chapter" id="ch-handoff">
+  <div class="chapter-num">07 · Handoff ·</div>
+  <h1>执行交接</h1>
+  <p class="lead">计划完成后由用户选择执行方式。Subagent-driven 适合任务接口紧密、需要逐项独立审查的改造；Native 适合在同一会话内快速推进并在最后做一次整分支审查。</p>
+  <h2 id="execution-handoff">Execution Handoff</h2>
+<p>The four phases are independently mergeable. Phase 1 preserves old behavior while adding Workspace browsing; Phase 2 makes Goals Workspace-scoped; Phase 3 isolates RSI and memory; Phase 4 migrates legacy data and removes old identity writes.</p>
+<p>No task may commit without explicit user authorization. After each task, run the listed tests and typecheck. After each phase, run <code><span style="white-space:nowrap">npm run verify</span></code>. Real 真实 Paseo checks that cannot be executed must be recorded as <strong>Not run</strong>.</p>
+  <h2>参考资料</h2>
+  <ul><li>已批准设计：docs/superpowers/specs/2026-12-01-paseo-workspace-design.html；</li><li>Markdown 实施源：docs/superpowers/plans/2026-12-01-paseo-workspace-implementation.md；</li><li>当前仓库验证命令：npm run verify；</li><li>Paseo 最低版本：>=0.17.6。</li></ul>
+  <h2>实施源文件</h2>
+  <p><a href="/home/alex/codes/goal-agent-plugin/docs/superpowers/plans/2026-12-01-paseo-workspace-implementation.md">Markdown 实施计划源文件</a></p>
+  <p><a href="/home/alex/codes/goal-agent-plugin/docs/superpowers/specs/2026-12-01-paseo-workspace-design.html">已批准的系统设计</a></p>
+</section>
+</body>
+</html>

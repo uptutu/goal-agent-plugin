@@ -22,45 +22,45 @@ beforeEach(async () => {
 
 describe("GoalService", () => {
   it("creates in clarifying state and audits paseo-client", async () => {
-    const goal = await service.create({ projectId: "project_1", rawInput: "Add export" });
+    const goal = await service.create({ workspaceId: "wks_a", rawInput: "Add export" });
     expect(goal.status).toBe("clarifying");
     expect((await store.list<StoredEvent>("events")).at(-1)).toMatchObject({ actor: "paseo-client", action: "goal.create" });
   });
   it("rejects confirmation without a structured spec", async () => {
-    const goal = await service.create({ projectId: "project_1", rawInput: "Add export" });
+    const goal = await service.create({ workspaceId: "wks_a", rawInput: "Add export" });
     await expect(service.confirm(goal.id, {} as GoalSpec)).rejects.toThrow(/awaiting-confirmation|spec/i);
   });
   it("requires an awaiting-confirmation proposal before confirming", async () => {
-    const goal = await service.create({ projectId: "project_1", rawInput: "Add export" });
+    const goal = await service.create({ workspaceId: "wks_a", rawInput: "Add export" });
     await expect(service.confirm(goal.id, spec)).rejects.toThrow(/awaiting-confirmation/i);
     await service.propose(goal.id, spec);
     expect((await service.confirm(goal.id, spec)).status).toBe("approved");
   });
   it("pauses without directly mutating status and resumes", async () => {
-    const goal = await service.create({ projectId: "project_1", rawInput: "Add export" });
+    const goal = await service.create({ workspaceId: "wks_a", rawInput: "Add export" });
     expect((await service.pause(goal.id)).status).toBe("paused");
     expect((await service.resume(goal.id)).status).toBe("clarifying");
     expect((await store.list<StoredEvent>("events")).find((event) => event.action === "goal.pause")).toMatchObject({ actor: "paseo-client", action: "goal.pause" });
   });
   it("returns a proposed spec to clarification without approving it", async () => {
-    const goal = await service.create({ projectId: "project_1", rawInput: "Add export" });
+    const goal = await service.create({ workspaceId: "wks_a", rawInput: "Add export" });
     await service.propose(goal.id, spec);
     expect((await service.requestChanges(goal.id)).status).toBe("clarifying");
     await expect(service.confirm(goal.id, spec)).rejects.toThrow(/awaiting-confirmation/i);
   });
   it("resumes a permission-blocked run and expires its old lease", async () => {
-    const goal = GoalRecordSchema.parse({ ...(await service.create({ projectId: "project_1", rawInput: "Add export" })), status: "blocked", resumeStatus: "running" });
+    const goal = GoalRecordSchema.parse({ ...(await service.create({ workspaceId: "wks_a", rawInput: "Add export" })), status: "blocked", resumeStatus: "running" });
     await store.write("goals", goal.id, goal);
     await store.write("locks", goal.id, { executionId: "old", goalId: goal.id, step: "run", leaseExpiresAt: "2099-01-01T00:00:00.000Z", status: "confirmed" });
     expect((await service.approveRisk(goal.id, "approve", "Handled in Paseo")).status).toBe("running");
     expect(await store.read("locks", goal.id)).toMatchObject({ status: "unknown", leaseExpiresAt: "1970-01-01T00:00:00.000Z" });
   });
   it("does not approve risk on a non-blocked goal", async () => {
-    const goal = await service.create({ projectId: "project_1", rawInput: "Add export" });
+    const goal = await service.create({ workspaceId: "wks_a", rawInput: "Add export" });
     await expect(service.approveRisk(goal.id, "approve", "looks safe")).rejects.toThrow(/blocked/i);
   });
   it("persists a batch draft without approving or invoking the agent", async () => {
-    const goal = await service.create({ projectId: "project_1", rawInput: "Add export" });
+    const goal = await service.create({ workspaceId: "wks_a", rawInput: "Add export" });
     const questionnaire = { schemaVersion: 1 as const, questions: [{ id: "q1", title: "Format?", firstPrinciples: "Interoperability", decisionImpact: "Changes export", kind: "single" as const, options: [{ id: "csv", label: "CSV", benefits: "Simple", costs: "No types", risks: "Limited" }, { id: "json", label: "JSON", benefits: "Typed", costs: "Complex", risks: "Limited" }], recommendedOptionId: "csv", recommendationReason: "Simple first", reversibility: "easy" as const, required: true }] };
     await store.write("goals", goal.id, { ...goal, questionnaire, clarificationPhase: "answering" });
     const answers = [{ questionId: "q1", selectedOptionIds: ["json"], customResponse: "JSON", skipped: false }];
@@ -69,7 +69,7 @@ describe("GoalService", () => {
     expect((await store.list<StoredEvent>("events")).some((event) => event.action === "goal.saveQuestionnaireAnswers")).toBe(false);
   });
   it("keeps user-edited understanding with the confirmed spec hash", async () => {
-    const goal = await service.create({ projectId: "project_1", rawInput: "Add export" });
+    const goal = await service.create({ workspaceId: "wks_a", rawInput: "Add export" });
     await service.propose(goal.id, spec);
     const edited = { ...spec, title: "Edited export" };
     const confirmed = await service.confirm(goal.id, edited, "paseo-client", undefined, { restatement: "My edited understanding", assumptions: ["No XML"] });
@@ -79,10 +79,59 @@ describe("GoalService", () => {
     expect(confirmed.specHash).toMatch(/^[a-f0-9]{64}$/);
   });
   it("returns a ready understanding to the existing questionnaire for explicit rework", async () => {
-    const goal = await service.create({ projectId: "project_1", rawInput: "Add export" });
+    const goal = await service.create({ workspaceId: "wks_a", rawInput: "Add export" });
     await service.propose(goal.id, spec);
     const reworked = await service.requestChanges(goal.id);
     expect(reworked.status).toBe("clarifying");
     expect(reworked.goalUnderstanding).toBeUndefined();
+  });
+});
+
+describe("GoalService workspace ownership", () => {
+  it("creates a v2 goal owned by the selected workspace", async () => {
+    const goal = await service.create({ workspaceId: "wks_a", rawInput: "Ship feature" });
+    expect(goal.schemaVersion).toBe(2);
+    expect(goal.workspaceId).toBe("wks_a");
+    expect("projectId" in goal).toBe(false);
+  });
+  it("rejects creation without a workspace", async () => {
+    await expect(service.create({ workspaceId: " ", rawInput: "Ship feature" })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+  });
+  it("does not return another workspace's goal", async () => {
+    const goalB = await service.create({ workspaceId: "wks_b", rawInput: "Other goal" });
+    await expect(service.get(goalB.id, "wks_a")).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(await service.get(goalB.id)).toMatchObject({ id: goalB.id, workspaceId: "wks_b" });
+  });
+  it("lists only the requested workspace", async () => {
+    const goalA = await service.create({ workspaceId: "wks_a", rawInput: "Goal A" });
+    await service.create({ workspaceId: "wks_b", rawInput: "Goal B" });
+    const ids = (await service.list("wks_a")).map((goal) => goal.id);
+    expect(ids).toEqual([goalA.id]);
+  });
+  /**
+   * Phase 4 final contract: no new record carries a legacy `projectId`. `GoalRecordV2` keeps the
+   * field optional only so a pre-migration record stays parseable, so the proof has to be that the
+   * *persisted* record has no such key — not merely that the schema allows its absence.
+   */
+  it("does not write new records with legacy projectId", async () => {
+    const goal = await service.create({ workspaceId: "wks_a", rawInput: "x" });
+    expect(goal.projectId).toBeUndefined();
+    const stored = await store.read<Record<string, unknown>>("goals", goal.id);
+    expect(stored).not.toHaveProperty("projectId");
+    // Every later mutation re-writes the record; none of them may reintroduce the legacy field.
+    await service.propose(goal.id, spec);
+    await service.confirm(goal.id, spec);
+    await service.pause(goal.id);
+    expect(await store.read<Record<string, unknown>>("goals", goal.id)).not.toHaveProperty("projectId");
+  });
+
+  it("keeps legacy v1 goals readable in the global read only", async () => {
+    const legacy = GoalRecordSchema.parse({ schemaVersion: 1, id: "goal_v1", projectId: "project_1", status: "draft", rawInput: "Legacy", createdAt: clock() });
+    await store.write("goals", legacy.id, legacy);
+    const read = await service.get(legacy.id);
+    expect(read.schemaVersion).toBe(1);
+    expect((await service.list()).map((goal) => goal.id)).toContain(legacy.id);
+    expect((await service.list("wks_a")).map((goal) => goal.id)).not.toContain(legacy.id);
+    await expect(service.get(legacy.id, "wks_a")).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 });

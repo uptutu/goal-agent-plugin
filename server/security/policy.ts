@@ -1,10 +1,11 @@
-import type { EvidenceRecord, GoalRecord, ProjectConfig } from "../../shared/model";
+import type { EvidenceRecord, GoalRecord } from "../../shared/model";
+import type { WorkspaceConfig } from "../../shared/workspace";
 import { DomainError } from "../errors";
 import { pathMatches } from "../delivery/github";
 
 export type RiskAssessment = { level: "low" | "medium" | "high"; reasons: string[] };
 export type MergeGateInput = {
-  project: ProjectConfig; goal: GoalRecord; changedPaths: string[]; evidence: EvidenceRecord[];
+  workspace: WorkspaceConfig; goal: GoalRecord; changedPaths: string[]; evidence: EvidenceRecord[];
   reviewedSha: string; remoteHeadSha: string; vetoWindowEnded: boolean; humanStopped: boolean;
 };
 export type MergeDecision = { allowed: true; reason: string } | { allowed: false; reason: string; requiresHuman: boolean };
@@ -24,7 +25,7 @@ export function classifyRisk(goal: GoalRecord, changedPaths: string[]): RiskAsse
 export function evaluateMerge(input: MergeGateInput): MergeDecision {
   const risk = classifyRisk(input.goal, input.changedPaths);
   const deny = (reason: string, requiresHuman = false): MergeDecision => ({ allowed: false, reason, requiresHuman });
-  if (input.project.automationMode === "observe") return deny("Observe mode does not create code changes");
+  if (input.workspace.automationMode === "observe") return deny("Observe mode does not create code changes");
   if (input.humanStopped || input.goal.humanStopped) return deny("Stopped by a person", true);
   if (risk.level !== "low") return deny(risk.reasons.join("; ") || "High-risk change", true);
   if (input.goal.status !== "approved" && input.goal.status !== "pr-open" && input.goal.status !== "merging") return deny("Goal is not confirmed", true);
@@ -32,7 +33,7 @@ export function evaluateMerge(input: MergeGateInput): MergeDecision {
   if (input.evidence.some((item) => item.required && item.status !== "passed")) return deny("Required verification is failed or not_run");
   if (!input.evidence.some((item) => item.kind === "review" && item.status === "passed" && item.observedSha === input.reviewedSha)) return deny("Independent review of this HEAD is missing");
   if (!input.vetoWindowEnded) return deny("Human veto window has not ended");
-  if (input.project.automationMode !== "auto-low-risk") return deny("Propose mode requires a person to merge", true);
+  if (input.workspace.automationMode !== "auto-low-risk") return deny("Propose mode requires a person to merge", true);
   return { allowed: true, reason: "Low-risk change passed all gates" };
 }
 

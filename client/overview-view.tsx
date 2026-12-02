@@ -3,27 +3,34 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import type { GoalSnapshot } from "../shared/snapshot";
 import { EmptyState, SectionHeader, StageSpine, StatusBadge } from "./components";
-import { GoalDetail, GoalEvidence } from "./goal-composer";
-import { getGoalProgress, isWaitingForPerson, selectCurrentGoal } from "./goal-view";
+import { executionStepLabel, getGoalProgress, goalStatusLabel, isWaitingForPerson, selectCurrentGoal } from "./goal-view";
+import { formatDateTime, useMessages } from "./messages";
+import { formatRsiStatus } from "./rsi-view";
 import type { GoalAgentTheme } from "./theme";
 
-export function OverviewView({ data, theme, compact, onOpenGoal, onChanged }: { data: GoalSnapshot; theme: GoalAgentTheme; compact: boolean; onOpenGoal: (goalId: string) => void; onChanged: () => void }) {
+export function OverviewView({ data, theme, compact, onOpenGoal }: { data: GoalSnapshot; theme: GoalAgentTheme; compact: boolean; onOpenGoal: (goalId: string) => void }) {
+  const { t, locale } = useMessages();
   const styles = createStyles(theme, compact);
   const waiting = data.goals.filter((goal) => isWaitingForPerson(goal.status));
   const currentGoal = selectCurrentGoal(data.goals);
   const currentRun = currentGoal ? [...data.executions].filter((run) => run.goalId === currentGoal.id).sort((a, b) => b.attempt - a.attempt)[0] : undefined;
   const activeCount = data.goals.filter((goal) => ["running", "verifying", "reviewing", "pr-open", "merging"].includes(goal.status)).length;
 
+  const goalStatus = currentGoal ? goalStatusLabel(currentGoal.status, t) : null;
+  const rsiStatus = data.rsiState.lastStatus ?? "idle";
+  const rsiLabel = formatRsiStatus(rsiStatus, t);
+  const nextScan = data.rsiState.nextScanAt ? formatDateTime(data.rsiState.nextScanAt, locale) : null;
+
   return (
     <View style={styles.content}>
       <View style={styles.pageHead}>
-        <View style={styles.pageCopy}><Text style={styles.title}>Goal overview</Text><Text style={styles.subtitle}>Handle what needs a decision, then follow the agent&apos;s progress.</Text></View>
+        <View style={styles.pageCopy}><Text style={styles.title}>{t("overview.title")}</Text><Text style={styles.subtitle}>{t("overview.description")}</Text></View>
       </View>
       <View style={styles.statusStrip}>
-        <StatusCell label="Current implementation" value={currentGoal?.title ?? "No active goal"} note={currentGoal ? `${currentGoal.status}${currentRun ? ` · attempt ${currentRun.attempt}` : ""}` : "Create a goal to begin"} theme={theme} tone="accent" styles={styles} />
-        <StatusCell label="RSI" value={data.rsiState.lastStatus ?? "idle"} note={data.rsiState.nextScanAt ? `next ${formatTime(data.rsiState.nextScanAt)}` : "no scan scheduled"} theme={theme} tone="success" styles={styles} />
-        <StatusCell label="Waiting for you" value={`${waiting.length} ${waiting.length === 1 ? "item" : "items"}`} note={waiting.length > 0 ? "Review the action queue" : "Nothing needs a decision"} theme={theme} tone="warning" styles={styles} />
-        <StatusCell label="Active goals" value={String(activeCount)} note={`${data.metrics.failedRuns} failed · ${data.metrics.notRunChecks} not run`} theme={theme} tone="neutral" styles={styles} />
+        <StatusCell label={t("overview.implementation")} value={currentGoal?.title ?? t("overview.noActiveGoal")} note={goalStatus && currentRun ? t("overview.statusAndAttempt", { status: goalStatus, attempt: currentRun.attempt }) : goalStatus ?? t("overview.createToBegin")} theme={theme} tone="accent" styles={styles} />
+        <StatusCell label="RSI" value={rsiLabel} note={nextScan ? t("overview.nextScanShort", { time: nextScan }) : t("overview.noScan")} theme={theme} tone="success" styles={styles} />
+        <StatusCell label={t("overview.waiting")} value={t("overview.waitingItems", { count: waiting.length })} note={t(waiting.length > 0 ? "overview.actionQueue" : "overview.nothingNeedsDecision")} theme={theme} tone="warning" styles={styles} />
+        <StatusCell label={t("overview.activeGoals")} value={activeCount.toLocaleString(locale)} note={t("overview.checkCounts", { failed: data.metrics.failedRuns, notRun: data.metrics.notRunChecks })} theme={theme} tone="neutral" styles={styles} />
       </View>
       <View style={styles.dashboard}>
         <View style={styles.mainStack}>
@@ -31,32 +38,32 @@ export function OverviewView({ data, theme, compact, onOpenGoal, onChanged }: { 
             <View style={styles.heroCard}>
               <View style={styles.heroTop}>
                 <View style={[styles.goalIcon, { backgroundColor: withAlpha(theme.colors.accent, 0.14) }]}><Icon name="Target" size={18} color={theme.colors.accent} /></View>
-                <View style={styles.heroCopy}><View style={styles.metaRow}><Text style={styles.meta}>{currentGoal.id} · spec r{currentGoal.specRevision}</Text><StatusBadge status={currentGoal.status} theme={theme} /></View><Text style={styles.heroTitle}>{currentGoal.title}</Text></View>
-                <Pressable accessibilityRole="button" onPress={() => onOpenGoal(currentGoal.id)} style={styles.secondaryButton}><Text style={styles.buttonText}>Open goal</Text></Pressable>
+                <View style={styles.heroCopy}><View style={styles.metaRow}><Text style={styles.meta}>{t("overview.specRevision", { id: currentGoal.id, revision: currentGoal.specRevision })}</Text><StatusBadge status={currentGoal.status} theme={theme} /></View><Text style={styles.heroTitle}>{currentGoal.title}</Text></View>
+                <Pressable accessibilityRole="button" onPress={() => onOpenGoal(currentGoal.id)} style={styles.secondaryButton}><Text style={styles.buttonText}>{t("overview.openGoal")}</Text></Pressable>
               </View>
               <View style={styles.spineWrap}><StageSpine status={currentGoal.status} theme={theme} /></View>
-              <View style={styles.agentStrip}><View style={[styles.liveDot, { backgroundColor: theme.colors.accent }]} /><View style={styles.agentCopy}><Text style={styles.agentTitle}>{currentRun?.currentStep ?? "Waiting for scheduler"}</Text><Text style={styles.meta}>{currentRun?.worktreePath ?? "No worktree yet"}{currentRun?.headSha ? ` · ${currentRun.headSha.slice(0, 12)}` : ""}</Text></View></View>
+              <View style={styles.agentStrip}><View style={[styles.liveDot, { backgroundColor: theme.colors.accent }]} /><View style={styles.agentCopy}><Text style={styles.agentTitle}>{currentRun ? executionStepLabel(currentRun.currentStep, t) : t("overview.waitingForScheduler")}</Text><Text style={styles.meta}>{currentRun?.worktreePath ?? t("overview.noWorktree")}{currentRun?.headSha ? ` · ${currentRun.headSha.slice(0, 12)}` : ""}</Text></View></View>
             </View>
-          ) : <EmptyState title="No goals yet" detail="Create a goal and the agent will clarify it before implementation." theme={theme} />}
-          <SectionHeader title="Goals" detail={`${data.goals.length} total`} theme={theme} />
+          ) : <EmptyState title={t("overview.noGoalsYet")} detail={t("overview.createGoalDetail")} theme={theme} />}
+          <SectionHeader title={t("nav.goals")} detail={t("overview.total", { count: data.goals.length })} theme={theme} />
           <View style={styles.panel}>
-            {data.goals.length === 0 ? <EmptyState title="No goals" detail="Confirmed and in-flight goals appear here." theme={theme} /> : null}
+            {data.goals.length === 0 ? <EmptyState title={t("overview.noGoals")} detail={t("overview.goalsDetail")} theme={theme} /> : null}
             {data.goals.map((goal) => <GoalCard key={goal.id} goal={goal} onOpen={() => onOpenGoal(goal.id)} theme={theme} styles={styles} />)}
           </View>
-          <SectionHeader title="Recent execution" detail={currentRun ? `${currentRun.id} · attempt ${currentRun.attempt}` : "No active run"} theme={theme} />
+          <SectionHeader title={t("overview.recentExecution")} detail={currentRun ? `${currentRun.id} · ${t("overview.attempt", { attempt: currentRun.attempt })}` : t("overview.noActiveRun")} theme={theme} />
           <View style={styles.panel}>
-            {data.executions.length === 0 ? <EmptyState title="No execution yet" detail="A confirmed goal creates an isolated worktree and agent run." theme={theme} /> : null}
-            {data.executions.slice(0, 3).map((run) => <View key={run.id} style={styles.executionRow}><View style={styles.executionHeading}><Icon name="GitBranch" size={16} color={theme.colors.accent} /><Text style={styles.rowTitle}>{run.goalId}</Text><Text style={styles.meta}>attempt {run.attempt}</Text></View><Text style={styles.meta}>{run.currentStep} · {run.headSha?.slice(0, 12) ?? "no HEAD"}</Text></View>)}
+            {data.executions.length === 0 ? <EmptyState title={t("overview.noExecution")} detail={t("overview.executionDetail")} theme={theme} /> : null}
+            {data.executions.slice(0, 3).map((run) => <View key={run.id} style={styles.executionRow}><View style={styles.executionHeading}><Icon name="GitBranch" size={16} color={theme.colors.accent} /><Text style={styles.rowTitle}>{run.goalId}</Text><Text style={styles.meta}>{t("overview.attempt", { attempt: run.attempt })}</Text></View><Text style={styles.meta}>{executionStepLabel(run.currentStep, t)} · {run.headSha?.slice(0, 12) ?? t("overview.noHead")}</Text></View>)}
           </View>
         </View>
         <View style={styles.sideStack}>
           <View style={styles.attentionCard}>
-            <View style={styles.panelHeading}><Icon name="BellRing" size={16} color={theme.colors.warning} /><Text style={styles.panelTitle}>Needs you</Text><Text style={styles.meta}>{waiting.length}</Text></View>
-            {waiting.length === 0 ? <Text style={styles.emptyLine}>Nothing is waiting for a decision.</Text> : null}
-            {waiting.map((goal) => <View key={goal.id} style={styles.attentionItem}><Text style={styles.rowTitle}>{goal.title}</Text><Text style={styles.meta}>{goal.blockedReason ?? (goal.status === "awaiting-confirmation" ? "Review and confirm the specification." : "Review the blocked goal.")}</Text><Pressable accessibilityRole="button" onPress={() => onOpenGoal(goal.id)} style={styles.secondaryButton}><Text style={styles.buttonText}>Review goal</Text></Pressable></View>)}
+            <View style={styles.panelHeading}><Icon name="BellRing" size={16} color={theme.colors.warning} /><Text style={styles.panelTitle}>{t("overview.needsYou")}</Text><Text style={styles.meta}>{waiting.length}</Text></View>
+            {waiting.length === 0 ? <Text style={styles.emptyLine}>{t("overview.noDecisions")}</Text> : null}
+            {waiting.map((goal) => <View key={goal.id} style={styles.attentionItem}><Text style={styles.rowTitle}>{goal.title}</Text><Text style={styles.meta}>{goal.blockedReason ?? t(goal.status === "awaiting-confirmation" ? "overview.confirmSpec" : "overview.reviewBlockedGoal")}</Text><Pressable accessibilityRole="button" onPress={() => onOpenGoal(goal.id)} style={styles.secondaryButton}><Text style={styles.buttonText}>{t("overview.reviewGoal")}</Text></Pressable></View>)}
           </View>
-          <View style={styles.panel}><View style={styles.panelHeading}><Text style={styles.panelTitle}>RSI loop</Text><StatusBadge status={data.rsiState.lastStatus ?? "idle"} theme={theme} /></View><View style={styles.panelBody}><Text style={styles.rowTitle}>{data.rsiState.nextScanAt ? `Next scan ${formatTime(data.rsiState.nextScanAt)}` : "No scan scheduled"}</Text><Text style={styles.meta}>The next improvement scan starts after cooldown. No-action and failures back off.</Text></View></View>
-          <View style={styles.panel}><View style={styles.panelHeading}><Text style={styles.panelTitle}>Recent learning</Text></View><View style={styles.panelBody}>{data.lessons.length === 0 ? <Text style={styles.emptyLine}>No lessons recorded yet.</Text> : null}{data.lessons.slice(0, 3).map((lesson) => <View key={lesson.id} style={styles.learningRow}><Text style={styles.rowTitle}>{lesson.rule}</Text><Text style={styles.meta}>{lesson.status} · seen {new Set(lesson.seenDates).size}×</Text></View>)}</View></View>
+          <View style={styles.panel}><View style={styles.panelHeading}><Text style={styles.panelTitle}>{t("overview.rsiLoop")}</Text><StatusBadge status={rsiStatus} label={rsiLabel} theme={theme} /></View><View style={styles.panelBody}><Text style={styles.rowTitle}>{nextScan ? t("overview.nextScan", { time: nextScan }) : t("overview.noScan")}</Text><Text style={styles.meta}>{t("overview.rsiLoopDetail")}</Text></View></View>
+          <View style={styles.panel}><View style={styles.panelHeading}><Text style={styles.panelTitle}>{t("overview.recentLearning")}</Text></View><View style={styles.panelBody}>{data.lessons.length === 0 ? <Text style={styles.emptyLine}>{t("overview.noLessons")}</Text> : null}{data.lessons.slice(0, 3).map((lesson) => <View key={lesson.id} style={styles.learningRow}><Text style={styles.rowTitle}>{lesson.rule}</Text><Text style={styles.meta}>{t("overview.lessonSeen", { status: t(`overview.lesson.${lesson.status}`), count: new Set(lesson.seenDates).size })}</Text></View>)}</View></View>
         </View>
       </View>
     </View>
@@ -69,11 +76,11 @@ function StatusCell({ label, value, note, theme, tone, styles }: { label: string
 }
 
 function GoalCard({ goal, onOpen, theme, styles }: { goal: GoalSnapshot["goals"][number]; onOpen: () => void; theme: GoalAgentTheme; styles: ReturnType<typeof createStyles> }) {
+  const { t } = useMessages();
   const progress = Math.round(getGoalProgress(goal.status) * 100);
-  return <Pressable accessibilityRole="button" onPress={onOpen} style={styles.goalRow}><View style={styles.goalRowMain}><Text style={styles.rowTitle}>{goal.title}</Text><Text style={styles.meta}>{goal.id} · spec r{goal.specRevision}</Text></View><StatusBadge status={goal.status} theme={theme} /><View style={styles.progressCol}><View style={styles.progressTrack}><View style={[styles.progressFill, { backgroundColor: withAlpha(theme.colors.muted, 0.35), width: `${progress}%` }]} /></View></View><Icon name="ChevronRight" size={16} color={theme.colors.muted} /></Pressable>;
+  return <Pressable accessibilityRole="button" onPress={onOpen} style={styles.goalRow}><View style={styles.goalRowMain}><Text style={styles.rowTitle}>{goal.title}</Text><Text style={styles.meta}>{t("overview.specRevision", { id: goal.id, revision: goal.specRevision })}</Text></View><StatusBadge status={goal.status} theme={theme} /><View style={styles.progressCol}><View style={styles.progressTrack}><View style={[styles.progressFill, { backgroundColor: withAlpha(theme.colors.muted, 0.35), width: `${progress}%` }]} /></View></View><Icon name="ChevronRight" size={16} color={theme.colors.muted} /></Pressable>;
 }
 
-function formatTime(value: string): string { const date = new Date(value); return Number.isNaN(date.getTime()) ? value : date.toLocaleString(); }
 function withAlpha(hex: string, alpha: number): string { const n = hex.replace("#", ""); if (n.length !== 6) return hex; return `rgba(${Number.parseInt(n.slice(0, 2), 16)}, ${Number.parseInt(n.slice(2, 4), 16)}, ${Number.parseInt(n.slice(4, 6), 16)}, ${alpha})`; }
 
 function createStyles(theme: GoalAgentTheme, compact: boolean) {

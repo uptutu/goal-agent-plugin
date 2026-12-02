@@ -13,12 +13,12 @@ export function detectSensitiveData(text: string): string[] {
 
 export function evaluatePromotion(memory: MemoryRecord): PromotionDecision {
   if (memory.status === "conflicted") return { allowed: false, reason: "Conflicted memory requires review" };
-  if (new Set(memory.projects).size < 2) return { allowed: false, reason: "Global memory requires at least two projects" };
+  if (new Set(memory.projects).size < 2) return { allowed: false, reason: "Global memory requires at least two Workspaces" };
   if (new Set(memory.seenDates).size < 3) return { allowed: false, reason: "Global memory requires three distinct dates" };
   if (!memory.evidenceRefs.length || !memory.fixRefs.length) return { allowed: false, reason: "Global memory requires evidence and fix references" };
   const sensitive = detectSensitiveData(JSON.stringify(memory));
   if (sensitive.length) return { allowed: false, reason: `Sensitive data detected: ${sensitive.join(", ")}` };
-  return { allowed: true, reason: "Memory meets cross-project promotion thresholds" };
+  return { allowed: true, reason: "Memory meets cross-Workspace promotion thresholds" };
 }
 
 function normalize(text: string): string[] { return [...new Set(text.toLowerCase().split(/[^a-z0-9\u4e00-\u9fff]+/).filter((item) => item.length > 2))]; }
@@ -40,7 +40,7 @@ export async function promoteMemory(input: { store: MemoryStore; memory: MemoryR
   if (!decision.allowed) throw new Error(decision.reason);
   const conflict = await findGlobalConflict(input.store, input.memory);
   if (conflict) return input.store.write({ ...input.memory, status: "conflicted", updatedAt: input.now });
-  return input.store.write({ ...input.memory, scope: "global", status: "active", projectId: undefined, updatedAt: input.now });
+  return input.store.write({ ...input.memory, scope: "global", status: "active", projectId: undefined, workspaceId: undefined, updatedAt: input.now });
 }
 
 export async function purgeMemory(input: { store: MemoryStore; memory: MemoryRecord; actor: "paseo-client"; reason: string }): Promise<void> {

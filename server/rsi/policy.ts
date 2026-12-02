@@ -1,8 +1,8 @@
-import type { ProjectConfig } from "../../shared/model";
 import type { RsiOpportunity, RsiPolicy } from "../../shared/rsi-model";
+import type { WorkspaceConfig } from "../../shared/workspace";
 import { pathMatches } from "../delivery/github";
 
-export type AutoExecutionInput = { project: ProjectConfig; opportunity: RsiOpportunity; policy: RsiPolicy; headSha: string; budgetRemaining: boolean; trustedCommands: string[][] };
+export type AutoExecutionInput = { workspace: WorkspaceConfig; opportunity: RsiOpportunity; policy: RsiPolicy; headSha: string; budgetRemaining: boolean; trustedCommands: string[][] };
 export type AutoExecutionDecision = { allowed: true; reason: string } | { allowed: false; reason: string; requiresHuman: boolean };
 
 const highRisk = /(^|\/)(auth|permission|payment|migration|production)(\/|$)|(^|\/)\.env($|\.)|secret|credential|private[_-]?key/i;
@@ -11,7 +11,7 @@ export function evaluateAutoExecution(input: AutoExecutionInput): AutoExecutionD
   const { opportunity, policy } = input;
   const deny = (reason: string, requiresHuman = false): AutoExecutionDecision => ({ allowed: false, reason, requiresHuman });
   if (!policy.enabled) return deny("RSI auto execution is not enabled", true);
-  if (input.project.automationMode !== "auto-low-risk") return deny("Automatic RSI implementation requires auto-low-risk mode", true);
+  if (input.workspace.automationMode !== "auto-low-risk") return deny("Automatic RSI implementation requires auto-low-risk mode", true);
   if (!input.budgetRemaining) return deny("Scan budget is exhausted");
   if (policy.maxAutoImplementationsPerCycle < 1) return deny("Automatic implementation is disabled by policy");
   if (!["triaged", "proposed", "approved"].includes(opportunity.status)) return deny("Opportunity is not ready for automatic execution");

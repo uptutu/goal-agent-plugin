@@ -1,6 +1,7 @@
-import type { ProjectConfig } from "../../shared/model";
+import type { WorkspaceConfig } from "../../shared/workspace";
 import { localDateKey } from "../learning/nightly";
 import type { StateStore } from "../state/store";
+import { workspaceStateKey } from "../workspaces/key";
 import type { MaintenanceRunner } from "../memory/maintenance";
 
 function weekKey(instant: string, timezone: string): string {
@@ -16,22 +17,25 @@ function weekKey(instant: string, timezone: string): string {
 export class RsiMaintenanceScheduler {
   constructor(private options: { store: StateStore; runner: MaintenanceRunner; now?: () => string; weeklyMaintenanceDay?: number; monthlyMaintenanceDay?: number }) {}
 
-  async tick(project: ProjectConfig, now: string): Promise<void> {
-    const date = localDateKey(now, project.timezone);
+  async tick(workspace: WorkspaceConfig, now: string): Promise<void> {
+    const date = localDateKey(now, workspace.timezone);
     const weekday = new Date(`${date}T12:00:00.000Z`).getUTCDay();
     const weeklyDay = this.options.weeklyMaintenanceDay ?? 0;
     const monthlyDay = this.options.monthlyMaintenanceDay ?? 1;
-    const schedule = (await this.options.store.read<{ lastWeekly?: string; lastMonthly?: string }>("rsi-schedule", project.id)) ?? {};
-    const currentWeek = weekKey(now, project.timezone);
+    // `rsi-schedule` filename keys are always `workspaceStateKey(workspace.workspaceId)`: Workspace
+    // IDs are opaque and may be path-like, so raw IDs never appear in StateStore filename keys.
+    const key = workspaceStateKey(workspace.workspaceId);
+    const schedule = (await this.options.store.read<{ lastWeekly?: string; lastMonthly?: string }>("rsi-schedule", key)) ?? {};
+    const currentWeek = weekKey(now, workspace.timezone);
     if (schedule.lastWeekly !== currentWeek && (weekday >= weeklyDay || !schedule.lastWeekly || schedule.lastWeekly < currentWeek)) {
-      await this.options.runner.runWeekly(project, currentWeek);
+      await this.options.runner.runWeekly(workspace, currentWeek);
       schedule.lastWeekly = currentWeek;
     }
     const monthKey = date.slice(0, 7);
     if (schedule.lastMonthly !== monthKey && (Number(date.slice(8, 10)) >= monthlyDay || !schedule.lastMonthly || schedule.lastMonthly < monthKey)) {
-      await this.options.runner.runMonthly(project, monthKey);
+      await this.options.runner.runMonthly(workspace, monthKey);
       schedule.lastMonthly = monthKey;
     }
-    await this.options.store.write("rsi-schedule", project.id, schedule);
+    await this.options.store.write("rsi-schedule", key, schedule);
   }
 }

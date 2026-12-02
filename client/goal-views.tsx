@@ -8,7 +8,9 @@ import { goalActionRpc } from "../shared/rpc";
 import { EmptyState, SectionHeader, StageSpine, StatusBadge } from "./components";
 import { GoalEvidence } from "./goal-composer";
 import { GoalWorkspace } from "./goal-workspace";
-import { selectCurrentGoal } from "./goal-view";
+import { executionStepLabel, formatEvidenceStatus, selectCurrentGoal } from "./goal-view";
+import { formatDateTime, useMessages } from "./messages";
+import { formatRsiStatus } from "./rsi-view";
 import type { GoalAgentTheme } from "./theme";
 
 type SharedProps = {
@@ -21,12 +23,13 @@ type SharedProps = {
 };
 
 export function GoalsView({ data, theme, compact, selectedGoalId, onSelectGoal, onChanged }: SharedProps) {
+  const { t } = useMessages();
   const selected = data.goals.find((goal) => goal.id === selectedGoalId) ?? data.goals[0];
-  if (!selected) return <EmptyState title="No goals yet" detail="Create a goal to start clarifying a specification." theme={theme} />;
+  if (!selected) return <EmptyState title={t("overview.noGoalsYet")} detail={t("goals.noGoalsDescription")} theme={theme} />;
   return (
     <View style={[styles.split, { flexDirection: compact ? "column" : "row" }]}>
       <View style={[styles.index, { width: compact ? "100%" : 280, borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
-        <Text style={[styles.indexTitle, { color: theme.colors.text }]}>All goals</Text>
+        <Text style={[styles.indexTitle, { color: theme.colors.text }]}>{t("goals.allGoals")}</Text>
         {data.goals.map((goal) => (
           <Pressable key={goal.id} accessibilityRole="button" accessibilityState={{ selected: goal.id === selected.id }} onPress={() => onSelectGoal(goal.id)} style={[styles.indexItem, { backgroundColor: goal.id === selected.id ? theme.colors.control : "transparent", borderColor: goal.id === selected.id ? theme.colors.border : "transparent" }]}>
             <Text style={[styles.rowTitle, { color: theme.colors.text }]}>{goal.title}</Text>
@@ -42,58 +45,64 @@ export function GoalsView({ data, theme, compact, selectedGoalId, onSelectGoal, 
 }
 
 export function ExecutionView({ data, theme, selectedGoalId, onOpenGoal, onChanged }: SharedProps & { onOpenGoal: (goalId: string) => void }) {
+  const { t, locale } = useMessages();
   const actionRpc = useRpc(goalActionRpc);
   const client = useQueryClient();
   const toast = useToast();
   const action = useMutation({
-    mutationFn: (input: { goalId: string; action: "pause" | "resume" }) => actionRpc(input),
-    onSuccess: () => { onChanged(); void client.invalidateQueries({ queryKey: ["goal-agent"] }); toast.show("Execution state updated.", { variant: "success" }); },
+    // Scoped to the Goal's owning Workspace; unowned legacy Goals are rejected server-side.
+    mutationFn: (input: { goalId: string; action: "pause" | "resume" }) => {
+      const owner = data.goals.find((goal) => goal.id === input.goalId)?.workspaceId;
+      return owner ? actionRpc({ ...input, workspaceId: owner }) : Promise.reject(new Error(t("goals.noWorkspaceOwner")));
+    },
+    onSuccess: () => { onChanged(); void client.invalidateQueries({ queryKey: ["goal-agent"] }); toast.show(t("goals.executionUpdated"), { variant: "success" }); },
     onError: (error) => toast.error(String(error)),
   });
   const selectedGoal = data.goals.find((goal) => goal.id === selectedGoalId) ?? selectCurrentGoal(data.goals);
   const runs = [...data.executions].filter((run) => !selectedGoal || run.goalId === selectedGoal.id).sort((a, b) => b.attempt - a.attempt);
   const run = runs[0];
-  if (!run) return <EmptyState title="No execution yet" detail="A confirmed goal will create an isolated worktree and agent run." theme={theme} />;
+  if (!run) return <EmptyState title={t("overview.noExecution")} detail={t("overview.executionDetail")} theme={theme} />;
   const evidence = data.evidence.filter((item) => item.runId === run.id);
   return (
     <View style={styles.stack}>
       <View style={[styles.panel, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
         <View style={styles.panelHead}>
-          <View style={styles.panelCopy}><Text style={[styles.kicker, { color: theme.colors.muted }]}>{run.goalId} · attempt {run.attempt}</Text><Text style={[styles.panelTitle, { color: theme.colors.text }]}>{run.currentStep}</Text></View>
+          <View style={styles.panelCopy}><Text style={[styles.kicker, { color: theme.colors.muted }]}>{run.goalId} · {t("overview.attempt", { attempt: run.attempt })}</Text><Text style={[styles.panelTitle, { color: theme.colors.text }]}>{executionStepLabel(run.currentStep, t)}</Text></View>
           <StatusBadge status={run.status} theme={theme} />
         </View>
         <View style={styles.spineWrap}><StageSpine status={selectedGoal?.status ?? run.status} theme={theme} /></View>
         <View style={styles.kv}>
-          <KV label="Worktree" value={run.worktreePath ?? "Not created"} theme={theme} />
-          <KV label="Base SHA" value={run.baseSha ?? "Unknown"} theme={theme} />
-          <KV label="Current HEAD" value={run.headSha ?? "Unknown"} theme={theme} />
-          <KV label="Agents" value={run.agentIds.join(", ") || "None"} theme={theme} />
-          <KV label="Started" value={formatTime(run.startedAt)} theme={theme} />
-          <KV label="Finished" value={run.finishedAt ? formatTime(run.finishedAt) : "Running"} theme={theme} />
-          {run.stopReason ? <KV label="Stop reason" value={run.stopReason} theme={theme} /> : null}
+          <KV label={t("goals.worktree")} value={run.worktreePath ?? t("goals.notCreated")} theme={theme} />
+          <KV label={t("goals.baseSha")} value={run.baseSha ?? t("goals.unknown")} theme={theme} />
+          <KV label={t("goals.currentHead")} value={run.headSha ?? t("goals.unknown")} theme={theme} />
+          <KV label={t("goals.agents")} value={run.agentIds.join(", ") || t("goals.none")} theme={theme} />
+          <KV label={t("goals.started")} value={formatDateTime(run.startedAt, locale)} theme={theme} />
+          <KV label={t("goals.finished")} value={run.finishedAt ? formatDateTime(run.finishedAt, locale) : t("status.running")} theme={theme} />
+          {run.stopReason ? <KV label={t("goals.stopReason")} value={run.stopReason} theme={theme} /> : null}
         </View>
         <View style={styles.actionRow}>
-          {selectedGoal ? <Pressable accessibilityRole="button" onPress={() => onOpenGoal(selectedGoal.id)} style={styles.linkButton}><Text style={[styles.linkText, { color: theme.colors.accent }]}>Open goal</Text></Pressable> : null}
-          {selectedGoal && !["merged", "canceled", "rejected"].includes(selectedGoal.status) ? <Pressable accessibilityRole="button" disabled={action.isPending} onPress={() => action.mutate({ goalId: selectedGoal.id, action: selectedGoal.status === "paused" ? "resume" : "pause" })} style={[styles.secondaryButton, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}><Text style={[styles.linkText, { color: theme.colors.text }]}>{selectedGoal.status === "paused" ? "Resume execution" : "Pause execution"}</Text></Pressable> : null}
+          {selectedGoal ? <Pressable accessibilityRole="button" onPress={() => onOpenGoal(selectedGoal.id)} style={styles.linkButton}><Text style={[styles.linkText, { color: theme.colors.accent }]}>{t("overview.openGoal")}</Text></Pressable> : null}
+          {selectedGoal && !["merged", "canceled", "rejected"].includes(selectedGoal.status) ? <Pressable accessibilityRole="button" disabled={action.isPending} onPress={() => action.mutate({ goalId: selectedGoal.id, action: selectedGoal.status === "paused" ? "resume" : "pause" })} style={[styles.secondaryButton, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}><Text style={[styles.linkText, { color: theme.colors.text }]}>{t(selectedGoal.status === "paused" ? "goals.resumeExecution" : "goals.pauseExecution")}</Text></Pressable> : null}
         </View>
       </View>
-      <SectionHeader title="Workflow" detail={`${run.plan.length} steps`} theme={theme} />
+      <SectionHeader title={t("goals.workflow")} detail={t("goals.stepCount", { count: run.plan.length })} theme={theme} />
       <View style={[styles.panel, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
-        {run.plan.length === 0 ? <Text style={[styles.meta, { color: theme.colors.muted, padding: 16 }]}>No structured plan recorded.</Text> : null}
+        {run.plan.length === 0 ? <Text style={[styles.meta, { color: theme.colors.muted, padding: 16 }]}>{t("goals.noPlan")}</Text> : null}
         {run.plan.map((step, index) => (
           <View key={step.id} style={[styles.step, { borderColor: theme.colors.border }]}>
             <View style={[styles.stepNode, { borderColor: theme.colors.border, backgroundColor: theme.colors.control }]}><Text style={[styles.meta, { color: theme.colors.muted }]}>{index + 1}</Text></View>
-            <View style={styles.stepCopy}><Text style={[styles.rowTitle, { color: theme.colors.text }]}>{step.title}</Text><Text style={[styles.meta, { color: theme.colors.muted }]}>{step.outcome}</Text><Text style={[styles.meta, { color: theme.colors.muted }]}>Stop: {step.stopCondition}</Text></View>
+            <View style={styles.stepCopy}><Text style={[styles.rowTitle, { color: theme.colors.text }]}>{step.title}</Text><Text style={[styles.meta, { color: theme.colors.muted }]}>{step.outcome}</Text><Text style={[styles.meta, { color: theme.colors.muted }]}>{t("goals.stopCondition", { condition: step.stopCondition })}</Text></View>
           </View>
         ))}
       </View>
-      <SectionHeader title="Run evidence" detail={`${evidence.length} records`} theme={theme} />
+      <SectionHeader title={t("goals.runEvidence")} detail={t("goals.recordCount", { count: evidence.length })} theme={theme} />
       <View style={[styles.panel, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}><GoalEvidence items={evidence} theme={theme} /></View>
     </View>
   );
 }
 
 export function EvidenceView({ data, theme, selectedGoalId }: SharedProps) {
+  const { t } = useMessages();
   const items = data.evidence.filter((item) => !selectedGoalId || item.goalId === selectedGoalId);
   const passed = items.filter((item) => item.status === "passed").length;
   const failed = items.filter((item) => item.status === "failed").length;
@@ -102,14 +111,14 @@ export function EvidenceView({ data, theme, selectedGoalId }: SharedProps) {
   return (
     <View style={styles.stack}>
       <View style={styles.statsRow}>
-        <Stat label="Passed" value={passed} color={theme.colors.success} theme={theme} />
-        <Stat label="Failed" value={failed} color={theme.colors.danger} theme={theme} />
-        <Stat label="Not run" value={notRun} color={theme.colors.warning} theme={theme} />
-        <Stat label="Required" value={items.filter((item) => item.required).length} color={theme.colors.muted} theme={theme} />
+        <Stat label={formatEvidenceStatus("passed", t)} value={passed} color={theme.colors.success} theme={theme} />
+        <Stat label={formatEvidenceStatus("failed", t)} value={failed} color={theme.colors.danger} theme={theme} />
+        <Stat label={formatEvidenceStatus("not_run", t)} value={notRun} color={theme.colors.warning} theme={theme} />
+        <Stat label={t("goals.required")} value={items.filter((item) => item.required).length} color={theme.colors.muted} theme={theme} />
       </View>
-      {blocked ? <View style={[styles.banner, { borderColor: theme.colors.warning, backgroundColor: withAlpha(theme.colors.warning, 0.1) }]}><Icon name="CircleAlert" size={18} color={theme.colors.warning} /><Text style={[styles.body, { color: theme.colors.text }]}>Merge is blocked. A required check failed or was not run.</Text></View> : null}
+      {blocked ? <View style={[styles.banner, { borderColor: theme.colors.warning, backgroundColor: withAlpha(theme.colors.warning, 0.1) }]}><Icon name="CircleAlert" size={18} color={theme.colors.warning} /><Text style={[styles.body, { color: theme.colors.text }]}>{t("goals.mergeBlocked")}</Text></View> : null}
       <View style={[styles.panel, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
-        <View style={styles.panelHead}><Text style={[styles.panelTitle, { color: theme.colors.text }]}>Acceptance evidence</Text><Text style={[styles.meta, { color: theme.colors.muted }]}>{items.length} records</Text></View>
+        <View style={styles.panelHead}><Text style={[styles.panelTitle, { color: theme.colors.text }]}>{t("goals.acceptanceEvidence")}</Text><Text style={[styles.meta, { color: theme.colors.muted }]}>{t("goals.recordCount", { count: items.length })}</Text></View>
         <GoalEvidence items={items} theme={theme} />
       </View>
     </View>
@@ -117,37 +126,42 @@ export function EvidenceView({ data, theme, selectedGoalId }: SharedProps) {
 }
 
 export function LearningView({ data, theme }: SharedProps) {
+  const { t, locale } = useMessages();
   const rsiGoals = data.goals.filter((goal) => goal.kind === "rsi").slice(0, 5);
+  const rsiStatus = data.rsiState.lastStatus ?? "idle";
   return (
     <View style={[styles.split, { flexDirection: theme ? "column" : "column" }]}>
       <View style={styles.stack}>
         <View style={[styles.panel, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
-          <View style={styles.panelHead}><View style={styles.panelCopy}><Text style={[styles.kicker, { color: theme.colors.muted }]}>Recursive self-improvement</Text><Text style={[styles.panelTitle, { color: theme.colors.text }]}>RSI loop</Text></View><StatusBadge status={data.rsiState.lastStatus ?? "idle"} theme={theme} /></View>
+          <View style={styles.panelHead}><View style={styles.panelCopy}><Text style={[styles.kicker, { color: theme.colors.muted }]}>{t("goals.recursiveSelfImprovement")}</Text><Text style={[styles.panelTitle, { color: theme.colors.text }]}>{t("overview.rsiLoop")}</Text></View><StatusBadge status={rsiStatus} label={formatRsiStatus(rsiStatus, t)} theme={theme} /></View>
           <View style={styles.panelBody}>
-            <Text style={[styles.rowTitle, { color: theme.colors.text }]}>{data.rsiState.nextScanAt ? `Next scan ${formatTime(data.rsiState.nextScanAt)}` : "No scan scheduled"}</Text>
-            <Text style={[styles.meta, { color: theme.colors.muted }]}>The next scan starts after the cooldown. No-action and failures back off instead of looping.</Text>
-            {data.rsiState.lastMergedAt ? <Text style={[styles.meta, { color: theme.colors.muted }]}>Last merged {formatTime(data.rsiState.lastMergedAt)}</Text> : null}
+            <Text style={[styles.rowTitle, { color: theme.colors.text }]}>{data.rsiState.nextScanAt ? t("overview.nextScan", { time: formatDateTime(data.rsiState.nextScanAt, locale) }) : t("overview.noScan")}</Text>
+            <Text style={[styles.meta, { color: theme.colors.muted }]}>{t("overview.rsiLoopDetail")}</Text>
+            {data.rsiState.lastMergedAt ? <Text style={[styles.meta, { color: theme.colors.muted }]}>{t("goals.lastMerged", { time: formatDateTime(data.rsiState.lastMergedAt, locale) })}</Text> : null}
           </View>
         </View>
-        <SectionHeader title="RSI history" detail={`${rsiGoals.length} recent goals`} theme={theme} />
+        <SectionHeader title={t("goals.rsiHistory")} detail={t("goals.recentGoalCount", { count: rsiGoals.length })} theme={theme} />
         <View style={[styles.panel, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
-          {rsiGoals.length === 0 ? <Text style={[styles.meta, { color: theme.colors.muted, padding: 16 }]}>No RSI goals yet.</Text> : null}
-          {rsiGoals.map((goal) => <View key={goal.id} style={[styles.row, { borderColor: theme.colors.border }]}><Text style={[styles.rowTitle, { color: theme.colors.text }]}>{goal.title}</Text><View style={styles.indexMeta}><StatusBadge status={goal.status} theme={theme} /><Text style={[styles.meta, { color: theme.colors.muted }]}>{goal.mergedAt ? formatTime(goal.mergedAt) : goal.createdAt ? formatTime(goal.createdAt) : ""}</Text></View></View>)}
+          {rsiGoals.length === 0 ? <Text style={[styles.meta, { color: theme.colors.muted, padding: 16 }]}>{t("goals.noRsiGoals")}</Text> : null}
+          {rsiGoals.map((goal) => {
+            const displayedAt = goal.mergedAt || goal.createdAt;
+            return <View key={goal.id} style={[styles.row, { borderColor: theme.colors.border }]}><Text style={[styles.rowTitle, { color: theme.colors.text }]}>{goal.title}</Text><View style={styles.indexMeta}><StatusBadge status={goal.status} theme={theme} /><Text style={[styles.meta, { color: theme.colors.muted }]}>{displayedAt ? formatDateTime(displayedAt, locale) : ""}</Text></View></View>;
+          })}
         </View>
       </View>
       <View style={styles.stack}>
-        <SectionHeader title="Nightly reports" detail={`${data.nightlyReports.length} reports`} theme={theme} />
-        {data.nightlyReports.length === 0 ? <EmptyState title="No nightly reports" detail="The nightly runner will summarize events, evidence, and lessons." theme={theme} /> : null}
+        <SectionHeader title={t("goals.nightlyReports")} detail={t("goals.reportCount", { count: data.nightlyReports.length })} theme={theme} />
+        {data.nightlyReports.length === 0 ? <EmptyState title={t("goals.noNightlyReports")} detail={t("goals.nightlyReportsDescription")} theme={theme} /> : null}
         {data.nightlyReports.slice(0, 3).map((report) => (
           <View key={report.id} style={[styles.panel, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
-            <View style={styles.panelBody}><Text style={[styles.kicker, { color: theme.colors.muted }]}>{report.dateKey}</Text><Text style={[styles.panelTitle, { color: theme.colors.text }]}>{report.summary}</Text>{report.dream ? <Text style={[styles.meta, { color: theme.colors.muted }]}>{report.dream}</Text> : null}{report.doneRight.map((item) => <Text key={item} style={[styles.meta, { color: theme.colors.success }]}>Done right: {item}</Text>)}</View>
+            <View style={styles.panelBody}><Text style={[styles.kicker, { color: theme.colors.muted }]}>{formatReportDate(report.dateKey, locale)}</Text><Text style={[styles.panelTitle, { color: theme.colors.text }]}>{report.summary}</Text>{report.dream ? <Text style={[styles.meta, { color: theme.colors.muted }]}>{report.dream}</Text> : null}{report.doneRight.map((item) => <Text key={item} style={[styles.meta, { color: theme.colors.success }]}>{t("goals.doneRight", { text: item })}</Text>)}</View>
           </View>
         ))}
-        <SectionHeader title="Lessons" detail={`${data.lessons.length} records`} theme={theme} />
-        {data.lessons.length === 0 ? <EmptyState title="No lessons yet" detail="Repeated corrections become lesson candidates after nightly review." theme={theme} /> : null}
+        <SectionHeader title={t("goals.lessons")} detail={t("goals.recordCount", { count: data.lessons.length })} theme={theme} />
+        {data.lessons.length === 0 ? <EmptyState title={t("goals.noLessons")} detail={t("goals.lessonsDescription")} theme={theme} /> : null}
         {data.lessons.slice(0, 6).map((lesson) => (
           <View key={lesson.id} style={[styles.panel, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
-            <View style={styles.panelBody}><Text style={[styles.rowTitle, { color: theme.colors.text }]}>{lesson.rule}</Text><Text style={[styles.meta, { color: theme.colors.muted }]}>{lesson.status} · seen {new Set(lesson.seenDates).size}×</Text>{lesson.reason ? <Text style={[styles.meta, { color: theme.colors.muted }]}>{lesson.reason}</Text> : null}</View>
+            <View style={styles.panelBody}><Text style={[styles.rowTitle, { color: theme.colors.text }]}>{lesson.rule}</Text><Text style={[styles.meta, { color: theme.colors.muted }]}>{t("overview.lessonSeen", { status: t(`overview.lesson.${lesson.status}`), count: new Set(lesson.seenDates).size })}</Text>{lesson.reason ? <Text style={[styles.meta, { color: theme.colors.muted }]}>{lesson.reason}</Text> : null}</View>
           </View>
         ))}
       </View>
@@ -163,9 +177,11 @@ function Stat({ label, value, color, theme }: { label: string; value: number; co
   return <View style={[styles.stat, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}><Text style={[styles.statValue, { color }]}>{value}</Text><Text style={[styles.meta, { color: theme.colors.muted }]}>{label}</Text></View>;
 }
 
-function formatTime(value: string): string {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+function formatReportDate(value: string, locale: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const date = new Date(`${value}T00:00:00Z`);
+  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value) return value;
+  return date.toLocaleDateString(locale, { timeZone: "UTC" });
 }
 
 function withAlpha(hex: string, alpha: number): string {

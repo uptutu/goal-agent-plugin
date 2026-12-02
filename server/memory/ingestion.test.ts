@@ -2,12 +2,16 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { ProjectConfig } from "../../shared/model";
+import { WorkspaceConfigSchema, type WorkspaceConfig } from "../../shared/workspace";
 import { StateStore } from "../state/store";
 import { MemoryStore } from "./store";
 import { MemoryIngestionService } from "./ingestion";
 
-const project: ProjectConfig = { id: "p1", repoPath: "/repo", defaultBranch: "main", provider: "codex/gpt-5.4", verificationProfile: "default", automationMode: "propose", nightlyTime: "03:00", timezone: "UTC", vetoWindowMinutes: 60, mergeMethod: "squash", rsiCooldownMinutes: 60 };
+const now = "2026-12-01T00:00:00.000Z";
+const workspace: WorkspaceConfig = WorkspaceConfigSchema.parse({
+  schemaVersion: 2, workspaceId: "wks_a", paseoProjectId: "paseo_1", repoPath: "/repo",
+  baseBranch: "main", boundAt: now, lastSeenAt: now, timezone: "UTC",
+});
 
 describe("memory ingestion", () => {
   it("creates evidence-backed project memory from a failed run", async () => {
@@ -15,8 +19,21 @@ describe("memory ingestion", () => {
     const store = new StateStore(root);
     const memoryStore = new MemoryStore({ projectStore: store });
     await store.write("evidence", "e1", { schemaVersion: 1, id: "e1", goalId: "g1", runId: "r1", kind: "command", label: "tests", status: "failed", required: true, createdAt: "2026-12-01T00:00:00.000Z", summary: "regression failed" });
-    const memory = await new MemoryIngestionService({ store, memoryStore, now: () => "2026-12-01T00:00:00.000Z" }).captureRun({ project, goal: { id: "g1", spec: { title: "Fix export" } } as never, runId: "r1" });
-    expect(memory).toMatchObject({ scope: "project", status: "candidate", confidence: 0.55 });
+    const memory = await new MemoryIngestionService({ store, memoryStore, now: () => "2026-12-01T00:00:00.000Z" }).captureRun({ workspace, goal: { id: "g1", spec: { title: "Fix export" } } as never, runId: "r1" });
+    expect(memory).toMatchObject({ scope: "project", workspaceId: "wks_a", status: "candidate", confidence: 0.55 });
+    expect(memory?.projectId).toBeUndefined();
+    expect(memory?.projects).toEqual(["wks_a"]);
     expect(memory?.evidenceRefs).toContain("evidence:e1");
+  });
+
+  it("captures user corrections as Workspace-owned memory", async () => {
+    const root = await mkdtemp(join(tmpdir(), "memory-ingestion-"));
+    const store = new StateStore(root);
+    const memoryStore = new MemoryStore({ projectStore: store });
+    const memory = await new MemoryIngestionService({ store, memoryStore, now: () => now }).captureCorrection({ workspace, text: "Always run typecheck" });
+    expect(memory.workspaceId).toBe("wks_a");
+    expect(memory.projectId).toBeUndefined();
+    expect(memory.projects).toEqual(["wks_a"]);
+    expect(memory.seenDates).toEqual(["2026-12-01"]);
   });
 });

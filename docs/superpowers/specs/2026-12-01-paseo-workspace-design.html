@@ -1,0 +1,794 @@
+<!DOCTYPE html>
+<!-- ==================================================================
+     LONG DOCUMENT TEMPLATE · parchment design system
+     多页 A4 白皮书/技术报告/年度总结
+     结构：封面 -> 目录 -> 执行摘要 -> 正文章节 -> 附录
+     ================================================================== -->
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>以 Paseo Workspace 为项目边界的 Goal Agent 系统设计</title>
+<meta name="author" content="Goal Agent Plugin">
+<meta name="description" content="以 Paseo Workspace 为唯一项目边界，统一 Goals、RSI、项目记忆、自动化配置与调度。">
+<meta name="keywords" content="Paseo, Workspace, Goal Agent, RSI, 系统设计, 数据迁移">
+<meta name="generator" content="Kami">
+<style>
+  /* Regular weight */
+  @font-face {
+    font-family: "TsangerJinKai02";
+    src: url("../fonts/TsangerJinKai02-W04.ttf") format("truetype"),
+       url("https://cdn.jsdelivr.net/gh/tw93/Kami@main/assets/fonts/TsangerJinKai02-W04.ttf") format("truetype");
+    font-weight: 400;
+    font-style: normal;
+  }
+
+  /* Bold weight - W05 for all bold variants */
+  @font-face {
+    font-family: "TsangerJinKai02";
+    src: url("../fonts/TsangerJinKai02-W05.ttf") format("truetype"),
+       url("https://cdn.jsdelivr.net/gh/tw93/Kami@main/assets/fonts/TsangerJinKai02-W05.ttf") format("truetype");
+    font-weight: 500;
+    font-style: normal;
+  }
+
+  @page {
+    size: A4;
+    margin: 20mm 22mm 22mm 22mm;
+    background: #f5f4ed;
+
+    @top-right {
+      content: string(section-title);
+      font-family: "TsangerJinKai02", "Source Han Serif SC",
+                   "Noto Serif CJK SC", "Songti SC", Georgia, serif;
+      font-size: 8pt;
+      color: #6b6a64;
+    }
+
+    @bottom-center {
+      content: counter(page) "  ·  以 Paseo Workspace 为项目边界的 Goal Agent 系统设计";
+      font-family: "TsangerJinKai02", "Source Han Serif SC",
+                   "Noto Serif CJK SC", "Songti SC", Georgia, serif;
+      font-size: 9pt;
+      color: #6b6a64;
+    }
+  }
+
+  @page:first {
+    @top-right { content: ""; }
+    @bottom-center { content: ""; }
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --parchment: #f5f4ed;
+    --ivory:     #faf9f5;
+    --near-black:#141413;
+    --dark-warm: #3d3d3a;
+    --olive:     #504e49;
+    --stone:     #6b6a64;
+    --brand:     #1B365D;
+    --border:    #e8e6dc;
+    --border-soft:#e5e3d8;
+    --tag-bg:    #E4ECF5;
+    --serif: "TsangerJinKai02", "Source Han Serif SC", "Source Han Serif CN", "Noto Serif CJK SC", "Noto Serif SC", "Songti SC", "STSong", "SimSun", Georgia, serif;
+    --sans: var(--serif);
+
+    --rhythm-module:  14pt;
+    --rhythm-section: 18pt;
+  }
+
+  html, body { background: var(--parchment); }
+
+  @media screen {
+    body { max-width: 210mm; margin: 0 auto; padding: 20mm 22mm 22mm 22mm; }
+  }
+
+  body {
+    color: var(--near-black);
+    font-family: var(--serif);
+    font-size: 10.5pt;
+    line-height: 1.55;
+    letter-spacing: 0.3pt;
+    widows: 3;
+    orphans: 3;
+  }
+
+  .sans {
+    font-family: var(--sans);
+  }
+
+  /* ========== COVER ========== */
+  .cover {
+    min-height: 240mm;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 40mm 0 0 0;
+    break-after: page;
+  }
+  .cover-eyebrow {
+    font-family: var(--sans);
+    font-size: 10pt;
+    color: var(--brand);
+    letter-spacing: 1.5pt;
+    text-transform: uppercase;
+    font-weight: 500;
+    margin-bottom: 18pt;
+  }
+  .cover-title {
+    font-size: 36pt;
+    font-weight: 500;
+    color: var(--near-black);
+    line-height: 1.15;
+    letter-spacing: 0.3pt;
+    margin-bottom: 16pt;
+  }
+  .cover-sub {
+    font-family: var(--sans);
+    font-size: 14pt;
+    color: var(--olive);
+    line-height: 1.5;
+    max-width: 85%;
+    margin-bottom: 30pt;
+  }
+  .cover-meta {
+    font-family: var(--sans);
+    font-size: 10pt;
+    color: var(--stone);
+    line-height: 1.5;
+  }
+  .cover-meta strong {
+    color: var(--dark-warm);
+    font-weight: 500;
+  }
+
+  /* ========== TOC（目录）========== */
+  .toc { break-after: page; }
+  .toc h2 {
+    font-size: 22pt;
+    font-weight: 500;
+    margin-bottom: var(--rhythm-module);
+  }
+  .toc-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    padding: 6pt 0;
+    border-bottom: 0.3pt dotted var(--border);
+    font-size: 11pt;
+  }
+  .toc-item:last-of-type { border-bottom: none; }
+  .toc-num {
+    color: var(--brand);
+    font-weight: 500;
+    min-width: 30pt;
+  }
+  .toc-title {
+    flex: 1;
+    color: var(--near-black);
+    padding-left: 6pt;
+    text-decoration: none;
+    /* Stays a block: WeasyPrint 70.0 resolves target-counter to 0 on a flex
+       anchor, so the page numbers below must not sit in a flex container. */
+    display: block;
+  }
+  .toc-title[href]::after {
+    content: target-counter(attr(href), page);
+    color: var(--stone);
+    font-variant-numeric: tabular-nums;
+    float: right;
+  }
+
+  /* ========== HEADINGS ========== */
+  h1 {
+    font-size: 22pt;
+    font-weight: 500;
+    line-height: 1.2;
+    margin: 0 0 10pt 0;
+    color: var(--near-black);
+    break-after: avoid;
+    string-set: section-title content();
+  }
+
+  .running-title { string-set: section-title content(); }
+
+  h2 {
+    font-size: 16pt;
+    font-weight: 500;
+    line-height: 1.25;
+    margin: 24pt 0 8pt 0;
+    color: var(--near-black);
+    break-after: avoid;
+  }
+
+  h3 {
+    font-size: 13pt;
+    font-weight: 500;
+    line-height: 1.3;
+    margin: 18pt 0 6pt 0;
+    color: var(--dark-warm);
+    break-after: avoid;
+  }
+
+  .chapter-num {
+    font-family: var(--sans);
+    font-size: 10pt;
+    color: var(--brand);
+    letter-spacing: 1pt;
+    text-transform: uppercase;
+    margin-bottom: 6pt;
+  }
+
+  /* ========== PARAGRAPHS ========== */
+  p {
+    margin: 0 0 10pt 0;
+    line-height: 1.55;
+    color: var(--near-black);
+    widows: 2;
+    orphans: 2;
+  }
+
+  .lead {
+    font-size: 12pt;
+    line-height: 1.55;
+    color: var(--dark-warm);
+    margin-bottom: var(--rhythm-module);
+  }
+
+  .hl { color: var(--brand); font-weight: 500; }
+  strong { font-weight: 500; }
+
+  /* ========== LISTS ========== */
+  ul, ol {
+    margin: 6pt 0 10pt 0;
+    padding-left: 20pt;
+    line-height: 1.55;
+  }
+  ul li::marker { color: var(--brand); }
+  ol li::marker { color: var(--brand); font-weight: 500; }
+
+  /* ========== QUOTE ========== */
+  blockquote, .quote {
+    margin: 12pt 16pt;
+    padding: 4pt 0;
+    color: var(--olive);
+    line-height: 1.55;
+    break-inside: avoid;
+  }
+  blockquote .cite, .quote .cite {
+    display: block;
+    font-size: 9pt;
+    color: var(--stone);
+    margin-top: 4pt;
+  }
+
+  /* ========== CODE ========== */
+  /* Mono first for English glyphs, then CJK fallback so Chinese comments
+     inside code/pre render correctly. A mono-only chain causes missing
+     glyphs rendered as "?" or missing-glyph boxes in WeasyPrint when the system lacks
+     a mono font with CJK coverage. */
+  code {
+    font-family: "JetBrains Mono", "SF Mono", Consolas,
+                 "TsangerJinKai02", "Source Han Serif SC",
+                 "Noto Serif CJK SC", "Songti SC", monospace;
+    font-size: 9pt;
+    background: var(--ivory);
+    padding: 1pt 4pt;
+    border-radius: 2pt;
+    color: var(--dark-warm);
+  }
+  pre {
+    font-family: "JetBrains Mono", "SF Mono", Consolas,
+                 "TsangerJinKai02", "Source Han Serif SC",
+                 "Noto Serif CJK SC", "Songti SC", monospace;
+    font-size: 9pt;
+    line-height: 1.5;
+    background: var(--ivory);
+    border-radius: 4pt;
+    padding: 10pt 14pt;
+    margin: 10pt 0;
+    white-space: pre-wrap;
+    color: var(--near-black);
+    break-inside: avoid;
+  }
+  pre code { background: transparent; padding: 0; font-size: inherit; }
+
+  /* ========== TABLE (kami-table) ========== */
+  table, .kami-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 9.5pt;
+    margin: 12pt 0;
+    break-inside: avoid;
+  }
+  table th, .kami-table th {
+    text-align: left;
+    font-weight: 500;
+    color: var(--dark-warm);
+    padding: 6pt 8pt;
+    border-bottom: 0.6pt solid var(--border);
+    background: transparent;
+  }
+  table td, .kami-table td {
+    padding: 5pt 8pt;
+    border-bottom: 0.25pt solid var(--border);
+    vertical-align: top;
+  }
+  table.compact th, .kami-table.compact th { padding: 3pt 6pt; font-size: 8pt; }
+  table.compact td, .kami-table.compact td { padding: 2.5pt 6pt; font-size: 8pt; line-height: 1.4; }
+  table.financial td:not(:first-child), .kami-table.financial td:not(:first-child) {
+    text-align: right; font-variant-numeric: tabular-nums;
+  }
+  table.financial th:not(:first-child), .kami-table.financial th:not(:first-child) { text-align: right; }
+  table.striped tbody tr:nth-child(even) td, .kami-table.striped tbody tr:nth-child(even) td {
+    background: var(--ivory);
+  }
+  table .total td, .kami-table .total td {
+    font-weight: 500; border-top: 0.6pt solid var(--border); border-bottom: none; color: var(--near-black);
+  }
+
+  /* ========== CALLOUT ========== */
+  .callout {
+    background: var(--ivory);
+    padding: 10pt 14pt;
+    border-radius: 3pt;
+    margin: 12pt 0;
+    line-height: 1.55;
+    break-inside: avoid;
+  }
+  .callout blockquote,
+  .callout .quote {
+    margin: 6pt 0;
+    color: var(--olive);
+  }
+  .callout blockquote:first-child,
+  .callout .quote:first-child { margin-top: 0; }
+  .callout blockquote:last-child,
+  .callout .quote:last-child  { margin-bottom: 0; }
+
+  .takeaway {
+    background: var(--ivory);
+    border-radius: 4pt;
+    padding: 10pt 14pt;
+    margin: 14pt 0;
+    break-inside: avoid;
+  }
+  .takeaway-label {
+    font-family: var(--sans);
+    font-size: 9pt;
+    color: var(--brand);
+    letter-spacing: 0.5pt;
+    text-transform: uppercase;
+    margin-bottom: 4pt;
+  }
+
+  /* ========== TAG ========== */
+  .tag {
+    display: inline-block;
+    background: var(--tag-bg);
+    color: var(--brand);
+    font-family: var(--sans);
+    font-size: 9pt;
+    font-weight: 500;
+    padding: 1pt 6pt;
+    border-radius: 3pt;
+    margin-right: 4pt;
+  }
+
+  /* ========== FIGURE ========== */
+  figure {
+    margin: 14pt 0;
+    break-inside: avoid;
+  }
+  figure img {
+    max-width: 100%;
+    border-radius: 4pt;
+  }
+  /* Inline diagrams (e.g. a Mermaid-sourced SVG via scripts/mermaid_normalize.py):
+     center and cap width so the figure never bleeds past the text column. */
+  figure svg {
+    display: block;
+    margin: 0 auto;
+    max-width: 78%;
+    height: auto;
+  }
+  figcaption {
+    font-family: var(--sans);
+    font-size: 9pt;
+    color: var(--stone);
+    margin-top: 6pt;
+    text-align: center;
+  }
+
+  /* ========== EXECUTIVE SUMMARY ========== */
+  .exec-summary {
+    background: var(--ivory);
+    border-radius: 6pt;
+    padding: 16pt 20pt;
+    margin: 14pt 0;
+    break-inside: avoid;
+  }
+  .exec-summary h2 {
+    margin-top: 0;
+    font-size: 13pt;
+  }
+
+  /* ========== CHAPTER BREAK ========== */
+  .chapter { break-before: page; }
+</style>
+</head>
+<body>
+
+<!-- ═════════════ COVER ═════════════ -->
+<section class="cover">
+  <div>
+    <div class="cover-eyebrow">技术设计建议稿 · 待审批</div>
+    <div class="cover-title">以 Paseo Workspace<br>为项目边界的 Goal Agent<br>系统设计</div>
+    <div class="cover-sub">让 goals、RSI、项目记忆与自动化配置归属于用户真实使用的 Paseo Workspace。</div>
+  </div>
+  <div class="cover-meta">
+    <strong>Goal Agent Plugin</strong><br>
+    版本 V0.1  ·  2026.12.01<br>
+    状态：建议稿，等待方向与设计审批
+  </div>
+</section>
+
+<!-- ═════════════ TOC ═════════════ -->
+<section class="toc">
+  <h2>目录</h2>
+  <div class="toc-item"><span class="toc-num">01</span><a class="toc-title" href="#ch-executive-summary">执行摘要</a></div>
+  <div class="toc-item"><span class="toc-num">02</span><a class="toc-title" href="#ch-background">背景、目标与非目标</a></div>
+  <div class="toc-item"><span class="toc-num">03</span><a class="toc-title" href="#ch-approaches">方案比较与推荐</a></div>
+  <div class="toc-item"><span class="toc-num">04</span><a class="toc-title" href="#ch-architecture">目标架构</a></div>
+  <div class="toc-item"><span class="toc-num">05</span><a class="toc-title" href="#ch-domain">领域模型与状态隔离</a></div>
+  <div class="toc-item"><span class="toc-num">06</span><a class="toc-title" href="#ch-lifecycle">Workspace 生命周期与 Goal 执行</a></div>
+  <div class="toc-item"><span class="toc-num">07</span><a class="toc-title" href="#ch-contract">RPC 与 UI 契约</a></div>
+  <div class="toc-item"><span class="toc-num">08</span><a class="toc-title" href="#ch-migration">数据迁移与兼容策略</a></div>
+  <div class="toc-item"><span class="toc-num">09</span><a class="toc-title" href="#ch-operations">调度、RSI、记忆与安全边界</a></div>
+  <div class="toc-item"><span class="toc-num">10</span><a class="toc-title" href="#ch-delivery">测试、分阶段实施与回滚</a></div>
+  <div class="toc-item"><span class="toc-num">11</span><a class="toc-title" href="#ch-appendix">附录</a></div>
+</section>
+
+<!-- ═════════════ Chapter 01 ═════════════ -->
+<section class="chapter" id="ch-executive-summary">
+  <div class="chapter-num">01 · Executive Summary</div>
+  <h1>执行摘要</h1>
+  <p class="lead">当前插件把项目身份、仓库路径和状态范围绑定在一份 Host 级配置上，导致 Paseo 中已经存在的 Workspace 概念没有被复用。本方案建议把 Paseo Workspace 作为唯一项目管理边界：Workspace 决定数据归属、目录来源、调度与 RSI 范围，插件只保留 Host 级状态目录和全局记忆。这样既消除重复项目概念，又保留现有 Goal 流水线的安全门禁与隔离执行。</p>
+
+  <h2>核心 Takeaways</h2>
+  <ul>
+    <li>以 Workspace 为边界：独立承载 goals、RSI、机会、项目记忆、夜报和自动化配置。</li>
+    <li>以 Paseo 为身份来源：Workspace ID、项目归属、目录和分支来自 Paseo，客户端不能自行注入仓库路径。</li>
+    <li>以 JSON 状态库为持久层：stateDir 保持 Host 级，所有业务记录增加 workspaceId，并按 Workspace 过滤。</li>
+    <li>以隔离 Worktree 为执行边界：管理 Workspace 不直接被修改，Goal 执行仍创建独立 Worktree 并记录归属。</li>
+    <li>以可恢复迁移为上线前提：旧项目按目录匹配 Workspace，未匹配数据进入人工映射。</li>
+  </ul>
+
+  <div class="takeaway">
+    <div class="takeaway-label">本文档回答的问题</div>
+    <p>Workspace 应该只做界面分组，还是成为真正的项目边界？现有 JSON 状态、调度和 RSI 如何避免串数据？旧项目如何无损迁移到 Paseo Workspace？</p>
+  </div>
+
+  <h2>建议审批项</h2>
+  <table>
+    <thead><tr><th>决策</th><th>建议</th><th>影响</th></tr></thead>
+    <tbody>
+      <tr><td>项目边界</td><td>方案 B：Workspace 唯一边界</td><td>所有业务 RPC、状态和调度增加 workspaceId</td></tr>
+      <tr><td>同仓库 Worktree</td><td>不同 Workspace 独立管理</td><td>每个 Worktree 可有自己的 Goals 与 RSI</td></tr>
+      <tr><td>执行方式</td><td>继续创建隔离子 Worktree</td><td>不直接修改所选 Workspace 目录</td></tr>
+      <tr><td>上线方式</td><td>四阶段向后兼容迁移</td><td>每阶段可独立合并，旧数据不删除</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- ═════════════ Chapter 02 ═════════════ -->
+<section class="chapter" id="ch-background">
+  <div class="chapter-num">02 · Background</div>
+  <h1>背景、目标与非目标</h1>
+  <p class="lead">问题不是页面缺少一个下拉框，而是插件仍在维护一套与 Paseo 平行的项目身份。成功标准是用户选择 Paseo Workspace 后，Goals、RSI、记忆、配置和调度都自然属于这个 Workspace，且不会串到其他目录。</p>
+
+  <h2>当前现状</h2>
+  <p>当前 Goal Agent 页面显示固定 projectId，GoalRecord 只保存插件自定义的 projectId，RSI 报告、机会、技能提案、策略建议和维护记录也使用同一项目字段。快照读取 stateDir 下的全部记录，调度器虽然遍历多个项目，却只执行 currentProject 的 Goal，因此现有实现本质上是单项目系统。</p>
+  <p>Paseo 已经提供 Workspace 的稳定 ID、项目归属、精确目录、Workspace 类型、分支和状态。官方数据模型明确要求把 workspaceId 当作不透明稳定标识符，并按精确值比较，目录访问使用 cwd。插件应复用这一身份，而不是再维护 repoPath 与 projectId 的平行映射。</p>
+
+  <h2>目标与衡量标准</h2>
+  <table>
+    <thead><tr><th>维度</th><th>当前水平</th><th>目标水平</th><th>差距</th></tr></thead>
+    <tbody>
+      <tr><td>项目身份</td><td>插件 projectId 与 Paseo 项目并存</td><td>Paseo Workspace 唯一边界</td><td>身份迁移</td></tr>
+      <tr><td>目录来源</td><td>手工填写 repoPath</td><td>从所选 Workspace 解析</td><td>需要可信 Resolver</td></tr>
+      <tr><td>Goal</td><td>只有 projectId</td><td>新增 workspaceId</td><td>Schema v2</td></tr>
+      <tr><td>RSI 范围</td><td>扫描时传入全部 Goals</td><td>只扫描同 Workspace Goals</td><td>需要作用域过滤</td></tr>
+      <tr><td>状态读取</td><td>stateDir 全局读取</td><td>按 workspaceId 读取</td><td>快照与缓存改造</td></tr>
+      <tr><td>执行配置</td><td>currentProject 单例</td><td>按 Workspace 取配置</td><td>调度改造</td></tr>
+    </tbody>
+  </table>
+
+  <h2>明确假设与非目标</h2>
+  <p>本方案假定同一仓库的不同 Paseo Worktree 是不同项目空间，各自拥有独立的 Goals 和 RSI。若希望同仓库 Worktree 共享 Goals，边界应改为 Paseo Project；当前不推荐。</p>
+  <p>非目标包括跨 Host 同步、多用户权限、自动回答权限请求、任意 Shell RPC、自动发布，以及绕过确认、验收、独立审查和固定 HEAD 合并门禁。</p>
+</section>
+
+<!-- ═════════════ Chapter 03 ═════════════ -->
+<section class="chapter" id="ch-approaches">
+  <div class="chapter-num">03 · Approaches</div>
+  <h1>方案比较与推荐</h1>
+  <p class="lead">三条可行路径分别是在旧模型上加分组标签、把 Workspace 作为完整管理边界、以及为每个 Workspace 启动独立插件实例。只有第二条既符合用户的心智模型，又能控制状态、调度和迁移复杂度。</p>
+
+  <table>
+    <thead><tr><th>方案</th><th>做法</th><th>优点</th><th>代价与结论</th></tr></thead>
+    <tbody>
+      <tr><td>A · 分组标签</td><td>只增加 workspaceId 和下拉框</td><td>改动最小</td><td>执行配置仍可能来自另一目录，否决</td></tr>
+      <tr><td>B · Workspace 边界</td><td>Workspace 决定身份、数据、配置和调度</td><td>复用 Paseo 概念，保留现有状态库</td><td>需要跨层作用域改造，推荐</td></tr>
+      <tr><td>C · 独立实例</td><td>每个 Workspace 一个插件实例或状态目录</td><td>物理隔离彻底</td><td>实例、设置、记忆和恢复复杂，否决</td></tr>
+    </tbody>
+  </table>
+
+  <h2>推荐方案 B</h2>
+  <p>方案 A 只增加 workspaceId 标签和下拉框，改动最小，但 snapshot、RSI、调度和执行配置仍可能使用另一份目录。它会把归属显示与真实执行来源分离，不解决用户提出的概念重复问题，因此否决。</p>
+  <p>方案 B 把 Workspace 作为唯一管理边界，保留现有 StateStore 作为 Host 级持久层，对所有业务记录增加 workspaceId，并让 WorkspaceResolver 从 Paseo 解析目录与项目信息。它复用现有 Goal、RSI、恢复和审计代码，只替换项目作用域，是推荐方案。</p>
+  <p>方案 C 为每个 Workspace 启动独立插件实例或状态目录，隔离彻底，但插件实例、Host 设置、全局记忆、恢复和升级都会变成多实例编排问题。当前 Paseo 插件生命周期不适合这种方式，成本远高于收益。</p>
+
+  <div class="callout">
+    <p><span class="hl">最脆弱假设：</span>Workspace 在 daemon 上始终可用且目录稳定。Workspace 归档或目录消失时只停止新执行，历史状态仍可按 workspaceId 读取；恢复同一 Workspace 后无需重建数据。</p>
+  </div>
+  <p>推荐方案 B 的最脆弱假设是 Workspace 在 daemon 上始终可用且目录稳定。为降低风险，Workspace 归档或目录消失时只停止新执行，历史状态仍可按 workspaceId 读取；恢复同一 Workspace 后无需重建数据。</p>
+</section>
+
+<!-- ═════════════ Chapter 04 ═════════════ -->
+<section class="chapter" id="ch-architecture">
+  <div class="chapter-num">04 · Architecture</div>
+  <h1>目标架构</h1>
+  <p class="lead">目标架构分为 Paseo 客户端、插件 RPC、Workspace 服务与 Paseo Daemon。WorkspaceResolver 统一验证身份和目录，所有写操作都必须携带 workspaceId。</p>
+
+  <figure>
+    <img src="assets/paseo-workspace-architecture.png" alt="Paseo Workspace 目标架构" />
+    <figcaption>图 1：Workspace 是连接 Paseo 身份、插件业务状态与执行 Worktree 的唯一边界 · architecture</figcaption>
+  </figure>
+
+  <h2>服务职责</h2>
+  <p>客户端通过 Paseo 提供的 useWorkspaces 获取当前 Host 的 Workspace 列表，并把所选 workspaceId 传给插件 RPC。服务端不接收客户端提供的 repoPath，而是通过 PaseoApi.workspaces.ref(workspaceId).refresh() 或 list 查询解析当前 Workspace。</p>
+  <p>WorkspaceRegistry 负责 Workspace 配置、默认值、暂停状态和最后一次可见时间。WorkspaceConfigService 负责创建、读取和乐观保存配置。GoalService、ProjectRsiService、MemoryStore、NightlyRunner 和 Scheduler 都改为显式接收 workspaceId 或 WorkspaceConfig。</p>
+  <p>StateStore 继续使用原子 JSON 写入，但 Workspace 配置的存储键使用 workspaceId 的 SHA-256 安全键，记录中保存完整不透明 ID。Goal、RSI、记忆、事件等记录保留原 ID 作为文件名，只增加 workspaceId 字段用于过滤。</p>
+  <p>Paseo Daemon 仍负责 Workspace、Agent 和 Worktree 生命周期。Goal 执行时，插件从所选 Workspace 的目录和基线分支创建子 Worktree，并在 WorkflowRun 中同时记录 ownerWorkspaceId 与执行 workspaceId，避免两个 Workspace 概念混淆。</p>
+</section>
+
+<!-- ═════════════ Chapter 05 ═════════════ -->
+<section class="chapter" id="ch-domain">
+  <div class="chapter-num">05 · Domain Model</div>
+  <h1>领域模型与状态隔离</h1>
+  <p class="lead">数据模型升级的核心是把 projectId 作用域替换为 workspaceId，同时保留迁移所需的旧字段。WorkspaceConfig 保存 Paseo 项目归属和运行策略，业务记录只保存归属 Workspace，执行记录额外保存子 Worktree。</p>
+
+  <h2>核心记录</h2>
+  <table>
+    <thead><tr><th>记录</th><th>关键字段</th><th>作用域</th></tr></thead>
+    <tbody>
+      <tr><td>WorkspaceConfig</td><td>workspaceId、paseoProjectId、repoPath、baseBranch、策略、paused</td><td>一个管理 Workspace 一份</td></tr>
+      <tr><td>GoalRecord v2</td><td>workspaceId、原 Goal 字段、废弃 projectId</td><td>Goal 属于一个 Workspace</td></tr>
+      <tr><td>WorkflowRun</td><td>ownerWorkspaceId、workspaceId、worktreePath</td><td>owner 是管理边界，workspaceId 是执行 Worktree</td></tr>
+      <tr><td>RSI 记录</td><td>workspaceId、report、opportunity、decision</td><td>每个 Workspace 独立 RSI</td></tr>
+      <tr><td>项目记忆</td><td>workspaceId、scope=project</td><td>只在当前 Workspace 检索</td></tr>
+      <tr><td>全局记忆</td><td>scope=global、projects 来源 Workspace</td><td>跨 Workspace，晋升需多个来源</td></tr>
+    </tbody>
+  </table>
+
+  <h2>Schema 变化</h2>
+  <p>GoalRecordSchema 升级到 schemaVersion 2，新增必填 workspaceId；原 projectId 在迁移期保留为可选废弃字段，用于回读和映射。WorkflowRun 新增 ownerWorkspaceId，现有 workspaceId 继续表示 Goal 执行创建的 Paseo Worktree。事件与锁也增加 workspaceId，用于审计和并发追踪。</p>
+  <p>RSI Report、Opportunity、SkillProposal、PolicySuggestion、MaintenanceRun、Lesson、NightlyReport 和项目 Memory 都新增 workspaceId。全局 Memory 不绑定单一 Workspace，但 projects 列表改为记录来源 Workspace，晋升仍要求至少两个不同 Workspace 和三个不同日期。</p>
+
+  <h2>配置分层</h2>
+  <p>WorkspaceConfig 建议字段包括 workspaceId、paseoProjectId、repoPath、baseBranch、provider、verificationProfile、automationMode、nightlyTime、timezone、vetoWindowMinutes、mergeMethod、rsiCooldownMinutes、rsiPolicy、paused、bindingVersion、boundAt 和 lastSeenAt。repoPath 与 paseoProjectId 是 Paseo 解析结果，不允许手工覆盖。</p>
+  <p>Host 级设置只保留 stateDir、globalMemoryDir、globalMemoryMode、trustedVerificationCommands、维护日程和用于新 Workspace 的默认值。每个 Workspace 可以覆盖自动化模式、Provider、验收配置、RSI 策略和夜审时间。</p>
+</section>
+
+<!-- ═════════════ Chapter 06 ═════════════ -->
+<section class="chapter" id="ch-lifecycle">
+  <div class="chapter-num">06 · Lifecycle ·</div>
+  <h1>Workspace 生命周期与 Goal 执行</h1>
+  <p class="lead">Workspace 选择必须先完成服务端验证和配置初始化，随后 Goal 才能创建。Goal 的澄清、规划、实施、验收、审查、PR 和合并都使用同一 Workspace 配置，但实施代码只进入隔离子 Worktree。</p>
+
+  <h2>用户流程</h2>
+  <ol>
+    <li>打开 Goal Agent，客户端读取当前 Host 的活跃 Workspace。</li>
+    <li>选择 Workspace，调用 goal-agent.workspace.select 验证身份并初始化配置。</li>
+    <li>创建 Goal，澄清 Agent 以所选 Workspace 目录为 cwd。</li>
+    <li>确认规格后，Scheduler 从该 Workspace 的 baseBranch 创建子 Worktree。</li>
+    <li>实施、验收、独立审查、PR 与合并继续沿用现有安全门禁。</li>
+    <li>切换 Workspace 时，页面、查询缓存和设置草稿全部切换到新作用域。</li>
+  </ol>
+
+  <h2>状态与降级</h2>
+  <table>
+    <thead><tr><th>状态</th><th>读取</th><th>创建 Goal</th><th>执行与 RSI</th></tr></thead>
+    <tbody>
+      <tr><td>活跃且目录可用</td><td>是</td><td>是</td><td>是</td></tr>
+      <tr><td>活跃但非 Git</td><td>是</td><td>可保留草案</td><td>代码执行阻塞，只读分析可用</td></tr>
+      <tr><td>已归档</td><td>历史只读</td><td>否</td><td>否</td></tr>
+      <tr><td>目录消失</td><td>历史只读</td><td>否</td><td>否</td></tr>
+      <tr><td>Paseo API 不可用</td><td>已持久化数据可读</td><td>否</td><td>否</td></tr>
+      <tr><td>Legacy 未映射</td><td>Legacy 视图</td><td>否</td><td>否</td></tr>
+    </tbody>
+  </table>
+
+  <p>用户打开页面后，客户端展示当前 Host 的活跃 Workspace。选择动作调用 goal-agent.workspace.select，服务端验证 Workspace 存在、未归档、目录可访问，并创建或读取 WorkspaceConfig。非 Git Workspace 可以保留 Goal 草案和 RSI 只读分析，但不能进入代码执行。</p>
+  <p>创建 Goal 时，RPC 必须同时提供 workspaceId 和原始目标。服务端确认 Goal 的 workspaceId 与所选 Workspace 一致，澄清 Agent 以该 Workspace 目录为 cwd。确认规格后，Scheduler 按 workspaceId 读取配置，并以配置中的 baseBranch 创建 goal/&lt;goalId&gt; 子 Worktree。</p>
+  <p>如果 Workspace 在执行期间被归档、目录被删除或 Paseo API 不可用，新执行立即阻塞，已有执行保留 run.workspaceId 用于恢复和审计。历史 Goal、证据、PR 和 RSI 记录不删除，页面切换为只读不可执行状态。</p>
+  <p>同一 Workspace 同时只允许一个活跃 Goal，保持现有单项目并发约束。多个 Workspace 可以各自持有独立锁，但首版继续使用全局串行执行，避免仓库、端口、数据库和验收环境冲突。</p>
+</section>
+
+<!-- ═════════════ Chapter 07 ═════════════ -->
+<section class="chapter" id="ch-contract">
+  <div class="chapter-num">07 · Contracts ·</div>
+  <h1>RPC 与 UI 契约</h1>
+  <p class="lead">所有业务 RPC 都必须显式携带 workspaceId，服务端同时校验记录归属，防止跨 Workspace 越权。UI 的查询缓存、设置草稿和错误状态也必须按 Workspace 隔离。</p>
+
+  <h2>RPC 变化</h2>
+  <table>
+    <colgroup><col style="width:34%" /><col style="width:22%" /><col style="width:44%" /></colgroup>
+    <thead><tr><th>RPC</th><th>输入</th><th>职责</th></tr></thead>
+    <tbody>
+      <tr><td>goal-agent.workspaces.list</td><td>无或过滤条件</td><td>返回 Workspace 与绑定摘要</td></tr>
+      <tr><td>goal-agent.workspace.select</td><td>workspaceId</td><td>验证、初始化配置、返回 revision</td></tr>
+      <tr><td>goal-agent.snapshot</td><td>workspaceId</td><td>返回 Workspace 完整快照</td></tr>
+      <tr><td>goal-agent.goal.create</td><td>workspaceId、rawInput、source</td><td>创建归属明确的 Goal</td></tr>
+      <tr><td>Goal 详情与动作</td><td>workspaceId、goalId、动作参数</td><td>校验 Goal 归属后执行</td></tr>
+      <tr><td>RSI 操作</td><td>workspaceId、对象 ID、决策</td><td>校验机会、记忆、技能或策略归属</td></tr>
+      <tr><td>Workspace 设置</td><td>workspaceId、revision、values</td><td>乐观保存当前 Workspace 策略</td></tr>
+      <tr><td>Legacy 映射</td><td>legacyProjectId、workspaceId、revision</td><td>显式建立旧项目到 Workspace 的映射</td></tr>
+    </tbody>
+  </table>
+
+  <h2>UI 状态</h2>
+  <p>GoalAgentScreen 与 RsiScreen 顶部增加 WorkspacePicker，查询键改为 [goal-agent, snapshot, workspaceId]。切换 Workspace 时清空当前 Goal 选择、设置草稿和临时原因输入，避免把上一个 Workspace 的操作带到下一个。</p>
+  <ul>
+    <li>无 Workspace：展示空状态，引导用户先在 Paseo 创建或打开 Workspace。</li>
+    <li>Workspace 未绑定：显示默认配置和「启用此 Workspace」动作。</li>
+    <li>Workspace 已归档或目录不可用：展示历史数据和明确阻塞原因。</li>
+    <li>Legacy 未映射：展示迁移横幅，不自动猜测归属。</li>
+    <li>Paseo 离线：保留已缓存快照，所有写操作禁用。</li>
+  </ul>
+
+  <p>新增 Workspace 列表与选择 RPC，快照输入改为 { workspaceId }。Goal 与 RSI 操作统一校验记录归属，设置拆分为 Host 运行时设置和 Workspace 设置，后者使用 revision 乐观锁，目录与 Paseo 项目字段只读。</p>
+</section>
+
+<!-- ═════════════ Chapter 08 ═════════════ -->
+<section class="chapter" id="ch-migration">
+  <div class="chapter-num">08 · Migration</div>
+  <h1>数据迁移与兼容策略</h1>
+  <p class="lead">迁移先备份，再按目录精确匹配，最后逐记录回填 workspaceId。无法唯一匹配的旧项目保留在 Legacy 视图，由用户显式映射。</p>
+
+  <h2>迁移步骤</h2>
+  <ol>
+    <li>停止调度并备份 stateDir，记录备份路径和 Schema 版本。</li>
+    <li>读取旧 ProjectConfig，通过 Paseo Workspace 列表做目录精确匹配。</li>
+    <li>唯一匹配时创建 WorkspaceConfig，并写入 legacyProjectId 到 workspaceId 的映射。</li>
+    <li>按集合逐个回填 Goal、RSI、记忆、夜审、事件和锁，重复执行保持幂等。</li>
+    <li>零匹配或多匹配记录进入 unmapped，等待用户在 Legacy 视图选择目标 Workspace。</li>
+    <li>迁移完成后重启调度，并执行双 Workspace 隔离验收。</li>
+  </ol>
+
+  <h2>匹配结果</h2>
+  <table>
+    <thead><tr><th>结果</th><th>处理</th><th>数据风险</th></tr></thead>
+    <tbody>
+      <tr><td>唯一匹配</td><td>自动映射并回填</td><td>低，仍需备份</td></tr>
+      <tr><td>零匹配</td><td>保留 Legacy，人工映射</td><td>不删除、不猜测</td></tr>
+      <tr><td>多匹配</td><td>保留 Legacy，要求选择</td><td>避免同目录多 Workspace 误绑定</td></tr>
+      <tr><td>Paseo 离线</td><td>暂停迁移，保留旧状态</td><td>不产生半迁移</td></tr>
+      <tr><td>记录损坏</td><td>停止并报告 STATE_CORRUPT</td><td>保留原文件供人工恢复</td></tr>
+    </tbody>
+  </table>
+
+  <p>升级时新增 schemaVersion 2 迁移器。对每个旧 ProjectConfig，插件通过 Paseo Workspace 列表按 repoPath 与 Workspace 目录或项目根目录做精确匹配；只有一个匹配时自动建立 WorkspaceConfig，并记录 legacyProjectId 到 workspaceId 的映射。</p>
+  <p>迁移 journal 保存在 meta/workspace-migration，包含备份路径、匹配结果、每个集合的处理数量和状态。Goal、RSI、记忆、夜审、事件和锁按映射逐个回填，重复执行不会覆盖已迁移记录。</p>
+  <p>零匹配或多匹配的旧项目进入 unmapped，保留原 projectId 和目录，不执行。UI 显示 Legacy 列表，用户通过 goal-agent.migration.mapLegacy 选择 Workspace 后重跑幂等迁移。</p>
+  <p>回滚时停止插件、恢复迁移前 stateDir 备份并加载旧版本。迁移后不直接降级，因为可能已创建子 Worktree；回滚前确认没有 pending 或 unknown 副作用。</p>
+</section>
+
+<!-- ═════════════ Chapter 09 ═════════════ -->
+<section class="chapter" id="ch-operations">
+  <div class="chapter-num">09 · Operations</div>
+  <h1>调度、RSI、记忆与安全边界</h1>
+  <p class="lead">Workspace 化之后，Scheduler、RSI 和记忆必须按 workspaceId 过滤，否则界面隔离仍然会被后台串扰。所有目录来源保持由 Paseo 解析，现有安全门禁和审计规则不降低。</p>
+
+  <h2>后台作用域</h2>
+  <table>
+    <thead><tr><th>组件</th><th>Workspace 化变化</th></tr></thead>
+    <tbody>
+      <tr><td>Scheduler</td><td>遍历 WorkspaceConfig，跳过 paused、unmapped、归档和目录不可用项</td></tr>
+      <tr><td>Goal 执行</td><td>按 goal.workspaceId 读取配置，不再使用 currentProject 单例</td></tr>
+      <tr><td>RSI Scan</td><td>只接收同 workspaceId 的 Goals，报告和机会继承归属</td></tr>
+      <tr><td>RSI Coordinator</td><td>锁、冷却、失败退避按 workspaceId 存储</td></tr>
+      <tr><td>Nightly</td><td>按 Workspace 与时区生成日报，日期幂等键包含 workspaceId</td></tr>
+      <tr><td>Memory</td><td>项目记忆按 Workspace 检索，全局记忆保留来源 Workspace</td></tr>
+    </tbody>
+  </table>
+
+  <h2>安全不变量</h2>
+  <ul>
+    <li>客户端不能提交任意 repoPath，目录只能来自 Paseo Workspace。</li>
+    <li>Workspace ID 按精确值比较，配置存储使用安全哈希键。</li>
+    <li>所有跨 Workspace RPC 校验记录归属，越权返回 NOT_FOUND 或 INVALID_INPUT。</li>
+    <li>归档 Workspace 不删除状态，恢复后继续使用原 workspaceId。</li>
+    <li>权限请求仍由用户处理，插件不自动回答。</li>
+    <li>命令继续使用 argv 与 shell:false，输出继续脱敏和截断。</li>
+  </ul>
+
+  <p>Scheduler 列出 WorkspaceConfig 而不是单一 currentProject，跳过 paused、unmapped、已归档和目录不可用的 Workspace。每个 Goal 使用自己的 WorkspaceConfig 执行，RSI 扫描只接收同一 workspaceId 的 Goals，协调器锁和冷却状态也按 workspaceId 存储。</p>
+  <p>RSI 分析以所选 Workspace 目录为项目范围，机会指纹加入 workspaceId，自动实施创建的 Goal 继承同一 workspaceId。项目记忆检索只读取当前 Workspace，全局记忆仍可跨 Workspace 检索，但注入时保留来源 Workspace 信息。</p>
+  <p>安全边界包括：客户端不能提交任意 repoPath；Workspace ID 只按精确值比较；StateStore 使用安全哈希键；所有跨 Workspace RPC 都校验归属；归档 Workspace 不删除状态；Paseo 不可用时降级为只读；权限请求仍由用户处理。</p>
+  <p>审计事件增加 workspaceId，Goal、RSI、设置和迁移动作都记录操作者、时间、原因和对象。命令继续使用 argv 与 shell:false，输出继续脱敏和截断，不新增任意 Shell RPC。</p>
+</section>
+
+<!-- ═════════════ Chapter 10 ═════════════ -->
+<section class="chapter" id="ch-delivery">
+  <div class="chapter-num">10 · Delivery</div>
+  <h1>测试、分阶段实施与回滚</h1>
+  <p class="lead">这是跨层改造，预计触及超过 8 个文件并新增 Workspace 注册、配置和迁移模块。实施应采用向后兼容的四个阶段，每阶段独立可合并，最终才移除废弃项目字段。</p>
+
+  <h2>四个独立阶段</h2>
+  <table>
+    <thead><tr><th>阶段</th><th>交付</th><th>完成后的可用状态</th></tr></thead>
+    <tbody>
+      <tr><td>阶段 1</td><td>Workspace 注册、解析、选择器、双读快照</td><td>浏览 Workspace 与已映射历史数据</td></tr>
+      <tr><td>阶段 2</td><td>Goal 全生命周期与 Scheduler 作用域化</td><td>独立创建和执行 Goal</td></tr>
+      <tr><td>阶段 3</td><td>RSI、记忆、夜审、维护和设置作用域化</td><td>独立 RSI 与项目记忆</td></tr>
+      <tr><td>阶段 4</td><td>迁移 UI、文档、真实 Paseo 验收、清理旧字段</td><td>移除旧单项目写入路径</td></tr>
+    </tbody>
+  </table>
+
+  <h2>验证矩阵</h2>
+  <table>
+    <thead><tr><th>层级</th><th>必须覆盖</th></tr></thead>
+    <tbody>
+      <tr><td>单元测试</td><td>Resolver、配置默认值、作用域过滤、不透明 ID 键、迁移映射、归属校验</td></tr>
+      <tr><td>服务测试</td><td>双 Workspace Goal 隔离、RSI 目标过滤、记忆隔离、协调器锁、夜审幂等</td></tr>
+      <tr><td>集成测试</td><td>模拟 Paseo list/ref/create、归档、目录变化、API 故障、重启恢复</td></tr>
+      <tr><td>安全回归</td><td>未确认不执行、失败验收不建 PR、权限阻塞、stale HEAD 不合并</td></tr>
+      <tr><td>人工验收</td><td>真实 Paseo 选择 Workspace、创建 Goal、RSI 扫描、切换、归档与恢复</td></tr>
+    </tbody>
+  </table>
+
+  <h2>命令与回滚</h2>
+  <pre><code class="language-bash">npm run verify
+paseo plugin ls goal-agent
+paseo plugin reload goal-agent
+paseo plugin logs goal-agent</code></pre>
+  <p>每阶段保留旧数据与兼容读取，阶段 4 才移除废弃 projectId 写入。验收覆盖双&nbsp;Workspace 隔离、<span style="white-space:nowrap">归档</span>、目录变化、API 故障、迁移歧义、重启恢复及现有安全门禁。</p>
+</section>
+
+<!-- ═════════════ Appendix ═════════════ -->
+<section class="chapter" id="ch-appendix">
+  <div class="chapter-num">11 · Appendix</div>
+  <h1>附录</h1>
+
+  <h2>A. 参考资料</h2>
+  <ul>
+    <li>仓库事实：README.md、OVERVIEW.md、docs/goal-agent-operations.md，读取于 2026-12-01。</li>
+    <li>当前数据模型：shared/model.ts:65-112，读取于 2026-12-01。</li>
+    <li>当前 RSI 数据模型：shared/rsi-model.ts:36-97，读取于 2026-12-01。</li>
+    <li>当前快照与全局读取：server/snapshot.ts:122-253，读取于 2026-12-01。</li>
+    <li>当前单项目服务装配：index.server.ts:84-345，读取于 2026-12-01。</li>
+    <li>当前调度器：server/scheduler.ts:42-73，读取于 2026-12-01。</li>
+    <li>当前 Goal 执行 Worktree：server/execution/paseo.ts:18-43，读取于 2026-12-01。</li>
+    <li>Paseo SDK 类型：node_modules/@getpaseo/client/dist/index.d.ts:78-171，版本 0.17.6。</li>
+    <li>Paseo 插件客户端能力：node_modules/@getpaseo/plugin/dist/client/contracts.d.ts:14-49，版本 0.17.6。</li>
+    <li>Paseo 官方 Workspace SDK 文档：https://github.com/getpaseo/paseo/blob/v0.17.4/public-docs/sdk/workspaces.md，读取于 2026-12-01。</li>
+    <li>Paseo 官方数据模型：https://github.com/getpaseo/paseo/blob/v0.17.4/docs/data-model.md，读取于 2026-12-01。</li>
+  </ul>
+
+  <h2>B. 术语表</h2>
+  <p><strong>Workspace</strong>：Paseo 中一个可执行工作空间，拥有稳定 ID、项目归属、目录、分支和状态。本方案把它作为项目管理边界。</p>
+  <p><strong>ownerWorkspaceId</strong>：Goal 或执行记录所属的管理 Workspace。</p>
+  <p><strong>执行 Workspace</strong>：Goal 实施时创建的隔离子 Worktree，WorkflowRun.workspaceId 表示它。</p>
+  <p><strong>Legacy 项目</strong>：迁移前由插件 projectId 和 repoPath 定义的项目，尚未匹配到 Paseo Workspace。</p>
+  <p><strong>RSI</strong>：Recursive Self-Improvement，持续分析、机会生成和受控自我改进系统。</p>
+
+  <h2>C. 待审批与未运行项</h2>
+  <p>本文件仅提供设计建议。真实 Paseo 加载、Workspace 选择、Goal 执行、RSI 扫描、归档恢复和迁移演练均为 <span class="hl">Not run</span>，待在实施阶段按验证矩阵执行。</p>
+  <p>需要用户审批的决定是：采用方案 B；同一仓库的不同 Worktree 按不同 Workspace 独立管理；Goal 执行继续使用隔离子 Worktree；按四阶段向后兼容方式实施。</p>
+</section>
+
+</body>
+</html>

@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import type { GoalAgentTheme } from "./theme";
 import { getGoalStatusMeta, goalStages, type GoalStatusTone } from "./goal-view";
+import { useMessages } from "./messages";
 
 const toneIcon: Record<GoalStatusTone, string> = {
   neutral: "Circle",
@@ -12,21 +13,23 @@ const toneIcon: Record<GoalStatusTone, string> = {
   danger: "CircleX",
 };
 
-export function StatusBadge({ status, theme }: { status: string; theme: GoalAgentTheme }) {
-  const meta = getGoalStatusMeta(status);
+export function StatusBadge({ status, label, theme }: { status: string; label?: string; theme: GoalAgentTheme }) {
+  const { t } = useMessages();
+  const meta = getGoalStatusMeta(status, t);
   const color = theme.colors[meta.tone === "neutral" ? "muted" : meta.tone];
   return (
     <View style={[styles.badge, { borderColor: theme.colors.border, backgroundColor: theme.colors.control }]}>
       <Icon name={toneIcon[meta.tone]} size={16} color={color} />
-      <Text style={[styles.badgeText, { color: theme.colors.text }]}>{meta.label}</Text>
+      <Text style={[styles.badgeText, { color: theme.colors.text }]}>{label ?? meta.label}</Text>
     </View>
   );
 }
 
 export function StageSpine({ status, theme }: { status: string; theme: GoalAgentTheme }) {
+  const { t } = useMessages();
   const current = getGoalStatusMeta(status).stage;
   return (
-    <View style={styles.spine} accessibilityLabel={`Goal stage ${current + 1} of ${goalStages.length}`}>
+    <View style={styles.spine} accessibilityLabel={t("stage.position", { current: current + 1, total: goalStages.length })}>
       {goalStages.map((stage, index) => {
         const done = index < current;
         const active = index === current;
@@ -41,7 +44,7 @@ export function StageSpine({ status, theme }: { status: string; theme: GoalAgent
             >
               {done ? <Icon name="Check" size={16} color={color} /> : <Text style={[styles.spineNumber, { color }]}>{index + 1}</Text>}
             </View>
-            <Text style={[styles.spineLabel, { color: done || active ? theme.colors.text : theme.colors.muted }]}>{stage}</Text>
+            <Text style={[styles.spineLabel, { color: done || active ? theme.colors.text : theme.colors.muted }]}>{t(`stage.${stage}`)}</Text>
           </View>
         );
       })}

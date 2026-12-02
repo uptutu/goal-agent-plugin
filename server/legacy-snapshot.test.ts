@@ -9,6 +9,9 @@ describe("legacy snapshot corruption", () => {
     const root = await mkdtemp(join(tmpdir(), "legacy-corrupt-"));
     await mkdir(join(root, "goal-runs", "run_1"), { recursive: true });
     await writeFile(join(root, "goal-runs", "run_1", "evidence.json"), "{broken");
-    expect(() => readSnapshot({ stateDir: root })).toThrow(/corrupt/i);
+    // Corruption must fail loudly even though the scoped read would have filtered this run out:
+    // silently reporting an empty history for a Workspace whose state is unreadable is worse than
+    // an error, because it looks like "nothing happened here".
+    expect(() => readSnapshot({ stateDir: root, workspaceId: "wks_a" })).toThrow(/corrupt/i);
   });
 });

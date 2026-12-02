@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { MemoryRecordSchema, type MemoryRecord } from "../../shared/rsi-model";
+import { MemoryRecordSchema, memoryOwnerId, type MemoryRecord } from "../../shared/rsi-model";
 import type { StoredEvent } from "../../shared/model";
 import { DomainError } from "../errors";
 import { StateStore } from "../state/store";
@@ -17,10 +17,11 @@ export class MemoryStore {
     return this.options.projectStore;
   }
 
-  async listProject(projectId: string): Promise<MemoryRecord[]> {
+  /** Project memory owned by an explicit Workspace; unmapped legacy records stay ownerless. */
+  async listProject(workspaceId: string): Promise<MemoryRecord[]> {
     return (await this.options.projectStore.list<MemoryRecord>("memories"))
       .map((record) => MemoryRecordSchema.parse(record))
-      .filter((record) => record.projectId === projectId && record.status !== "deleted");
+      .filter((record) => memoryOwnerId(record) === workspaceId && record.status !== "deleted");
   }
 
   async listAllProject(): Promise<MemoryRecord[]> {
@@ -71,16 +72,25 @@ export class MemoryStore {
     return record;
   }
 
-  async projectEvents(projectId: string): Promise<StoredEvent[]> {
+  async projectEvents(workspaceId: string): Promise<StoredEvent[]> {
     return (await this.options.projectStore.list<StoredEvent>("events"))
-      .filter((event) => event.details.projectId === projectId)
+      .filter((event) => event.details.workspaceId === workspaceId)
       .sort((a, b) => a.at.localeCompare(b.at));
   }
 
+  /**
+   * Content-free purge audit. `workspaceId` is the purged memory's *own* owner, so a Host-level
+   * global memory (which has none) deliberately records no owner rather than borrowing the
+   * requesting Workspace's — `details.workspaceId` is read as the event's owner by the scoped
+   * snapshot and `NightlyRunner`, so a borrowed value would file a Host-level purge into one
+   * Workspace's history. `memoryScope` states which kind was purged.
+   */
   async auditPurge(record: MemoryRecord, reason: string): Promise<void> {
+    const owner = record.scope === "global" ? undefined : record.workspaceId;
     await this.options.projectStore.appendEvent({
       schemaVersion: 1, id: randomUUID(), at: new Date().toISOString(), actor: "paseo-client",
-      action: "memory.purge", result: "purged", details: { projectId: record.projectId, memoryId: record.id },
+      action: "memory.purge", result: "purged",
+      details: { ...(owner ? { workspaceId: owner } : {}), memoryScope: record.scope, memoryId: record.id },
     });
   }
 }

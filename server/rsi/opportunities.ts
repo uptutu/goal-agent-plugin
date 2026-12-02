@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { RsiOpportunitySchema, type RsiOpportunity, type RsiOpportunityStatus } from "../../shared/rsi-model";
+import { RsiOpportunitySchema, rsiOwnerId, type RsiOpportunity, type RsiOpportunityStatus } from "../../shared/rsi-model";
 import { DomainError } from "../errors";
 import { StateStore } from "../state/store";
 
-export type NewOpportunity = Omit<RsiOpportunity, "id" | "fingerprint" | "score" | "scoreBreakdown" | "status" | "createdAt" | "updatedAt" | "revalidationRequired" | "decisionReason" | "duplicateOf" | "acceptance">;
+export type NewOpportunity = Omit<RsiOpportunity, "id" | "fingerprint" | "score" | "scoreBreakdown" | "status" | "createdAt" | "updatedAt" | "revalidationRequired" | "decisionReason" | "duplicateOf" | "acceptance" | "workspaceId"> & { workspaceId: string };
 export type OpportunityEvent =
   | { type: "triage" } | { type: "propose" } | { type: "approve"; actor: "paseo-client" | "goal-agent"; reason: string }
   | { type: "reject"; reason: string } | { type: "defer"; reason: string } | { type: "start"; goalId?: string } | { type: "verify" }
@@ -47,9 +47,11 @@ export class OpportunityService {
 
   async create(input: NewOpportunity): Promise<{ opportunity: RsiOpportunity; duplicateOf?: string }> {
     const existing = await this.options.store.list<RsiOpportunity>("opportunities");
-    const fingerprint = createHash("sha256").update(JSON.stringify([input.projectId, input.dimension, input.title.toLowerCase().trim(), [...input.paths].sort()])).digest("hex");
-    const duplicate = existing.find((item) => item.projectId === input.projectId && item.fingerprint === fingerprint)
-      ?? existing.find((item) => item.projectId === input.projectId && !["merged", "rejected", "invalid"].includes(item.status) && similarity(`${item.title} ${item.summary}`, `${input.title} ${input.summary}`) >= 0.8);
+    // Fingerprints and duplicate detection are scoped to the explicit Workspace owner. Unmapped
+    // legacy records stay ownerless and cannot suppress a Workspace's new opportunities.
+    const fingerprint = createHash("sha256").update(JSON.stringify([input.workspaceId, input.dimension, input.title.toLowerCase().trim(), [...input.paths].sort()])).digest("hex");
+    const duplicate = existing.find((item) => rsiOwnerId(item) === input.workspaceId && item.fingerprint === fingerprint)
+      ?? existing.find((item) => rsiOwnerId(item) === input.workspaceId && !["merged", "rejected", "invalid"].includes(item.status) && similarity(`${item.title} ${item.summary}`, `${input.title} ${input.summary}`) >= 0.8);
     if (duplicate) {
       const merged = RsiOpportunitySchema.parse({
         ...duplicate,
@@ -110,6 +112,7 @@ export class OpportunityService {
   }
 
   private async audit(action: string, opportunity: RsiOpportunity, actor: "paseo-client" | "goal-agent", reason?: string) {
-    await this.options.store.appendEvent({ schemaVersion: 1, id: randomUUID(), at: this.now(), actor, action, result: opportunity.status, details: { projectId: opportunity.projectId, opportunityId: opportunity.id, ...(reason ? { reason } : {}) } });
+    const owner = rsiOwnerId(opportunity);
+    await this.options.store.appendEvent({ schemaVersion: 1, id: randomUUID(), at: this.now(), actor, action, result: opportunity.status, details: { ...(owner ? { workspaceId: owner } : {}), opportunityId: opportunity.id, ...(reason ? { reason } : {}) } });
   }
 }

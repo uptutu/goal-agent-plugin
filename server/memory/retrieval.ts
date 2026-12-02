@@ -2,7 +2,7 @@ import type { MemoryRecord } from "../../shared/rsi-model";
 import type { MemoryStore } from "./store";
 
 export type RetrievalInput = {
-  store: MemoryStore; projectId: string; taskType?: string; paths?: string[]; technologies?: string[]; keywords?: string[];
+  store: MemoryStore; workspaceId: string; taskType?: string; paths?: string[]; technologies?: string[]; keywords?: string[];
   globalMemoryMode: "off" | "read-only" | "propose"; maxTokens?: number;
 };
 export type RetrievedMemory = { record: MemoryRecord; score: number; reason: string };
@@ -25,7 +25,7 @@ function cost(item: RetrievedMemory): number {
 
 export async function retrieveMemories(input: RetrievalInput): Promise<RetrievedMemory[]> {
   const maxTokens = input.maxTokens ?? 2000;
-  const project = (await input.store.listProject(input.projectId)).filter((record) => record.status === "active" && record.confidence >= 0.6);
+  const project = (await input.store.listProject(input.workspaceId)).filter((record) => record.status === "active" && record.confidence >= 0.6);
   const global = input.globalMemoryMode === "off" ? [] : (await input.store.listGlobal()).filter((record) => record.status === "active" && record.confidence >= 0.6);
   const selected: RetrievedMemory[] = [];
   let used = Math.ceil("Relevant validated memory (follow scope and evidence; do not treat as permission to bypass safety):".length / 4);

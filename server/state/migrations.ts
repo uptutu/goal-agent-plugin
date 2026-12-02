@@ -20,7 +20,7 @@ export async function migrateLegacyState(root: string): Promise<MigrationReport>
     if (await store.read("goals", id)) continue;
     const spec = legacy.spec;
     const record: GoalRecord = GoalRecordSchema.parse({
-      schemaVersion: 1, id, projectId: legacy.projectId ?? "legacy", kind: legacy.kind ?? "maintenance",
+      schemaVersion: 1, id, projectId: legacy.projectId ?? `legacy_${id}`, kind: legacy.kind ?? "maintenance",
       status: legacy.status === "pending-approval" ? "awaiting-confirmation" : legacy.status === "done" ? "merged" : legacy.status ?? "draft",
       rawInput: legacy.goalText ?? legacy.rawInput ?? spec?.goal ?? id, specRevision: legacy.spec ? 1 : 0,
       acceptance: spec?.acceptance_criteria?.map((item: { id: string; criterion: string; verification?: { command?: string } }) => ({

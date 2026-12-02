@@ -1,4 +1,5 @@
-import type { EvidenceRecord, GoalRecord, ProjectConfig, WorkflowRun } from "../../shared/model";
+import type { EvidenceRecord, GoalRecord, WorkflowRun } from "../../shared/model";
+import type { WorkspaceConfig } from "../../shared/workspace";
 import { DomainError } from "../errors";
 import { runCommand, type CommandOptions, type CommandResult } from "../security/command";
 
@@ -55,8 +56,8 @@ export function pathMatches(path: string, rule: string): boolean {
   return path === rule || path.startsWith(`${rule}/`);
 }
 
-export type CreatePrInput = { project: ProjectConfig; goal: GoalRecord; run: WorkflowRun; evidence: EvidenceRecord[]; branch: string; headSha: string };
-export type MergeInput = { project: ProjectConfig; prNumber: number; reviewedSha: string; remoteHeadSha: string; mergeMethod?: ProjectConfig["mergeMethod"] };
+export type CreatePrInput = { workspace: WorkspaceConfig; goal: GoalRecord; run: WorkflowRun; evidence: EvidenceRecord[]; branch: string; headSha: string };
+export type MergeInput = { workspace: WorkspaceConfig; prNumber: number; reviewedSha: string; remoteHeadSha: string; mergeMethod?: WorkspaceConfig["mergeMethod"] };
 
 export class GitHubDelivery {
   constructor(private options: { command?: CommandRunner } = {}) {}
@@ -65,7 +66,7 @@ export class GitHubDelivery {
   async createPr(input: CreatePrInput): Promise<{ number: number; url: string; headSha: string }> {
     const evidence = input.evidence.map((item) => `| ${item.label} | ${item.status} | ${item.observedSha ?? "—"} | ${item.reason ?? item.summary} |`).join("\n");
     const body = `## Goal ${input.goal.id}\nSpec: ${input.goal.specHash}\nRevision: ${input.goal.specRevision}\nRisk: ${input.goal.riskLevel}\n\n## Acceptance evidence\n| Check | Status | HEAD | Details |\n|---|---|---|---|\n${evidence}\n\nRequired checks not run are explicitly listed and block automatic merge.`;
-    const result = await this.command(["pr", "create", "--repo", input.project.repoPath, "--base", input.project.defaultBranch, "--head", input.branch, "--title", input.goal.spec?.title ?? input.goal.id, "--body", body]);
+    const result = await this.command(["pr", "create", "--repo", input.workspace.repoPath, "--base", input.workspace.baseBranch, "--head", input.branch, "--title", input.goal.spec?.title ?? input.goal.id, "--body", body]);
     if (result.exitCode !== 0) throw new DomainError("EFFECT_UNKNOWN", result.stderr);
     const url = result.stdout.trim().split("\n").at(-1) ?? "";
     const number = Number(url.match(/\/pull\/(\d+)/)?.[1]);
@@ -73,8 +74,8 @@ export class GitHubDelivery {
     return { number, url, headSha: input.headSha };
   }
 
-  async waitForChecks(input: { project: ProjectConfig; prNumber: number; headSha: string }): Promise<{ passed: boolean; checks: Array<{ name: string; status: string }> }> {
-    const result = await this.command(["pr", "checks", String(input.prNumber), "--repo", input.project.repoPath, "--json", "name,state"]);
+  async waitForChecks(input: { workspace: WorkspaceConfig; prNumber: number; headSha: string }): Promise<{ passed: boolean; checks: Array<{ name: string; status: string }> }> {
+    const result = await this.command(["pr", "checks", String(input.prNumber), "--repo", input.workspace.repoPath, "--json", "name,state"]);
     if (result.exitCode !== 0) return { passed: false, checks: [{ name: "gh", status: result.stderr || "unavailable" }] };
     const checks = JSON.parse(result.stdout) as Array<{ name: string; state: string }>;
     return { passed: checks.every((check) => ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(check.state.toUpperCase())), checks: checks.map((check) => ({ name: check.name, status: check.state })) };
@@ -89,9 +90,9 @@ export class GitHubDelivery {
 
   async merge(input: MergeInput): Promise<{ mergedSha: string; mergedAt: string }> {
     if (input.reviewedSha !== input.remoteHeadSha) throw new DomainError("HEAD_CHANGED", "Reviewed head changed; re-verify and re-review required");
-    const result = await this.command(["pr", "merge", String(input.prNumber), "--repo", input.project.repoPath, "--match-head-commit", input.reviewedSha, `--${input.mergeMethod ?? input.project.mergeMethod}`]);
+    const result = await this.command(["pr", "merge", String(input.prNumber), "--repo", input.workspace.repoPath, "--match-head-commit", input.reviewedSha, `--${input.mergeMethod ?? input.workspace.mergeMethod}`]);
     if (result.exitCode !== 0) throw new DomainError("EFFECT_UNKNOWN", result.stderr);
-    const confirmation = await this.command(["pr", "view", String(input.prNumber), "--repo", input.project.repoPath, "--json", "state,mergeCommit,mergedAt"]);
+    const confirmation = await this.command(["pr", "view", String(input.prNumber), "--repo", input.workspace.repoPath, "--json", "state,mergeCommit,mergedAt"]);
     if (confirmation.exitCode !== 0) throw new DomainError("EFFECT_UNKNOWN", "Merge sent but remote confirmation unavailable");
     const value = JSON.parse(confirmation.stdout) as { state: string; mergeCommit?: { oid?: string }; mergedAt?: string };
     if (value.state !== "MERGED" || !value.mergeCommit?.oid) throw new DomainError("EFFECT_UNKNOWN", "Merge not confirmed remotely");

@@ -4,16 +4,36 @@ Goal-driven workflow plugin for Paseo: clarify and confirm a goal, implement it 
 verify the exact commit, independently review it, open a PR, and merge only through explicit risk gates.
 It also persists RSI cooldowns, nightly reports, lessons, and recoverable external effects.
 
-## Project RSI and memory
+## Workspaces are the project boundary
 
-The RSI workspace continuously reviews security, performance, logic, goal progress, feature opportunities,
-architecture, and dependency health. It produces evidence-backed reports and a pre-deduplicated opportunity
-backlog. Low-risk opportunities can be auto-implemented only inside an explicit pre-authorization policy;
-new features and product decisions always require a person.
+A **Paseo Workspace** is the one project boundary. Goals, RSI reports and opportunities, project memory,
+nightly reports, lessons, and automation policy all belong to the Workspace you select in the picker at the
+top of the screen — they never mix between Workspaces. Workspace identity, directory, and base branch all come
+from Paseo; the plugin never accepts a repository path from the client.
 
-Project memory captures lessons and corrections. Global memory stores sanitized, cross-project patterns and
-requires at least two projects and three distinct dates before promotion. Weekly maintenance proposes cleanup,
-and monthly maintenance proposes skills; permanent deletion and skill/policy approval remain user actions.
+Two Paseo Worktrees over the same repository are two independent Workspaces with their own Goals and RSI. The
+plugin keeps one Host-level state directory, and every record in it records which Workspace owns it.
+
+Select a Workspace before opening a scoped screen: with no selection those screens have no history to show,
+because snapshots are Workspace-scoped. The sidebar badge is a separate Host-level aggregate of actionable
+Goals, pending proposals, and approvals. Archiving a Workspace, losing its directory, or a Paseo outage blocks
+*new* work only — history stays readable, and restoring the Workspace makes its existing state usable again.
+
+Settings are split to match: **Host settings** cover the state directory, global memory, maintenance cadence,
+and the defaults applied to newly bound Workspaces. **Workspace settings** cover that Workspace's own provider,
+automation mode, veto window, merge method, nightly time, timezone, RSI policy, and pause.
+
+## Workspace RSI and memory
+
+RSI continuously reviews security, performance, logic, goal progress, feature opportunities, architecture, and
+dependency health **within one Workspace**. It produces evidence-backed reports and a pre-deduplicated
+opportunity backlog. Low-risk opportunities can be auto-implemented only inside an explicit pre-authorization
+policy; new features and product decisions always require a person.
+
+Project memory captures lessons and corrections per Workspace. Global memory stores sanitized, cross-Workspace
+patterns and requires at least two Workspaces and three distinct dates before promotion. Weekly maintenance
+proposes cleanup, and monthly maintenance proposes skills; permanent deletion and skill/policy approval remain
+user actions.
 
 See [docs/rsi-memory-operations.md](docs/rsi-memory-operations.md) for configuration and acceptance details.
 
@@ -29,8 +49,9 @@ See [OVERVIEW.md](OVERVIEW.md) for the surface contract and
 paseo-plugin.json   manifest (id, Paseo requirement)
 index.server.ts    settings, RPC, scheduler bootstrap, Paseo/Git orchestration
 index.client.tsx   goal console and settings screen
-client/            React Native goal, evidence, learning, and settings views
+client/            React Native goal, evidence, learning, Workspace picker, and settings views
 server/            state machine, atomic store, scheduler, verification, delivery, recovery
+server/workspaces/ Workspace resolver, registry, ownership checks, and safe storage keys
 shared/            Zod domain schemas, RPC contracts, settings and snapshot schemas
 ```
 
@@ -42,14 +63,25 @@ npm run verify
 paseo plugin install /absolute/path/to/goal-agent-plugin
 ```
 
-Configure `stateDir` and `repoPath` in the Goal agent settings screen on first run, or use
-`paseo plugin settings`. `stateDir` is deliberately not defaulted to a development path. The server
+Configure **`stateDir`** in the Goal agent Host settings on first run, or use `paseo plugin settings`. It is
+deliberately not defaulted to a development path. There is nothing else to configure for identity: a project
+is a Paseo Workspace, so you pick one in the console rather than entering a repository path. The server
 initializes its store when the first plugin RPC or agent-turn hook supplies a Paseo API context; open the
 console once after installation or reload.
 
-The console supports creating goals, answering clarification, confirming specifications, pausing/resuming,
-canceling, risk decisions, execution status, evidence (`Not run` included), nightly reports, lessons, and
-operational settings. `stateDir` changes require the settings CLI and a plugin reload.
+Select a Workspace in the picker, then the console supports creating goals, answering clarification, confirming
+specifications, pausing/resuming, canceling, risk decisions, execution status, evidence (`Not run` included),
+nightly reports, lessons, and Host/Workspace settings. `stateDir` changes require the settings CLI and a plugin
+reload.
+
+## Upgrading from a single-project install
+
+On every boot the plugin backs up `stateDir` (only when something will change) and migrates legacy
+project-scoped records onto Workspaces, matching each legacy `repoPath` against a Paseo Workspace directory by
+exact path. The migration never guesses: a legacy project with zero or several matches stays unmapped, and the
+console shows a banner where you pick its Workspace explicitly. A Workspace can own only one legacy project.
+See [docs/goal-agent-operations.md](docs/goal-agent-operations.md#workspace-migration) for the backup location,
+the journal, and the known limitations.
 
 Clarification uses a single questionnaire round. Every question is derived from first principles and includes
 its decision impact, option benefits/costs/risks, a recommendation with rationale, reversibility, and a custom
@@ -59,6 +91,11 @@ scope and acceptance criteria, and explicitly confirm before the specification h
 
 ## Safety invariants
 
+- A Workspace is the project boundary: no RPC mutates a record another Workspace owns, and cross-Workspace
+  access returns `NOT_FOUND` rather than leaking existence.
+- No new Goal, scan, or execution starts in a paused, archived, missing, or unreachable Workspace; its history
+  stays readable.
+- Goal implementation always runs in a new isolated Paseo Worktree, never in the management Workspace directory.
 - No implementation starts before `clarifying → awaiting-confirmation → approved`.
 - Objective evidence is collected after the implementation commit and bound to that HEAD.
 - A required failed or `Not run` check blocks PR creation.

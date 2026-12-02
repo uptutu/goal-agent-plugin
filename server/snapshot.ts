@@ -1,7 +1,8 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
-import type { EventRow, EvidenceRow, ExecutionRow, GoalSnapshot, LessonRow, NightlyReportRow, RunSummary } from "../shared/snapshot";
+import type { EventRow, EvidenceRow, ExecutionRow, GoalSnapshot, LessonRow, NightlyReportRow, ProposalRow, RunSummary } from "../shared/snapshot";
+import type { WorkspaceSummary } from "../shared/workspace";
 import type { ClarificationMessage, ClarificationQuestionnaire, ClarificationAnswer, GoalUnderstanding } from "../shared/model";
 import { RsiPolicySchema, type MaintenanceRun, type MemoryRecord, type PolicySuggestion, type RsiOpportunity, type RsiPolicy, type RsiReport, type SkillProposal } from "../shared/rsi-model";
 import { DomainError } from "./errors";
@@ -35,6 +36,8 @@ type StoredGoal = {
   id: string;
   owner?: string | null;
   status: string;
+  /** Workspace owner; absent on a pre-migration record the Workspace migration has not mapped. */
+  workspaceId?: string;
   goalText?: string;
   source?: { kind?: string; number?: number };
   spec?: {
@@ -68,19 +71,6 @@ type StoredGoal = {
   blockedReason?: string;
   humanStopped?: boolean;
   createdAt?: string;
-};
-
-type StoredProposal = {
-  id: string;
-  owner?: string | null;
-  status: string;
-  proposal: {
-    title: string;
-    risk: string;
-    evidenceKind: string;
-    evidence: string[];
-    impact?: { surface?: string };
-  };
 };
 
 type StoredEvidence = {
@@ -119,20 +109,44 @@ function toRunSummary(evidence: StoredEvidence): RunSummary {
   };
 }
 
-export function readSnapshot(options: { stateDir?: string; globalMemoryDir?: string; rsiPolicy?: RsiPolicy } = {}): GoalSnapshot {
+/** Workspace ownership read off a raw persisted record; absent on unmapped pre-migration records. */
+type WorkspaceScoped = { workspaceId?: string };
+
+/** Per-cycle RSI state; records without `workspaceId` remain ownerless. */
+type RsiCycleRecord = WorkspaceScoped & { nextScanAt?: string; lastStatus?: string; lastMergedAt?: string };
+
+export type SnapshotOptions = {
+  stateDir?: string;
+  globalMemoryDir?: string;
+  rsiPolicy?: RsiPolicy;
+  /**
+   * Phase 4: required. Every business collection is filtered to this Workspace; there is no
+   * unscoped read. Records the Workspace migration has not mapped carry no owner and therefore
+   * appear in no Workspace's snapshot — they stay readable through the migration journal until an
+   * operator maps them.
+   */
+  workspaceId: string;
+  /** Workspace summary echoed into the snapshot for display context; null during a Paseo outage. */
+  workspace?: WorkspaceSummary | null;
+};
+
+export function readSnapshot(options: SnapshotOptions): GoalSnapshot {
   const home = goalHome(options.stateDir);
   if (!home) return {
-    home: "", projectId: "project_1", goals: [], proposals: [], runs: [], evidence: [], executions: [], lessons: [], nightlyReports: [], approvals: [], events: [],
+    home: "", workspace: options.workspace ?? null, goals: [], proposals: [], runs: [], evidence: [], executions: [], lessons: [], nightlyReports: [], approvals: [], events: [],
     rsiReports: [], opportunities: [], projectMemories: [], globalMemories: [], skillProposals: [], policySuggestions: [], maintenanceRuns: [], rsiPolicy: options.rsiPolicy ?? RsiPolicySchema.parse({}),
     rsiState: { nextScanAt: null, lastStatus: null, lastMergedAt: null },
     metrics: { builds: 0, merges: 0, proposals: 0, failedRuns: 0, averageMergeDurationMs: null, notRunChecks: 0 },
     loop: { running: false, pid: null, lastTickAt: null, lastIntakeAt: null, lastRsiAt: null, builds: 0, merges: 0, proposals: 0 }, readAt: new Date().toISOString(),
   };
 
+  const scoped = options.workspaceId;
+
   const goals = readJsonDir<StoredGoal>(join(home, "goals")).map((goal) => ({
     id: goal.id,
     owner: goal.owner ?? null,
     status: goal.status,
+    workspaceId: goal.workspaceId,
     title: goal.spec?.goal ?? goal.spec?.title ?? goal.goalText ?? goal.id,
     source: goal.source?.kind ? `${goal.source.kind}#${goal.source.number ?? "?"}` : null,
     acceptance: (goal.spec?.acceptance_criteria ?? []).map((criterion) => ({
@@ -166,18 +180,39 @@ export function readSnapshot(options: { stateDir?: string; globalMemoryDir?: str
     humanStopped: goal.humanStopped ?? false,
   }));
 
-  const proposals = readJsonDir<StoredProposal>(join(home, "proposals")).map((proposal) => ({
-    id: proposal.id,
-    owner: proposal.owner ?? null,
-    status: proposal.status,
-    title: proposal.proposal.title,
-    evidenceKind: proposal.proposal.evidenceKind,
-    surface: proposal.proposal.impact?.surface ?? "unknown",
-    risk: proposal.proposal.risk,
-    evidence: proposal.proposal.evidence ?? [],
-  }));
+  // Goals are the ownership root. Goal-owned rows (executions, evidence, legacy run evidence) join
+  // through the visible Goal ids; Workspace-owned rows (RSI reports, memories, …) filter on their
+  // own `workspaceId`; events check their recorded owner first and only then fall back to their
+  // Goal. `ExecutionRow.workspaceId` is the ephemeral Paseo agent Workspace, never a domain filter
+  // key.
+  const visibleGoals = goals.filter((goal) => goal.workspaceId === scoped);
+  const visibleGoalIds = new Set(visibleGoals.map((goal) => goal.id));
+  const goalOwnerById = new Map(goals.flatMap((goal) => goal.workspaceId ? [[goal.id, goal.workspaceId] as const] : []));
+  const ownedByVisibleGoal = <T extends { goalId?: string | null }>(rows: T[]): T[] =>
+    rows.filter((row) => row.goalId != null && visibleGoalIds.has(row.goalId));
+  const ownedByWorkspace = <T extends WorkspaceScoped>(rows: T[]): T[] =>
+    rows.filter((row) => row.workspaceId === scoped);
+  /**
+   * Event ownership matches `NightlyRunner.eventOwner`: an explicit `details.workspaceId` wins,
+   * and only an event without one falls back to the Workspace of the Goal it references. Legacy
+   * `details.projectId` is migration-only data and never claims a colliding Workspace.
+   */
+  const eventOwner = (event: EventRow): string | undefined => {
+    // Raw persisted events predate the `details` default, so read defensively.
+    const details: Record<string, unknown> = event.details ?? {};
+    const direct = details.workspaceId;
+    if (typeof direct === "string" && direct) return direct;
+    return event.goalId != null ? goalOwnerById.get(event.goalId) : undefined;
+  };
+  const ownedEvents = (rows: EventRow[]): EventRow[] =>
+    rows.filter((event) => eventOwner(event) === scoped);
 
-  const runs = readdirSyncRuns(home).map((evidence) => toRunSummary(evidence));
+  // Legacy proposals and approvals never gained a Workspace owner, so no Workspace-scoped read can
+  // claim them. They stay on disk and readable through the migration journal; the schema keeps both
+  // arrays so the contract does not change while they exist.
+  const proposals: ProposalRow[] = [];
+
+  const runs = ownedByVisibleGoal(readdirSyncRuns(home)).map((evidence) => toRunSummary(evidence));
 
   const loopStatePath = join(home, "loop", "state.json");
   const loopState = existsSync(loopStatePath)
@@ -195,28 +230,28 @@ export function readSnapshot(options: { stateDir?: string; globalMemoryDir?: str
     }
   })();
 
-  const evidence = readJsonDir<EvidenceRow>(join(home, "evidence"));
-  const executions = readJsonDir<ExecutionRow>(join(home, "runs"));
-  const lessons = readJsonDir<LessonRow>(join(home, "lessons"));
-  const nightlyReports = readJsonDir<NightlyReportRow>(join(home, "nightly"));
-  const events = readJsonDir<EventRow>(join(home, "events"));
-  const approvals = readJsonDir<unknown>(join(home, "approvals"));
-  const rsiRecords = readJsonDir<{ nextScanAt?: string; lastStatus?: string; lastMergedAt?: string }>(join(home, "rsi"));
-  const currentRsi = rsiRecords.sort((a, b) => (b.nextScanAt ?? "").localeCompare(a.nextScanAt ?? ""))[0] ?? {};
+  const evidence = ownedByVisibleGoal(readJsonDir<EvidenceRow>(join(home, "evidence")));
+  const executions = ownedByVisibleGoal(readJsonDir<ExecutionRow>(join(home, "runs")));
+  const lessons = ownedByWorkspace(readJsonDir<LessonRow & WorkspaceScoped>(join(home, "lessons")));
+  const nightlyReports = ownedByWorkspace(readJsonDir<NightlyReportRow & WorkspaceScoped>(join(home, "nightly")));
+  const events = ownedEvents(readJsonDir<EventRow>(join(home, "events")));
+  const approvals: unknown[] = [];
 
-  const projects = readJsonDir<{ id: string }>(join(home, "projects"));
-  const rsiReports = readJsonDir<RsiReport>(join(home, "rsi-reports"));
-  const opportunities = readJsonDir<RsiOpportunity>(join(home, "opportunities"));
-  const projectMemories = readJsonDir<MemoryRecord>(join(home, "memories"));
+  const rsiReports = ownedByWorkspace(readJsonDir<RsiReport & WorkspaceScoped>(join(home, "rsi-reports")));
+  const opportunities = ownedByWorkspace(readJsonDir<RsiOpportunity & WorkspaceScoped>(join(home, "opportunities")));
+  const projectMemories = ownedByWorkspace(readJsonDir<MemoryRecord & WorkspaceScoped>(join(home, "memories")));
+  // Global memory deliberately stays unscoped: it belongs to no single Workspace.
   const globalMemories = options.globalMemoryDir ? readJsonDir<MemoryRecord>(join(options.globalMemoryDir, "memories")) : [];
-  const skillProposals = readJsonDir<SkillProposal>(join(home, "skill-proposals"));
-  const policySuggestions = readJsonDir<PolicySuggestion>(join(home, "policy-suggestions"));
-  const maintenanceRuns = readJsonDir<MaintenanceRun>(join(home, "maintenance-runs"));
+  const skillProposals = ownedByWorkspace(readJsonDir<SkillProposal & WorkspaceScoped>(join(home, "skill-proposals")));
+  const policySuggestions = ownedByWorkspace(readJsonDir<PolicySuggestion & WorkspaceScoped>(join(home, "policy-suggestions")));
+  const maintenanceRuns = ownedByWorkspace(readJsonDir<MaintenanceRun & WorkspaceScoped>(join(home, "maintenance-runs")));
+
+  const rsiState = workspaceRsiState(home, scoped);
 
   return {
     home,
-    projectId: projects[0]?.id ?? "project_1",
-    goals,
+    workspace: options.workspace ?? null,
+    goals: visibleGoals,
     proposals,
     runs,
     evidence,
@@ -233,9 +268,13 @@ export function readSnapshot(options: { stateDir?: string; globalMemoryDir?: str
     policySuggestions,
     maintenanceRuns,
     rsiPolicy: options.rsiPolicy ?? RsiPolicySchema.parse({}),
-    rsiState: { nextScanAt: currentRsi.nextScanAt ?? null, lastStatus: currentRsi.lastStatus ?? null, lastMergedAt: currentRsi.lastMergedAt ?? null },
+    rsiState,
+    // Metrics come from the filtered records: the daemon-global loop counters are meaningless
+    // per Workspace, and no Workspace-owned proposals exist.
     metrics: {
-      builds: Number(loopState.builds ?? 0), merges: Number(loopState.merges ?? 0), proposals: Number(loopState.proposals ?? 0),
+      builds: executions.length,
+      merges: visibleGoals.filter((goal) => goal.mergedSha != null).length,
+      proposals: 0,
       failedRuns: executions.filter((run) => ["failed", "verification-failed", "review-failed"].includes(run.status)).length,
       averageMergeDurationMs: null, notRunChecks: evidence.filter((item) => item.status === "not_run").length,
     },
@@ -251,6 +290,17 @@ export function readSnapshot(options: { stateDir?: string; globalMemoryDir?: str
     },
     readAt: new Date().toISOString(),
   };
+}
+
+/**
+ * Workspace RSI state from the per-cycle `rsi-cycles` collection, matched only on the explicit
+ * `workspaceId`. The legacy single-project `rsi` collection and unmapped `projectId` cycles have no
+ * Workspace owner, so neither can speak for a Workspace.
+ */
+function workspaceRsiState(home: string, workspaceId: string) {
+  const cycles = readJsonDir<RsiCycleRecord>(join(home, "rsi-cycles"));
+  const cycle = cycles.find((record) => record.workspaceId === workspaceId) ?? {};
+  return { nextScanAt: cycle.nextScanAt ?? null, lastStatus: cycle.lastStatus ?? null, lastMergedAt: cycle.lastMergedAt ?? null };
 }
 
 function readdirSyncRuns(home: string): StoredEvidence[] {

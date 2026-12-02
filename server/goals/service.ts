@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { GoalRecordSchema, type ClarificationAnswer, type GoalRecord, type GoalSpec, type GoalUnderstanding, type StoredEvent } from "../../shared/model";
+import { GoalRecordSchema, type ClarificationAnswer, type GoalRecord, type GoalSource, type GoalSpec, type GoalUnderstanding, type StoredEvent } from "../../shared/model";
 import { DomainError } from "../errors";
 import { StateStore } from "../state/store";
 import { transitionGoal } from "./lifecycle";
 
-export type CreateGoalInput = { projectId: string; rawInput: string; source?: { kind: "manual" | "issue" | "document"; url?: string } };
+export type CreateGoalInput = { workspaceId: string; rawInput: string; source?: GoalSource };
 export type GoalServiceOptions = { store: StateStore; clock?: () => string; id?: () => string };
 
 export class GoalService {
@@ -22,21 +22,31 @@ export class GoalService {
     await this.store.appendEvent({ schemaVersion: 1, id: randomUUID(), at: this.clock(), actor, action, goalId, result, details });
   }
 
-  async get(goalId: string): Promise<GoalRecord> {
+  async get(goalId: string, expectedWorkspaceId?: string): Promise<GoalRecord> {
     const goal = await this.store.read<GoalRecord>("goals", goalId);
     if (!goal) throw new DomainError("NOT_FOUND", `Goal not found: ${goalId}`);
-    return GoalRecordSchema.parse(goal);
+    const parsed = GoalRecordSchema.parse(goal);
+    // Cross-Workspace reads fail as NOT_FOUND so existence never leaks across Workspaces.
+    if (expectedWorkspaceId !== undefined && parsed.workspaceId !== expectedWorkspaceId) throw new DomainError("NOT_FOUND", `Goal not found: ${goalId}`);
+    return parsed;
   }
 
-  async list(): Promise<GoalRecord[]> {
-    return (await this.store.list<GoalRecord>("goals")).map((goal) => GoalRecordSchema.parse(goal));
+  /**
+   * Goals in one Workspace, or — with no argument — every stored Goal including unmapped
+   * pre-migration records. The unscoped form is for callers that scope downstream themselves (the
+   * RSI scan filters on `goalOwnerId`) and for the migration; it is not a user-facing read, because
+   * every user-facing surface goes through the Workspace-scoped snapshot.
+   */
+  async list(workspaceId?: string): Promise<GoalRecord[]> {
+    const goals = (await this.store.list<GoalRecord>("goals")).map((goal) => GoalRecordSchema.parse(goal));
+    return workspaceId === undefined ? goals : goals.filter((goal) => goal.workspaceId === workspaceId);
   }
 
   async create(input: CreateGoalInput, actor: StoredEvent["actor"] = "paseo-client"): Promise<GoalRecord> {
-    if (!input.projectId.trim() || !input.rawInput.trim()) throw new DomainError("INVALID_INPUT", "Project and goal text are required");
+    if (!input.workspaceId.trim() || !input.rawInput.trim()) throw new DomainError("INVALID_INPUT", "Workspace and goal text are required");
     const id = this.id();
     const goal = GoalRecordSchema.parse({
-      schemaVersion: 1, id, projectId: input.projectId, source: input.source ?? { kind: "manual" },
+      schemaVersion: 2, id, workspaceId: input.workspaceId, source: input.source ?? { kind: "manual" },
       status: "clarifying", rawInput: input.rawInput, specRevision: 0, createdAt: this.clock(),
       clarificationMessages: [{ id: randomUUID(), role: "user", text: input.rawInput, at: this.clock(), specRevision: 0 }],
     });

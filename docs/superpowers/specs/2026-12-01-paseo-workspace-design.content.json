@@ -1,0 +1,155 @@
+{
+  "type": "long-doc",
+  "lang": "cn",
+  "brief": {
+    "audience": "Goal Agent Plugin 的维护者与使用者",
+    "job": "审批以 Paseo Workspace 为项目边界的完整系统设计，并决定是否进入实施计划",
+    "template": "long-doc",
+    "formats": ["html", "pdf"],
+    "page_target": 13,
+    "narrative": "先确认问题与边界，再比较方案，随后给出架构、数据模型、RPC/UI、迁移、安全与实施路径",
+    "required_facts": [
+      "当前插件是单项目、stateDir 全局读取",
+      "Paseo Workspace 提供稳定 ID、项目归属、目录和分支",
+      "Goal 与 RSI 应归属于所选 Workspace",
+      "同一仓库的不同 Worktree 按不同 Workspace 处理",
+      "Goal 执行仍使用隔离 Worktree",
+      "stateDir 与全局记忆保持 Host 级",
+      "迁移必须保留旧数据且可恢复",
+      "不新增任意 Shell RPC"
+    ],
+    "required_assets": ["assets/paseo-workspace-architecture.png"],
+    "acceptance_checks": [
+      "推荐方案明确且列出被否决方案",
+      "数据模型、RPC、UI、调度、RSI、记忆和迁移均有具体契约",
+      "每个阶段可独立合并且系统可用",
+      "列出测试、人工验收、回滚和未运行项",
+      "所有技术事实有仓库或官方文档来源"
+    ],
+    "preserve": ["现有安全门禁", "证据与 HEAD 绑定", "权限请求阻塞", "状态原子写入", "全局记忆跨项目晋升规则"],
+    "explicit_deviations": ["按用户要求输出 HTML 与 PDF，而不是 Markdown 设计文档"]
+  },
+  "content": {
+    "title": "以 Paseo Workspace 为项目边界的 Goal Agent 系统设计",
+    "subtitle": "让 goals、RSI、项目记忆与自动化配置归属于用户真实使用的 Paseo Workspace",
+    "author": "Goal Agent Plugin",
+    "date": "2026.12.01",
+    "summary": {
+      "claim": "当前插件把项目身份、仓库路径和状态范围绑定在一份 Host 级配置上，导致 Paseo 中已经存在的 Workspace 概念没有被复用。本方案建议把 Paseo Workspace 作为唯一项目管理边界：Workspace 决定数据归属、目录来源、调度与 RSI 范围，插件只保留 Host 级状态目录和全局记忆。这样既消除重复项目概念，又保留现有 Goal 流水线的安全门禁与隔离执行。",
+      "takeaways": [
+        "以 Workspace 为边界：独立承载 goals、RSI、机会、项目记忆、夜报和自动化配置。",
+        "以 Paseo 为身份来源：Workspace ID、项目归属、目录和分支来自 Paseo，客户端不能自行注入仓库路径。",
+        "以 JSON 状态库为持久层：stateDir 保持 Host 级，所有业务记录增加 workspaceId，并按 Workspace 过滤。",
+        "以隔离 Worktree 为执行边界：管理 Workspace 不直接被修改，Goal 执行仍创建独立 Worktree 并记录归属。",
+        "以可恢复迁移为上线前提：旧项目按目录匹配 Workspace，未匹配数据进入人工映射。"
+      ]
+    },
+    "chapters": [
+      {
+        "title": "背景、目标与非目标",
+        "claim": "问题不是页面缺少一个下拉框，而是插件仍在维护一套与 Paseo 平行的项目身份。成功标准是用户选择 Paseo Workspace 后，Goals、RSI、记忆、配置和调度都自然属于这个 Workspace，且不会串到其他目录。",
+        "paragraphs": [
+          "当前 Goal Agent 页面显示固定 projectId，GoalRecord 只保存插件自定义的 projectId，RSI 报告、机会、技能提案、策略建议和维护记录也使用同一项目字段。快照读取 stateDir 下的全部记录，调度器虽然遍历多个项目，却只执行 currentProject 的 Goal，因此现有实现本质上是单项目系统。",
+          "Paseo 已经提供 Workspace 的稳定 ID、项目归属、精确目录、Workspace 类型、分支和状态。官方数据模型明确要求把 workspaceId 当作不透明稳定标识符，并按精确值比较，目录访问使用 cwd。插件应复用这一身份，而不是再维护 repoPath 与 projectId 的平行映射。",
+          "本方案假定同一仓库的不同 Paseo Worktree 是不同项目空间，各自拥有独立的 Goals 和 RSI。若希望同仓库 Worktree 共享 Goals，边界应改为 Paseo Project；当前不推荐。",
+          "非目标包括跨 Host 同步、多用户权限、自动回答权限请求、任意 Shell RPC、自动发布，以及绕过确认、验收、独立审查和固定 HEAD 合并门禁。"
+        ]
+      },
+      {
+        "title": "方案比较与推荐",
+        "claim": "三条可行路径分别是在旧模型上加分组标签、把 Workspace 作为完整管理边界、以及为每个 Workspace 启动独立插件实例。只有第二条既符合用户的心智模型，又能控制状态、调度和迁移复杂度。",
+        "paragraphs": [
+          "方案 A 只增加 workspaceId 标签和下拉框，改动最小，但 snapshot、RSI、调度和执行配置仍可能使用另一份目录。它会把归属显示与真实执行来源分离，不解决用户提出的概念重复问题，因此否决。",
+          "方案 B 把 Workspace 作为唯一管理边界，保留现有 StateStore 作为 Host 级持久层，对所有业务记录增加 workspaceId，并让 WorkspaceResolver 从 Paseo 解析目录与项目信息。它复用现有 Goal、RSI、恢复和审计代码，只替换项目作用域，是推荐方案。",
+          "方案 C 为每个 Workspace 启动独立插件实例或状态目录，隔离彻底，但插件实例、Host 设置、全局记忆、恢复和升级都会变成多实例编排问题。当前 Paseo 插件生命周期不适合这种方式，成本远高于收益。",
+          "推荐方案 B 的最脆弱假设是 Workspace 在 daemon 上始终可用且目录稳定。为降低风险，Workspace 归档或目录消失时只停止新执行，历史状态仍可按 workspaceId 读取；恢复同一 Workspace 后无需重建数据。"
+        ]
+      },
+      {
+        "title": "目标架构",
+        "claim": "目标架构分为 Paseo 客户端、插件 RPC、Workspace 服务与 Paseo Daemon。WorkspaceResolver 统一验证身份和目录，所有写操作都必须携带 workspaceId。",
+        "paragraphs": [
+          "客户端通过 Paseo 提供的 useWorkspaces 获取当前 Host 的 Workspace 列表，并把所选 workspaceId 传给插件 RPC。服务端不接收客户端提供的 repoPath，而是通过 PaseoApi.workspaces.ref(workspaceId).refresh() 或 list 查询解析当前 Workspace。",
+          "WorkspaceRegistry 负责 Workspace 配置、默认值、暂停状态和最后一次可见时间；WorkspaceConfigService 负责创建、读取和乐观保存配置。GoalService、ProjectRsiService、MemoryStore、NightlyRunner 和 Scheduler 都改为显式接收 workspaceId 或 WorkspaceConfig。",
+          "StateStore 继续使用原子 JSON 写入，但 Workspace 配置的存储键使用 workspaceId 的 SHA-256 安全键，记录中保存完整不透明 ID。Goal、RSI、记忆、事件等记录保留原 ID 作为文件名，只增加 workspaceId 字段用于过滤。",
+          "Paseo Daemon 仍负责 Workspace、Agent 和 Worktree 生命周期。Goal 执行时，插件从所选 Workspace 的目录和基线分支创建子 Worktree，并在 WorkflowRun 中同时记录 ownerWorkspaceId 与执行 workspaceId，避免两个 Workspace 概念混淆。"
+        ],
+        "figure": {
+          "kind": "architecture",
+          "caption": "图 1：Workspace 是连接 Paseo 身份、插件业务状态与执行 Worktree 的唯一边界"
+        }
+      },
+      {
+        "title": "领域模型与状态隔离",
+        "claim": "数据模型升级的核心是把 projectId 作用域替换为 workspaceId，同时保留迁移所需的旧字段。WorkspaceConfig 保存 Paseo 项目归属和运行策略，业务记录只保存归属 Workspace，执行记录额外保存子 Worktree。",
+        "paragraphs": [
+          "GoalRecordSchema 升级到 schemaVersion 2，新增必填 workspaceId；原 projectId 在迁移期保留为可选废弃字段，用于回读和映射。WorkflowRun 新增 ownerWorkspaceId，现有 workspaceId 继续表示 Goal 执行创建的 Paseo Worktree。",
+          "RSI Report、Opportunity、SkillProposal、PolicySuggestion、MaintenanceRun、Lesson、NightlyReport 和项目 Memory 都新增 workspaceId。全局 Memory 不绑定单一 Workspace，但 projects 列表改为记录来源 Workspace，晋升仍要求至少两个不同 Workspace 和三个不同日期。",
+          "WorkspaceConfig 建议字段包括 workspaceId、paseoProjectId、repoPath、baseBranch、provider、verificationProfile、automationMode、nightlyTime、timezone、vetoWindowMinutes、mergeMethod、rsiCooldownMinutes、rsiPolicy、paused、bindingVersion、boundAt 和 lastSeenAt。repoPath 与 paseoProjectId 是 Paseo 解析结果，不允许手工覆盖。",
+          "Host 级设置只保留 stateDir、globalMemoryDir、globalMemoryMode、trustedVerificationCommands、维护日程和用于新 Workspace 的默认值。每个 Workspace 可以覆盖自动化模式、Provider、验收配置、RSI 策略和夜审时间。"
+        ]
+      },
+      {
+        "title": "Workspace 生命周期与 Goal 执行",
+        "claim": "Workspace 选择必须先完成服务端验证和配置初始化，随后 Goal 才能创建。Goal 的澄清、规划、实施、验收、审查、PR 和合并都使用同一 Workspace 配置，但实施代码只进入隔离子 Worktree。",
+        "paragraphs": [
+          "用户打开页面后，客户端展示当前 Host 的活跃 Workspace。选择动作调用 goal-agent.workspace.select，服务端验证 Workspace 存在、未归档、目录可访问，并创建或读取 WorkspaceConfig。非 Git Workspace 可以保留 Goal 草案和 RSI 只读分析，但不能进入代码执行。",
+          "创建 Goal 时，RPC 必须同时提供 workspaceId 和原始目标。服务端确认 Goal 的 workspaceId 与所选 Workspace 一致，澄清 Agent 以该 Workspace 目录为 cwd。确认规格后，Scheduler 按 workspaceId 读取配置，并以配置中的 baseBranch 创建 goal/<goalId> 子 Worktree。",
+          "如果 Workspace 在执行期间被归档、目录被删除或 Paseo API 不可用，新执行立即阻塞，已有执行保留 run.workspaceId 用于恢复和审计。历史 Goal、证据、PR 和 RSI 记录不删除，页面切换为只读不可执行状态。",
+          "同一 Workspace 同时只允许一个活跃 Goal，保持现有单项目并发约束。多个 Workspace 可以各自持有独立锁，但首版继续使用全局串行执行，避免仓库、端口、数据库和验收环境冲突。"
+        ]
+      },
+      {
+        "title": "RPC 与 UI 契约",
+        "claim": "所有业务 RPC 都必须显式携带 workspaceId，服务端同时校验记录归属，防止跨 Workspace 越权。UI 的查询缓存、设置草稿和错误状态也必须按 Workspace 隔离。",
+        "paragraphs": [
+          "新增 Workspace 列表与选择 RPC，快照输入改为 { workspaceId }。Goal 与 RSI 操作统一校验记录归属，设置拆分为 Host 运行时设置和 Workspace 设置，后者使用 revision 乐观锁，目录与 Paseo 项目字段只读。",
+          "GoalAgentScreen 与 RsiScreen 顶部增加 WorkspacePicker，查询键改为 [goal-agent, snapshot, workspaceId]。切换 Workspace 时清空当前 Goal 选择、设置草稿和临时原因输入，避免把上一个 Workspace 的操作带到下一个。"
+        ]
+      },
+      {
+        "title": "数据迁移与兼容策略",
+        "claim": "迁移先备份，再按目录精确匹配，最后逐记录回填 workspaceId。无法唯一匹配的旧项目保留在 Legacy 视图，由用户显式映射。",
+        "paragraphs": [
+          "升级时新增 schemaVersion 2 迁移器。对每个旧 ProjectConfig，插件通过 Paseo Workspace 列表按 repoPath 与 Workspace 目录或项目根目录做精确匹配；只有一个匹配时自动建立 WorkspaceConfig，并记录 legacyProjectId 到 workspaceId 的映射。",
+          "迁移 journal 保存在 meta/workspace-migration，包含备份路径、匹配结果、每个集合的处理数量和状态。Goal、RSI、记忆、夜审、事件和锁按映射逐个回填，重复执行不会覆盖已迁移记录。",
+          "零匹配或多匹配的旧项目进入 unmapped，保留原 projectId 和目录，不执行。UI 显示 Legacy 列表，用户通过 goal-agent.migration.mapLegacy 选择 Workspace 后重跑幂等迁移。",
+          "回滚时停止插件、恢复迁移前 stateDir 备份并加载旧版本。迁移后不直接降级，因为可能已创建子 Worktree；回滚前确认没有 pending 或 unknown 副作用。"
+        ]
+      },
+      {
+        "title": "调度、RSI、记忆与安全边界",
+        "claim": "Workspace 化之后，Scheduler、RSI 和记忆必须按 workspaceId 过滤，否则界面隔离仍然会被后台串扰。所有目录来源保持由 Paseo 解析，现有安全门禁和审计规则不降低。",
+        "paragraphs": [
+          "Scheduler 列出 WorkspaceConfig 而不是单一 currentProject，跳过 paused、unmapped、已归档和目录不可用的 Workspace。每个 Goal 使用自己的 WorkspaceConfig 执行，RSI 扫描只接收同一 workspaceId 的 Goals，协调器锁和冷却状态也按 workspaceId 存储。",
+          "RSI 分析以所选 Workspace 目录为项目范围，机会指纹加入 workspaceId，自动实施创建的 Goal 继承同一 workspaceId。项目记忆检索只读取当前 Workspace，全局记忆仍可跨 Workspace 检索，但注入时保留来源 Workspace 信息。",
+          "安全边界包括：客户端不能提交任意 repoPath；Workspace ID 只按精确值比较；StateStore 使用安全哈希键；所有跨 Workspace RPC 都校验归属；归档 Workspace 不删除状态；Paseo 不可用时降级为只读；权限请求仍由用户处理。",
+          "审计事件增加 workspaceId，Goal、RSI、设置和迁移动作都记录操作者、时间、原因和对象。命令继续使用 argv 与 shell:false，输出继续脱敏和截断，不新增任意 Shell RPC。"
+        ]
+      },
+      {
+        "title": "测试、分阶段实施与回滚",
+        "claim": "这是跨层改造，预计触及超过 8 个文件并新增 Workspace 注册、配置和迁移模块。实施应采用向后兼容的四个阶段，每阶段独立可合并，最终才移除废弃项目字段。",
+        "paragraphs": [
+          "Phase 1 增加 WorkspaceRegistry、WorkspaceResolver、WorkspacePicker 和双读快照，schemaVersion 2 字段暂可选，旧行为保持不变。交付后用户可以浏览 Workspace 和已映射历史数据，但新 Goal 仍可走旧路径。",
+          "Phase 2 把 Goal 创建、澄清、确认、动作、执行和 Scheduler 切换到 workspaceId，并让 WorkflowRun 记录 ownerWorkspaceId。交付后每个 Workspace 可以独立创建和执行 Goal，旧项目通过兼容映射继续工作。",
+          "Phase 3 把 RSI、机会、记忆、夜审、维护、协调器和设置切换到 Workspace 作用域。交付后每个 Workspace 拥有独立 RSI 循环、项目记忆和自动化策略，跨 Workspace 不再串数据。",
+          "Phase 4 完成自动迁移、Legacy 人工映射 UI、文档与真实 Paseo 验收，然后移除废弃 projectId 写入和旧单项目执行分支。测试必须覆盖双 Workspace 隔离、归档、目录变化、API 故障、迁移歧义、重启恢复和全部现有安全门禁。"
+        ]
+      }
+    ],
+    "references": [
+      "仓库事实：README.md、OVERVIEW.md、docs/goal-agent-operations.md，读取于 2026-12-01。",
+      "当前数据模型：shared/model.ts:65-112，读取于 2026-12-01。",
+      "当前 RSI 数据模型：shared/rsi-model.ts:36-97，读取于 2026-12-01。",
+      "当前快照与全局读取：server/snapshot.ts:122-253，读取于 2026-12-01。",
+      "当前单项目服务装配：index.server.ts:84-345，读取于 2026-12-01。",
+      "当前调度器：server/scheduler.ts:42-73，读取于 2026-12-01。",
+      "当前 Goal 执行 Worktree：server/execution/paseo.ts:18-43，读取于 2026-12-01。",
+      "Paseo SDK 类型：node_modules/@getpaseo/client/dist/index.d.ts:78-171，版本 0.17.6。",
+      "Paseo 插件客户端能力：node_modules/@getpaseo/plugin/dist/client/contracts.d.ts:14-49，版本 0.17.6。",
+      "Paseo 官方 Workspace SDK 文档：https://github.com/getpaseo/paseo/blob/v0.17.4/public-docs/sdk/workspaces.md，读取于 2026-12-01。",
+      "Paseo 官方数据模型：https://github.com/getpaseo/paseo/blob/v0.17.4/docs/data-model.md，读取于 2026-12-01。"
+    ]
+  }
+}

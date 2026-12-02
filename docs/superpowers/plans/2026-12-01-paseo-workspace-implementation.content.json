@@ -1,0 +1,104 @@
+{
+  "type": "long-doc",
+  "lang": "cn",
+  "brief": {
+    "audience": "实施 Goal Agent Workspace 改造的工程师与审查者",
+    "job": "按任务、接口、测试和验证步骤执行已批准的设计",
+    "template": "long-doc",
+    "formats": ["html", "pdf"],
+    "page_target": 27,
+    "narrative": "先锁定全局约束和审查重点，再按四个可独立合并的阶段展开任务",
+    "required_facts": [
+      "实施计划基于已批准的 Paseo Workspace 系统设计",
+      "Workspace ID 是不透明身份，状态键使用 SHA-256",
+      "Goal 执行仍创建隔离子 Worktree",
+      "所有跨 Workspace RPC 校验归属",
+      "迁移必须备份、 journal、幂等且不猜测",
+      "四个阶段独立可合并",
+      "未经用户授权不得 commit、push 或开 PR"
+    ],
+    "required_assets": [],
+    "acceptance_checks": [
+      "每个任务列出文件、接口、失败测试、实现和验证命令",
+      "Review Focus 五项都有归属测试",
+      "阶段末运行 npm run verify",
+      "真实 Paseo 验收和 Not run 规则明确",
+      "计划不含 TBD 或待定项"
+    ],
+    "preserve": ["现有安全门禁", "证据与 HEAD 绑定", "状态原子写入", "旧数据兼容读取"],
+    "explicit_deviations": ["实施计划同时保留 Markdown 源文件供执行代理使用，人类交付为 HTML 与 PDF"]
+  },
+  "content": {
+    "title": "Paseo Workspace Goal Agent 实施计划",
+    "subtitle": "四个可独立合并的阶段，十三项带测试与接口的任务",
+    "author": "Goal Agent Plugin",
+    "date": "2026.12.01",
+    "summary": {
+      "claim": "本计划把已批准的 Workspace 设计拆成可执行任务。第一阶段建立身份与选择，第二阶段改造 Goal 执行，第三阶段隔离 RSI 与记忆，第四阶段完成迁移、清理和真实 Paseo 验收。每项任务都定义文件、接口、失败测试和验证命令，且保留现有安全门禁。",
+      "takeaways": [
+        "Phase 1 交付 Workspace 身份、Registry、选择 RPC 和双读快照。",
+        "Phase 2 交付 Workspace 归属的 Goal、执行 Worktree 和调度。",
+        "Phase 3 交付独立 RSI、项目记忆、夜审、维护和设置。",
+        "Phase 4 交付备份迁移、Legacy 人工映射和真实主机验收。",
+        "所有阶段保持可回滚状态，未经授权不提交代码。"
+      ]
+    },
+    "chapters": [
+      {
+        "title": "全局约束与审查重点",
+        "claim": "实施必须先锁定身份、目录、并发、迁移和安全边界。五项审查重点覆盖同目录多 Workspace、归档、跨 Workspace 越权、迁移歧义以及不透明 ID 与 Paseo 故障。",
+        "paragraphs": [
+          "Workspace ID 只按精确值比较，状态文件使用 SHA-256 安全键。管理 Workspace 的目录来自 Paseo，Goal 实施仍进入新的隔离子 Worktree。",
+          "所有跨 Workspace RPC 都要校验记录归属，越权对象返回 NOT_FOUND 或 INVALID_INPUT。Paseo 不可用时保留持久化读取，归档或目录丢失时停止新执行但不删除历史。",
+          "迁移先备份，再按目录精确匹配，journal 写入 meta/workspace-migration。零匹配或多匹配不猜测，进入 Legacy 人工映射，并保留完整回滚路径。"
+        ]
+      },
+      {
+        "title": "Phase 1：身份、选择与双读快照",
+        "claim": "第一阶段建立 Workspace 模型、Resolver、Registry、选择 RPC 和选择器，同时保留旧行为。完成后可浏览 Workspace 与已映射历史数据。",
+        "paragraphs": [
+          "Task 1 定义 WorkspaceSummary、WorkspaceConfig、WorkspaceDefaults、WorkspaceSettings 和安全存储键。Task 2 实现分页解析、归档降级和同目录多 Workspace 隔离。",
+          "Task 3 增加 list/select RPC。Task 4 增加 WorkspacePicker、按 Workspace 的查询键和双读快照，同时保留无 workspaceId 的旧全局读取。"
+        ]
+      },
+      {
+        "title": "Phase 2：Goal 归属与执行",
+        "claim": "第二阶段让 Goal 创建、澄清、确认、执行和调度都使用所属 Workspace 的配置。执行记录同时保存 ownerWorkspaceId 与子 Worktree ID。",
+        "paragraphs": [
+          "Task 5 升级 GoalRecord 并让 GoalService 支持 workspaceId。Task 6 给所有 Goal RPC 增加 Workspace 归属校验。",
+          "Task 7 让 Executor、Pipeline、Delivery 和 Policy 使用 WorkspaceConfig。Task 8 让 Scheduler 按 Workspace 取配置、跳过暂停或不可用项，并保持全局串行执行。"
+        ]
+      },
+      {
+        "title": "Phase 3：RSI、记忆与设置隔离",
+        "claim": "第三阶段把 RSI、机会、项目记忆、夜审、维护和设置全部收敛到 Workspace 作用域。全局记忆仍跨 Workspace，但必须记录来源 Workspace。",
+        "paragraphs": [
+          "Task 9 改造 RSI Schema、Analysis、Opportunity、Coordinator 和自动实施 handoff。Task 10 改造 MemoryStore、检索、晋升、Nightly 和 Maintenance。",
+          "Task 11 给 RSI RPC 和设置 RPC 增加 Workspace 上下文，校验对象归属，并同步更新 RSI、Goal 和设置页面的查询与 mutation。"
+        ]
+      },
+      {
+        "title": "Phase 4：迁移、清理与验收",
+        "claim": "第四阶段完成备份迁移、Legacy 人工映射、旧写入路径清理和真实 Paseo 验收。只有这一阶段才移除废弃 projectId 写入。",
+        "paragraphs": [
+          "Task 12 实现幂等迁移 journal、精确目录匹配、全集合回填和人工映射 RPC。Task 13 强制快照携带 workspaceId，更新文档并执行真实主机验收。",
+          "每阶段结束运行 npm run verify。无法执行的 真实 Paseo 检查必须标记 Not run，并说明具体原因、未覆盖范围、后续验证责任人和计划补验时间。"
+        ]
+      },
+      {
+        "title": "执行交接",
+        "claim": "计划完成后由用户选择执行方式。Subagent-driven 适合任务接口紧密、需要逐项独立审查的改造；Native 适合在同一会话内快速推进并在最后做一次整分支审查。",
+        "paragraphs": [
+          "推荐 Subagent-driven，因为本计划跨越 Shared、Server、Client、状态迁移和真实 Paseo 验收，且每个任务都有明确接口与独立测试门禁。",
+          "无论选择哪种执行方式，都不自动 commit、push 或开 PR。只有用户明确授权后才执行这些外部动作，并保留完整验证记录、审查结论、未运行项清单和完整回滚说明。"
+        ]
+      }
+    ],
+    "references": [
+      "已批准设计：docs/superpowers/specs/2026-12-01-paseo-workspace-design.html",
+      "Markdown 实施源：docs/superpowers/plans/2026-12-01-paseo-workspace-implementation.md",
+      "当前仓库验证命令：npm run verify",
+      "Paseo 最低版本：>=0.17.6"
+    ]
+  }
+}
