@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { PaseoApi } from "./server/paseo-types";
-import type { PluginServerContext } from "@getpaseo/plugin/server";
+import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import type { GoalRecord, GoalSpec, WorkflowRun } from "./shared/model";
 import { stateSettings } from "./shared/settings";
 import { goalSnapshotRpc } from "./shared/snapshot";
@@ -209,55 +209,28 @@ export default function contribute(server: PluginServerContext) {
     return config;
   };
 
-  /**
-   * Register-once guards (controller ruling): settings save/reload re-runs `boot()`, but RPC
-   * handlers must be registered exactly once per plugin lifetime. The handlers resolve the
-   * latest boot's services lazily, so a re-boot swaps in fresh stores without re-registering.
-   */
   let workspaceApiServices: WorkspaceApiServices | null = null;
   let rsiApiServices: RsiApiServices | null = null;
   let migrationApiServices: MigrationApiServices | null = null;
-  const registeredRpcs = new Set<string>();
-  /**
-   * Lazy service resolution for an already-registered handler. Handlers are registered before the
-   * rest of `boot()` finishes, so a call can land while the services it needs are still being
-   * built. Those calls await the boot gate instead of failing with the misleading
-   * `STATE_DIR_REQUIRED`; only a boot that genuinely never produced services — no state directory
-   * configured, or no SDK context yet — still reports that.
-   */
-  const awaitServices = async <T>(read: () => T | null): Promise<T> => {
-    const immediate = read();
-    if (immediate) return immediate;
-    bootGate.attach();
-    await bootGate.done();
-    const resolved = read();
-    if (!resolved) throw new DomainError("STATE_DIR_REQUIRED", "Configure stateDir in plugin settings");
-    return resolved;
-  };
-  /**
-   * Registration is guarded per RPC name, not per API group. If a later handler in a group throws,
-   * the next boot retries the missing names without re-registering the earlier successful ones.
-   */
-  const registerApisOnce = () => {
-    registerWorkspaceApi(server, () => awaitServices(() => workspaceApiServices), registeredRpcs);
-    registerMigrationApi(server, () => awaitServices(() => migrationApiServices), registeredRpcs);
-    registerRsiApi(server, () => awaitServices(() => rsiApiServices), registeredRpcs);
-  };
-
-  /**
-   * The boot preamble every SDK-context-bearing handler needs, in one place.
-   *
-   * Both halves are load-bearing and order-dependent. `paseo` must be captured *before* gating:
-   * `boot()` returns a successful no-op while `paseo` is null, and the gate caches that resolved
-   * promise — so a handler that gated first would wedge Workspace/RSI registration until the next
-   * settings save (the cold-daemon hazard). Gating second means the handler body only runs once
-   * boot has produced its services.
-   */
-  const gated = async (context: { paseo: PaseoApi }): Promise<void> => {
+  const bootGate = createBootGate(boot);
+  const gated = async (context: PluginHandlerContext): Promise<void> => {
     paseo ??= context.paseo;
     bootGate.attach();
     await bootGate.done();
   };
+
+  const resolveServices = <T>(read: () => T | null) => async (context: PluginHandlerContext): Promise<T> => {
+    await gated(context);
+    const services = read();
+    if (!services) throw new DomainError("STATE_DIR_REQUIRED", "Configure stateDir in plugin settings");
+    return services;
+  };
+
+  // Paseo discovers RPCs when the plugin contributes. The first call supplies the SDK context
+  // and waits for boot to prepare its services.
+  registerWorkspaceApi(server, resolveServices(() => workspaceApiServices));
+  registerMigrationApi(server, resolveServices(() => migrationApiServices));
+  registerRsiApi(server, resolveServices(() => rsiApiServices));
 
   server.handle(goalSnapshotRpc, async (input, context) => {
     await gated(context);
@@ -480,9 +453,6 @@ export default function contribute(server: PluginServerContext) {
     subscribeToNativeSettingsOnce();
     const root = resolveStateDir(String(state.values.stateDir)) || store?.root || "";
     if (!root) return;
-    // `stateDir` is the only gate left: with a state directory, a fresh install can list and select
-    // Workspaces immediately. (Phase 4 removed the legacy `repoPath` early-return the Workspace API
-    // registration used to have to be ordered ahead of.)
     await migrateLegacyState(root);
     store = new StateStore(root);
     goals = new GoalService({ store });
@@ -492,10 +462,8 @@ export default function contribute(server: PluginServerContext) {
     const host = await requireHostSettings();
     workspaceResolver = new PaseoWorkspaceResolver({ paseo: paseo!, defaultBranch: String(host.defaultBranch || "main") });
     workspaceRegistry = new WorkspaceRegistry({ store, resolver: workspaceResolver, defaults: await hostWorkspaceDefaults(state.values.workspaceDefaults) });
-    // Register-once: handlers resolve these services lazily; a re-boot only swaps the references.
     workspaceApiServices = { registry: workspaceRegistry, resolver: workspaceResolver };
     migrationApiServices = { store, registry: workspaceRegistry };
-    registerApisOnce();
     // Workspace migration runs on every boot: it is idempotent, backs the state directory up only
     // when something actually changes, and never guesses an ambiguous owner. A failure (most often
     // an unreachable Paseo) must not wedge boot — the records stay legacy and read-only, and the
@@ -603,7 +571,6 @@ export default function contribute(server: PluginServerContext) {
         return memoryIngestion.captureCorrection({ workspace, text: input.text, goalId: input.goalId });
       },
     };
-    registerApisOnce();
     const nightly = new NightlyRunner(store, async ({ dateKey, events }) => ({
       summary: `${dateKey}: ${events.length} audited events; ${events.filter((event) => event.result !== "ok").length} non-success outcomes.`,
       dream: "Review failures and repeated corrections before adding more automation.",
@@ -677,7 +644,6 @@ export default function contribute(server: PluginServerContext) {
   server.addHook("agent.turn.before", async (_input, context) => {
     await gated(context);
   });
-  const bootGate = createBootGate(boot);
   return async () => { await cleanup(); await settingsUnsubscribe?.(); };
 }
 

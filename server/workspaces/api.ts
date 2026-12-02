@@ -1,10 +1,9 @@
-import type { PluginServerContext } from "@getpaseo/plugin/server";
+import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import type { WorkspaceConfig, WorkspaceSummary } from "../../shared/workspace";
 import { WorkspaceSummarySchema } from "../../shared/workspace";
 import { workspaceListRpc, workspaceSelectRpc } from "../../shared/workspace-rpc";
 import { workspaceSettingsReadRpc, workspaceSettingsSaveRpc } from "../../shared/settings-rpc";
 import type { WorkspaceRegistry, WorkspaceSelection } from "./registry";
-import { registerOnce } from "../register-once";
 
 /** The slice of the resolver the list RPC depends on; kept narrow for testability. */
 export interface WorkspaceListResolver {
@@ -89,21 +88,15 @@ export async function selectWorkspace(registry: WorkspaceRegistry, input: { work
   return registry.select(input.workspaceId);
 }
 
-/**
- * Registers every Workspace handler once. `services` is resolved lazily and asynchronously per
- * call, so a settings/reload re-boot can swap in a fresh registry/resolver without re-registering
- * handlers (register-once ruling), and a call during the first-boot window waits for boot instead
- * of failing.
- */
-export function registerWorkspaceApi(server: PluginServerContext, services: () => Promise<WorkspaceApiServices>, registered?: Set<string>) {
-  registerOnce(registered, workspaceListRpc.name, () => server.handle(workspaceListRpc, async () => {
-    const resolved = await services();
+export function registerWorkspaceApi(server: PluginServerContext, services: (context: PluginHandlerContext) => Promise<WorkspaceApiServices>) {
+  server.handle(workspaceListRpc, async (_input, context) => {
+    const resolved = await services(context);
     return listWorkspaces(resolved.registry, resolved.resolver);
-  }));
-  registerOnce(registered, workspaceSelectRpc.name, () => server.handle(workspaceSelectRpc, async (input) => {
-    const resolved = await services();
+  });
+  server.handle(workspaceSelectRpc, async (input, context) => {
+    const resolved = await services(context);
     return selectWorkspace(resolved.registry, input);
-  }));
-  registerOnce(registered, workspaceSettingsReadRpc.name, () => server.handle(workspaceSettingsReadRpc, async (input) => (await services()).registry.readSettings(input.workspaceId)));
-  registerOnce(registered, workspaceSettingsSaveRpc.name, () => server.handle(workspaceSettingsSaveRpc, async (input) => (await services()).registry.saveSettings(input)));
+  });
+  server.handle(workspaceSettingsReadRpc, async (input, context) => (await services(context)).registry.readSettings(input.workspaceId));
+  server.handle(workspaceSettingsSaveRpc, async (input, context) => (await services(context)).registry.saveSettings(input));
 }

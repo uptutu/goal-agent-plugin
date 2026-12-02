@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { PluginServerContext } from "@getpaseo/plugin/server";
+import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import type { PolicySuggestion, SkillProposal, RsiOpportunity } from "../shared/rsi-model";
 import type { GoalRecord } from "../shared/model";
 import type { MemoryScope, RsiTrigger } from "../shared/rsi-model";
@@ -10,7 +10,6 @@ import { purgeMemory } from "./memory/promotion";
 import type { OpportunityService } from "./rsi/opportunities";
 import { StateStore } from "./state/store";
 import { rsiMemoryCaptureRpc, rsiMemoryPurgeRpc, rsiOpportunityDecisionRpc, rsiPolicySuggestionDecisionRpc, rsiScanNowRpc, rsiSkillDecisionRpc } from "../shared/rsi-rpc";
-import { registerOnce } from "./register-once";
 
 export type RsiApiServices = {
   store: StateStore; opportunities: OpportunityService; memoryStore: MemoryStore;
@@ -112,39 +111,33 @@ export async function policySuggestionDecision(input: { store: StateStore; works
   return next;
 }
 
-/**
- * Registers every RSI handler once. `services` is resolved lazily and asynchronously per call, so
- * a settings/reload re-boot can swap in fresh stores without re-registering handlers
- * (register-once ruling), and a call during the first-boot window waits for boot instead of
- * failing with a misleading STATE_DIR_REQUIRED.
- */
-export function registerRsiApi(server: PluginServerContext, services: () => Promise<RsiApiServices>, registered?: Set<string>) {
-  registerOnce(registered, rsiScanNowRpc.name, () => server.handle(rsiScanNowRpc, async (input) => {
-    const resolved = await services();
+export function registerRsiApi(server: PluginServerContext, services: (context: PluginHandlerContext) => Promise<RsiApiServices>) {
+  server.handle(rsiScanNowRpc, async (input, context) => {
+    const resolved = await services(context);
     const result = await resolved.scanNow(input.workspaceId, input.trigger);
     await audit(resolved.store, "rsi.scan-now", "ok", { workspaceId: input.workspaceId, trigger: input.trigger });
     return result;
-  }));
-  registerOnce(registered, rsiOpportunityDecisionRpc.name, () => server.handle(rsiOpportunityDecisionRpc, async (input) => {
-    const resolved = await services();
+  });
+  server.handle(rsiOpportunityDecisionRpc, async (input, context) => {
+    const resolved = await services(context);
     return opportunityDecision({ store: resolved.store, opportunities: resolved.opportunities, executeOpportunity: resolved.executeOpportunity, requireActiveWorkspace: resolved.requireActiveWorkspace, ...input });
-  }));
-  registerOnce(registered, rsiMemoryCaptureRpc.name, () => server.handle(rsiMemoryCaptureRpc, async (input) => {
-    const resolved = await services();
+  });
+  server.handle(rsiMemoryCaptureRpc, async (input, context) => {
+    const resolved = await services(context);
     const result = await resolved.captureCorrection(input);
     await audit(resolved.store, "rsi.memory.capture-correction", "ok", { workspaceId: input.workspaceId, goalId: input.goalId });
     return result;
-  }));
-  registerOnce(registered, rsiMemoryPurgeRpc.name, () => server.handle(rsiMemoryPurgeRpc, async (input) => {
-    const resolved = await services();
+  });
+  server.handle(rsiMemoryPurgeRpc, async (input, context) => {
+    const resolved = await services(context);
     return memoryPurge({ store: resolved.store, memoryStore: resolved.memoryStore, ...input });
-  }));
-  registerOnce(registered, rsiSkillDecisionRpc.name, () => server.handle(rsiSkillDecisionRpc, async (input) => {
-    const resolved = await services();
+  });
+  server.handle(rsiSkillDecisionRpc, async (input, context) => {
+    const resolved = await services(context);
     return skillDecision({ store: resolved.store, ...input });
-  }));
-  registerOnce(registered, rsiPolicySuggestionDecisionRpc.name, () => server.handle(rsiPolicySuggestionDecisionRpc, async (input) => {
-    const resolved = await services();
+  });
+  server.handle(rsiPolicySuggestionDecisionRpc, async (input, context) => {
+    const resolved = await services(context);
     return policySuggestionDecision({ store: resolved.store, ...input });
-  }));
+  });
 }

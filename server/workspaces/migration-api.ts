@@ -1,10 +1,9 @@
-import type { PluginServerContext } from "@getpaseo/plugin/server";
+import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 
 import type { LegacyRecordSummary, MigrationStatus } from "../../shared/migration-rpc";
 import { mapLegacyProjectRpc, migrationStatusRpc } from "../../shared/migration-rpc";
 import type { StateStore } from "../state/store";
 import { mapLegacyProject, readMigrationJournal, workspaceOwners, type WorkspaceMigrationReport, type WorkspaceRegistryLike } from "../state/workspace-migration";
-import { registerOnce } from "../register-once";
 
 export type MigrationApiServices = {
   store: StateStore;
@@ -82,12 +81,7 @@ export async function mapLegacyProjectHandler(services: MigrationApiServices, in
   return statusOf(report, await unownedLegacyRecords(services.store));
 }
 
-/**
- * Registers both migration handlers once. `services` is resolved lazily and asynchronously per
- * call, matching the Workspace and RSI APIs, so a settings/reload re-boot swaps in a fresh store
- * without re-registering handlers.
- */
-export function registerMigrationApi(server: PluginServerContext, services: () => Promise<MigrationApiServices>, registered?: Set<string>) {
-  registerOnce(registered, migrationStatusRpc.name, () => server.handle(migrationStatusRpc, async () => migrationStatus(await services())));
-  registerOnce(registered, mapLegacyProjectRpc.name, () => server.handle(mapLegacyProjectRpc, async (input) => mapLegacyProjectHandler(await services(), input)));
+export function registerMigrationApi(server: PluginServerContext, services: (context: PluginHandlerContext) => Promise<MigrationApiServices>) {
+  server.handle(migrationStatusRpc, async (_input, context) => migrationStatus(await services(context)));
+  server.handle(mapLegacyProjectRpc, async (input, context) => mapLegacyProjectHandler(await services(context), input));
 }

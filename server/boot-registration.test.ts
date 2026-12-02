@@ -10,15 +10,14 @@ import { StateStore } from "./state/store";
 
 type Hook = (input: unknown, context: { paseo: PaseoApi }) => Promise<void>;
 
-/**
- * Harness for `contribute()`: a fresh v4 install has only `stateDir` (no legacy `repoPath`),
- * so the Workspace RPCs must be registered before the legacy repoPath boot gate returns.
- */
-function harness(values: Record<string, unknown>) {
+function harness(
+  values: Record<string, unknown>,
+  read = async () => ({ status: "ready", values }),
+) {
   const handled = new Map<string, (input: never, context: { paseo: PaseoApi }) => Promise<unknown>>();
   const hooks: Hook[] = [];
   const server = {
-    registerSettings: () => ({ read: async () => ({ status: "ready", values }) }),
+    registerSettings: () => ({ read }),
     handle: (rpc: { name: string }, handler: (input: never, context: { paseo: PaseoApi }) => Promise<unknown>) => {
       handled.set(rpc.name, handler);
     },
@@ -48,14 +47,16 @@ const paseo = {
 } as unknown as PaseoApi;
 
 describe("workspace API registration at boot", () => {
-  it("registers list/select before the legacy repoPath gate", async () => {
-    const root = await mkdtemp(join(tmpdir(), "boot-ws-"));
-    const { handled, hooks, server } = harness({ stateDir: root, repoPath: "", defaultBranch: "main" });
+  it("contributes workspace, migration, and RSI RPCs before boot", () => {
+    const { handled, server } = harness({});
     contribute(server);
-    expect(hooks).toHaveLength(1);
-    await hooks[0]({}, { paseo });
-    expect([...handled.keys()]).toContain("goal-agent.workspaces.list");
-    expect([...handled.keys()]).toContain("goal-agent.workspace.select");
+    expect([...handled.keys()]).toEqual(expect.arrayContaining([
+      "goal-agent.workspaces.list",
+      "goal-agent.workspace.select",
+      "goal-agent.workspace-settings.read",
+      "goal-agent.migration.status",
+      "goal-agent.rsi.scan-now",
+    ]));
   });
 
   it("selects and lists a Workspace on a fresh install with only stateDir", async () => {
@@ -106,40 +107,6 @@ describe("register-once guards", () => {
 
     for (const name of ["goal-agent.workspaces.list", "goal-agent.workspace.select", "goal-agent.workspace-settings.read", "goal-agent.workspace-settings.save", "goal-agent.migration.status", "goal-agent.migration.map-legacy-project", "goal-agent.rsi.scan-now", "goal-agent.rsi.opportunity.decision", "goal-agent.rsi.memory.purge", "goal-agent.rsi.skill.decision", "goal-agent.rsi.policy-suggestion.decision"]) {
       expect(counts.get(name), `${name} registered ${counts.get(name)} times`).toBe(1);
-    }
-  });
-
-  it("retries a mid-group registration failure without duplicating earlier RPC names", async () => {
-    const root = await mkdtemp(join(tmpdir(), "boot-ws-"));
-    const counts = new Map<string, number>();
-    const handled = new Map<string, (input: never, context: { paseo: PaseoApi }) => Promise<unknown>>();
-    const hooks: Hook[] = [];
-    // The first RSI handler succeeds, the second throws. A group-level retry flag would register
-    // the first name twice; registration must be tracked per RPC name instead.
-    let failSecondRsi = true;
-    const server = {
-      registerSettings: () => ({ read: async () => ({ status: "ready", values: { stateDir: root, defaultBranch: "main" } }) }),
-      handle: (rpc: { name: string }, handler: (input: never, context: { paseo: PaseoApi }) => Promise<unknown>) => {
-        if (failSecondRsi && rpc.name === "goal-agent.rsi.opportunity.decision") throw new Error("SDK rejected the RSI registration");
-        counts.set(rpc.name, (counts.get(rpc.name) ?? 0) + 1);
-        handled.set(rpc.name, handler);
-      },
-      addHook: (_name: string, hook: Hook) => { hooks.push(hook); },
-    } as unknown as PluginServerContext;
-    contribute(server);
-    await expect(hooks[0]({}, { paseo })).rejects.toThrow(/RSI registration/);
-    expect(counts.get("goal-agent.workspaces.list")).toBe(1);
-    expect(counts.get("goal-agent.rsi.scan-now")).toBe(1);
-    expect(counts.get("goal-agent.rsi.opportunity.decision")).toBeUndefined();
-
-    // A settings save is the real re-boot path (bootGate.reset + attach).
-    failSecondRsi = false;
-    const read = handled.get("goal-agent.settings.read") as (input: Record<string, never>) => Promise<{ revision: string }>;
-    const save = handled.get("goal-agent.settings.save") as (input: { revision: string; values: Record<string, unknown> }) => Promise<unknown>;
-    await save({ revision: (await read({})).revision, values: { stateDir: root, defaultBranch: "main", workspaceDefaults: {} } });
-
-    for (const name of ["goal-agent.workspaces.list", "goal-agent.rsi.scan-now", "goal-agent.rsi.opportunity.decision", "goal-agent.rsi.memory.purge", "goal-agent.rsi.skill.decision", "goal-agent.rsi.policy-suggestion.decision"]) {
-      expect(counts.get(name), `${name} must be registered exactly once`).toBe(1);
     }
   });
 });
@@ -250,12 +217,23 @@ describe("re-boot teardown", () => {
 });
 
 describe("cold-daemon first call", () => {
-  /**
-   * `boot()` returns a successful no-op while `paseo` is null, and the gate caches that resolved
-   * promise. An RPC that gates without first capturing `context.paseo` therefore wedges Workspace
-   * registration until the next settings save.
-   */
-  it("registers the Workspace API when settings.read is the first call on a cold daemon", async () => {
+  it("dispatches a workspace list as the very first RPC on a cold daemon", async () => {
+    const root = await mkdtemp(join(tmpdir(), "boot-cold-"));
+    const { handled, server } = harness({ stateDir: root, defaultBranch: "main" });
+    const dispose = contribute(server);
+    try {
+      const name = "goal-agent.workspaces.list";
+      const list = handled.get(name);
+      if (!list) throw new Error(`Plugin goal-agent does not contribute RPC ${name}`);
+      await expect(list({} as never, { paseo })).resolves.toMatchObject({
+        workspaces: [expect.objectContaining({ workspaceId: "wks_fresh" })],
+      });
+    } finally {
+      await dispose();
+    }
+  });
+
+  it("boots when settings.read is the first call on a cold daemon", async () => {
     const root = await mkdtemp(join(tmpdir(), "boot-cold-"));
     const { handled, server } = harness({ stateDir: root, defaultBranch: "main" });
     contribute(server);
@@ -264,19 +242,16 @@ describe("cold-daemon first call", () => {
     const result = await read({}, { paseo });
     expect(result.values.stateDir).toBe(root);
 
-    // The Workspace API must be live off this single call, with no hook or settings save first.
-    expect([...handled.keys()]).toContain("goal-agent.workspaces.list");
     const list = handled.get("goal-agent.workspaces.list") as (input: Record<string, never>) => Promise<{ workspaces: Array<{ workspaceId: string }> }>;
     await expect(list({})).resolves.toMatchObject({ workspaces: [expect.objectContaining({ workspaceId: "wks_fresh" })] });
   });
 
-  it("registers the Workspace API when settings.save is the first call on a fresh install", async () => {
+  it("boots when settings.save is the first call on a fresh install", async () => {
     const root = await mkdtemp(join(tmpdir(), "boot-cold-"));
     const { handled, server } = harness({ stateDir: root, defaultBranch: "main" });
     contribute(server);
 
-    // Save-first: no read, no hook. The handler must capture `context.paseo` before gating, or the
-    // gate caches a successful no-op boot and Workspace/RSI registration never happens.
+    // Save-first: no read or hook supplies SDK context before this call.
     const save = handled.get("goal-agent.settings.save") as (input: { revision: string; values: Record<string, unknown> }, context: { paseo: PaseoApi }) => Promise<{ revision: string; values: Record<string, unknown> }>;
     const saved = await save({ revision: "stale", values: { stateDir: root, defaultBranch: "develop", workspaceDefaults: {} } }, { paseo })
       .catch((error: unknown) => error as Error);
@@ -284,7 +259,6 @@ describe("cold-daemon first call", () => {
     // the refusal must still have booted the plugin rather than wedging it.
     expect(String(saved)).toMatch(/reload before saving/);
 
-    expect([...handled.keys()]).toContain("goal-agent.workspaces.list");
     const list = handled.get("goal-agent.workspaces.list") as (input: Record<string, never>) => Promise<{ workspaces: Array<{ workspaceId: string }> }>;
     await expect(list({})).resolves.toMatchObject({ workspaces: [expect.objectContaining({ workspaceId: "wks_fresh" })] });
   });
@@ -318,54 +292,51 @@ describe("cold-daemon first call", () => {
   });
 });
 
-describe("first-boot RPC window", () => {
-  /**
-   * Handlers are registered mid-`boot()`, before the services they need exist. A call that lands
-   * in that window must wait for boot rather than report the misleading STATE_DIR_REQUIRED.
-   */
-  it("waits for boot instead of failing an RSI RPC with STATE_DIR_REQUIRED", async () => {
+describe("booting through contributed RPCs", () => {
+  it("waits for boot before serving concurrent workspace, migration, and RSI calls", async () => {
     const root = await mkdtemp(join(tmpdir(), "boot-ws-"));
-    const captured = new Map<string, (input: never) => Promise<unknown>>();
-    const hooks: Hook[] = [];
-    let duringRegistration: Promise<unknown> | null = null;
-    const server = {
-      registerSettings: () => ({ read: async () => ({ status: "ready", values: { stateDir: root, defaultBranch: "main", workspaceDefaults: { automationMode: "observe" } } }) }),
-      handle: (rpc: { name: string }, handler: (input: never) => Promise<unknown>) => {
-        captured.set(rpc.name, handler);
-        // Fire the RPC at the exact moment it is registered: `rsiApiServices` is still null here,
-        // because the rest of boot() has not run yet.
-        if (rpc.name === "goal-agent.rsi.scan-now") duringRegistration = handler({ workspaceId: "wks_unknown", trigger: "manual" } as never);
-      },
-      addHook: (_name: string, hook: Hook) => { hooks.push(hook); },
-    } as unknown as PluginServerContext;
-    contribute(server);
-    await hooks[0]({}, { paseo });
-
-    expect(duringRegistration).not.toBeNull();
-    // It resolves through the booted services: NOT_FOUND for an unknown Workspace, never the
-    // STATE_DIR_REQUIRED that a non-waiting lazy provider would have returned.
-    await expect(duringRegistration!).rejects.toMatchObject({ code: "NOT_FOUND" });
+    const { handled, server } = harness({ stateDir: root, defaultBranch: "main" });
+    const dispose = contribute(server);
+    try {
+      const context = { paseo };
+      const result = await Promise.allSettled([
+        handled.get("goal-agent.workspaces.list")!({} as never, context),
+        handled.get("goal-agent.migration.status")!({} as never, context),
+        handled.get("goal-agent.rsi.scan-now")!({ workspaceId: "wks_unknown", trigger: "manual" } as never, context),
+      ]);
+      expect(result).toEqual([
+        { status: "fulfilled", value: { workspaces: [expect.objectContaining({ workspaceId: "wks_fresh" })] } },
+        { status: "fulfilled", value: expect.objectContaining({ unmapped: [] }) },
+        { status: "rejected", reason: expect.objectContaining({ code: "NOT_FOUND" }) },
+      ]);
+    } finally {
+      await dispose();
+    }
   });
 
-  // `workspaceApiServices` is assigned immediately before `registerApisOnce()`, so this one is an
-  // ordering regression guard: it must keep answering from the first call even if that assignment
-  // ever moves after registration.
-  it("answers a Workspace RPC issued during registration", async () => {
+  it("retries a failed boot on the next workspace RPC", async () => {
     const root = await mkdtemp(join(tmpdir(), "boot-ws-"));
-    const hooks: Hook[] = [];
-    let duringRegistration: Promise<{ workspaces: unknown[] }> | null = null;
-    const server = {
-      registerSettings: () => ({ read: async () => ({ status: "ready", values: { stateDir: root, defaultBranch: "main" } }) }),
-      handle: (rpc: { name: string }, handler: (input: never) => Promise<unknown>) => {
-        if (rpc.name === "goal-agent.workspaces.list") duringRegistration = handler({} as never) as Promise<{ workspaces: unknown[] }>;
-      },
-      addHook: (_name: string, hook: Hook) => { hooks.push(hook); },
-    } as unknown as PluginServerContext;
-    contribute(server);
-    await hooks[0]({}, { paseo });
+    const values = { stateDir: root, defaultBranch: "main" };
+    const read = vi.fn(async () => ({ status: "ready", values })).mockRejectedValueOnce(new Error("Settings temporarily unavailable"));
+    const { handled, server } = harness(values, read);
+    const dispose = contribute(server);
+    try {
+      const list = handled.get("goal-agent.workspaces.list")!;
+      await expect(list({} as never, { paseo })).rejects.toThrow("Settings temporarily unavailable");
+      await expect(list({} as never, { paseo })).resolves.toMatchObject({
+        workspaces: [expect.objectContaining({ workspaceId: "wks_fresh" })],
+      });
+    } finally {
+      await dispose();
+    }
+  });
 
-    expect(duringRegistration).not.toBeNull();
-    await expect(duringRegistration!).resolves.toMatchObject({ workspaces: [expect.objectContaining({ workspaceId: "wks_fresh" })] });
+  it("reports the missing state directory through the workspace RPC", async () => {
+    const { handled, server } = harness({ stateDir: "" });
+    contribute(server);
+    await expect(handled.get("goal-agent.workspaces.list")!({} as never, { paseo })).rejects.toMatchObject({
+      code: "STATE_DIR_REQUIRED",
+    });
   });
 });
 
