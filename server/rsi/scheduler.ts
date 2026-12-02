@@ -1,4 +1,4 @@
-import type { WorkspaceConfig } from "../../shared/workspace";
+import type { ProjectConfig } from "../../shared/project";
 import { localDateKey } from "../learning/nightly";
 import type { StateStore } from "../state/store";
 import { workspaceStateKey } from "../workspaces/key";
@@ -17,14 +17,14 @@ function weekKey(instant: string, timezone: string): string {
 export class RsiMaintenanceScheduler {
   constructor(private options: { store: StateStore; runner: MaintenanceRunner; now?: () => string; weeklyMaintenanceDay?: number; monthlyMaintenanceDay?: number }) {}
 
-  async tick(workspace: WorkspaceConfig, now: string): Promise<void> {
+  async tick(workspace: ProjectConfig, now: string): Promise<void> {
     const date = localDateKey(now, workspace.timezone);
     const weekday = new Date(`${date}T12:00:00.000Z`).getUTCDay();
     const weeklyDay = this.options.weeklyMaintenanceDay ?? 0;
     const monthlyDay = this.options.monthlyMaintenanceDay ?? 1;
-    // `rsi-schedule` filename keys are always `workspaceStateKey(workspace.workspaceId)`: Workspace
+    // `rsi-schedule` filename keys are always `workspaceStateKey(workspace.scope)`: Workspace
     // IDs are opaque and may be path-like, so raw IDs never appear in StateStore filename keys.
-    const key = workspaceStateKey(workspace.workspaceId);
+    const key = workspaceStateKey(workspace.scope);
     const schedule = (await this.options.store.read<{ lastWeekly?: string; lastMonthly?: string }>("rsi-schedule", key)) ?? {};
     const currentWeek = weekKey(now, workspace.timezone);
     if (schedule.lastWeekly !== currentWeek && (weekday >= weeklyDay || !schedule.lastWeekly || schedule.lastWeekly < currentWeek)) {

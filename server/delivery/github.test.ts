@@ -3,10 +3,10 @@ import { GitHubDelivery, GitDelivery } from "./index";
 import { evaluateMerge } from "../security/policy";
 import type { EvidenceRecord, GoalRecord, WorkflowRun } from "../../shared/model";
 import { GoalRecordSchema, WorkflowRunSchema } from "../../shared/model";
-import { WorkspaceConfigSchema, type WorkspaceConfig } from "../../shared/workspace";
+import { ProjectConfigSchema, type ProjectConfig, projectScope } from "../../shared/project";
 
 const goal: GoalRecord = GoalRecordSchema.parse({ schemaVersion: 1, id: "g1", projectId: "p1", kind: "product", status: "approved", rawInput: "x", specRevision: 1, specHash: "a".repeat(64), acceptance: [], boundaries: { allowPaths: [], forbidPaths: [] }, riskLevel: "low", createdBy: "paseo-client", createdAt: "2026-12-01T00:00:00.000Z", humanStopped: false });
-const workspace: WorkspaceConfig = WorkspaceConfigSchema.parse({ schemaVersion: 2, workspaceId: "wks_1", paseoProjectId: "paseo_1", repoPath: "/tmp/repo", baseBranch: "main", automationMode: "auto-low-risk", boundAt: "2026-12-01T00:00:00.000Z", lastSeenAt: "2026-12-01T00:00:00.000Z" });
+const workspace: ProjectConfig = ProjectConfigSchema.parse({ schemaVersion: 3, scope: projectScope("wks_1"), projectId: "paseo_1", repoPath: "/tmp/repo", baseBranch: "main", automationMode: "auto-low-risk", boundAt: "2026-12-01T00:00:00.000Z", lastSeenAt: "2026-12-01T00:00:00.000Z" });
 const run: WorkflowRun = WorkflowRunSchema.parse({ schemaVersion: 1, id: "r1", goalId: "g1", attempt: 1, status: "running", baseSha: "a".repeat(40), headSha: "b".repeat(40), worktreePath: "/tmp/repo", agentIds: [], startedAt: "2026-12-01T00:00:00.000Z", currentStep: "verify" });
 const passed: EvidenceRecord = { schemaVersion: 1, id: "e1", goalId: "g1", runId: "r1", kind: "review", label: "review", status: "passed", required: true, observedSha: run.headSha!, createdAt: "2026-12-01T00:00:00.000Z", summary: "PASS" };
 
@@ -26,7 +26,7 @@ describe("delivery", () => {
   });
   it("creates PRs against the Workspace base branch", async () => {
     const command = vi.fn().mockResolvedValue({ exitCode: 0, stdout: "https://example.test/pull/7\n", stderr: "", timedOut: false, durationMs: 1 });
-    const base = WorkspaceConfigSchema.parse({ ...workspace, baseBranch: "develop" });
+    const base = ProjectConfigSchema.parse({ ...workspace, baseBranch: "develop" });
     await new GitHubDelivery({ command }).createPr({ workspace: base, goal, run, evidence: [passed], branch: "goal/g1", headSha: run.headSha! });
     expect(command.mock.calls[0][0]).toContain("--base");
     expect(command.mock.calls[0][0]).toEqual(["pr", "create", "--repo", "/tmp/repo", "--base", "develop", "--head", "goal/g1", "--title", goal.spec?.title ?? goal.id, "--body", expect.any(String)]);

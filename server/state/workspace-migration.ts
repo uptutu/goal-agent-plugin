@@ -1,14 +1,16 @@
 import { createHash } from "node:crypto";
 import { cp, readdir } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import type { PaseoApi, PaseoWorkspace } from "../paseo-types";
+import type { PaseoApi } from "../paseo-types";
 
 import type { GoalRecord } from "../../shared/model";
-import type { WorkspaceConfig } from "../../shared/workspace";
+import type { ProjectConfig } from "../../shared/project";
+import { projectScope } from "../../shared/project";
 import { DomainError } from "../errors";
 import { stableStringify } from "../host-settings";
 import { workspaceStateKey } from "../workspaces/key";
 import { StateStore } from "./store";
+import { withStateMigrationLock } from "./migration-lock";
 
 /**
  * Workspace migration (Phase 4).
@@ -77,9 +79,9 @@ export type WorkspaceMigrationReport = {
   backupDir: string | null;
 };
 
-/** The slice of `WorkspaceRegistry` manual mapping depends on; kept narrow for testability. */
-export interface WorkspaceRegistryLike {
-  get(workspaceId: string): Promise<WorkspaceConfig | null>;
+/** The slice of `ProjectRegistry` manual mapping depends on; kept narrow for testability. */
+export interface ProjectRegistryLike {
+  get(scope: string): Promise<ProjectConfig | null>;
 }
 
 /** Collections whose records carry a legacy `projectId` and gain a `workspaceId` owner. */
@@ -105,7 +107,7 @@ type OwnedRecord = { projectId?: string; workspaceId?: string };
 /**
  * Migration-only owner resolution. An explicit `workspaceId` wins; otherwise the legacy
  * `projectId` is resolved through the operator/automatic mapping. Runtime code must never use
- * this fallback, because an unmapped legacy ID can equal an unrelated Workspace ID.
+ * this fallback, because an unmapped legacy ID can equal an unrelated Project ID.
  */
 export function migrationOwnerId(record: OwnedRecord, mapping: Record<string, string>): string | undefined {
   return record.workspaceId ?? (record.projectId ? mapping[record.projectId] : undefined);
@@ -129,24 +131,6 @@ function isStateKey(value: string): boolean {
  */
 function isWorkspaceDigest(value: string): boolean {
   return /^[0-9a-f]{64}$/.test(value);
-}
-
-/**
- * Serializes migration read/plan/write/journal cycles per state root. Manual mapping's revision
- * check and the journal write must be one transaction: without this, two operators (or a boot-time
- * automatic pass) can both validate the same revision and then apply conflicting mappings.
- */
-const migrationTails = new Map<string, Promise<void>>();
-async function withMigrationLock<T>(store: StateStore, work: () => Promise<T>): Promise<T> {
-  const previous = migrationTails.get(store.root) ?? Promise.resolve();
-  const result = previous.catch(() => undefined).then(work);
-  const tail = result.then(() => undefined, () => undefined);
-  migrationTails.set(store.root, tail);
-  try {
-    return await result;
-  } finally {
-    if (migrationTails.get(store.root) === tail) migrationTails.delete(store.root);
-  }
 }
 
 /** Lists the filename keys of a collection; `StateStore.list` returns records, not keys. */
@@ -173,7 +157,7 @@ async function collectionKeys(root: string, collection: string): Promise<string[
  * mapped owner whose last record was deleted drops out of discovery and therefore out of `mapped`,
  * but its re-keyed collections still sit under that Workspace's digest, so it still holds the Workspace.
  */
-export function workspaceOwners(journal: { manual: Record<string, string>; mapped: Record<string, string>; automatic?: Record<string, string> }): Map<string, string> {
+export function scopeOwners(journal: { manual: Record<string, string>; mapped: Record<string, string>; automatic?: Record<string, string> }): Map<string, string> {
   const owners = new Map<string, string>();
   // Every applied mapping holds its Workspace, including an automatic owner whose records were
   // later deleted. `mapped` is applied last so a derived mapping names the owner when maps agree.
@@ -217,29 +201,28 @@ async function backupStateDir(root: string, now: string): Promise<string> {
   }
 }
 
-/** Pages every non-background Paseo Workspace. Background Workspaces can never own managed history. */
-async function listPaseoWorkspaces(paseo: PaseoApi, pageSize: number): Promise<PaseoWorkspace[]> {
-  const entries: PaseoWorkspace[] = [];
-  let cursor: string | undefined;
-  do {
-    const page = await paseo.workspaces.list({ includeBackground: false, page: { limit: pageSize, ...(cursor ? { cursor } : {}) } });
-    for (const entry of page.entries) if (!entry.background) entries.push(entry);
-    cursor = page.pageInfo.nextCursor ?? undefined;
-  } while (cursor);
-  return entries;
+/**
+ * Every Project the host knows about, with the root path the plugin matches legacy owners against.
+ *
+ * The host's project registry is the management boundary: a legacy project is matched on the
+ * Project's own root path, never on a session's working directory.
+ */
+async function listPaseoProjects(paseo: PaseoApi): Promise<Array<{ projectId: string; projectRootPath: string }>> {
+  const response = await paseo.projects.list();
+  return (response.projects ?? []).map((project) => ({ projectId: project.projectId, projectRootPath: project.projectRootPath ?? "" }));
 }
 
 /**
- * Exact directory match only. The Paseo `workspaceDirectory` is checked first because it is the
- * Workspace's own execution directory; `projectRootPath` is shared by every worktree of a project,
- * so it is only consulted when no Workspace directory matched — and several hits there stay
- * ambiguous rather than becoming a guess.
+ * Exact root-path match only, against the host's Project registry.
+ *
+ * A legacy project maps to a Project only when the Project's root path equals the legacy project's
+ * recorded `repoPath`. Several hits stay ambiguous rather than becoming a guess, and no session
+ * working directory is ever consulted: a session directory would make the management boundary a
+ * session again.
  */
-function matchWorkspaces(repoPath: string, workspaces: PaseoWorkspace[]): string[] {
+function matchProjects(repoPath: string, projects: Array<{ projectId: string; projectRootPath: string }>): string[] {
   const target = resolve(repoPath);
-  const byDirectory = workspaces.filter((workspace) => workspace.workspaceDirectory && resolve(workspace.workspaceDirectory) === target);
-  if (byDirectory.length) return byDirectory.map((workspace) => workspace.id);
-  return workspaces.filter((workspace) => workspace.projectRootPath && resolve(workspace.projectRootPath) === target).map((workspace) => workspace.id);
+  return projects.filter((project) => project.projectRootPath && resolve(project.projectRootPath) === target).map((project) => project.projectId);
 }
 
 /**
@@ -324,11 +307,11 @@ const COMPOSITE_KEY_COLLECTIONS: Array<{ collection: string; prefix: string; suf
  * would otherwise collide with the first's on every Workspace-derived filename key, so a
  * many-to-one candidate is journaled and left for an explicit operator decision instead.
  *
- * The taken-Workspace check goes through `workspaceOwners`, the same helper `mapLegacyProject`
+ * The taken-owner check goes through `scopeOwners`, the same helper `mapLegacyProject`
  * uses, so the automatic pass and the operator path can never disagree about which Workspaces are
  * already spoken for.
  */
-function resolveMapping(legacy: LegacyProject[], workspaces: PaseoWorkspace[], manual: Record<string, string>, appliedAutomatic: Record<string, string> = {}): { mapped: Record<string, string>; unmapped: string[]; candidates: Record<string, string[]>; automatic: Record<string, string> } {
+function resolveMapping(legacy: LegacyProject[], projects: Array<{ projectId: string; projectRootPath: string }>, manual: Record<string, string>, appliedAutomatic: Record<string, string> = {}): { mapped: Record<string, string>; unmapped: string[]; candidates: Record<string, string[]>; automatic: Record<string, string> } {
   const mapped: Record<string, string> = {};
   const automatic: Record<string, string> = { ...appliedAutomatic };
   const unmapped: string[] = [];
@@ -340,12 +323,12 @@ function resolveMapping(legacy: LegacyProject[], workspaces: PaseoWorkspace[], m
     if (operator) { mapped[project.id] = operator; continue; }
     const applied = appliedAutomatic[project.id];
     if (applied) { mapped[project.id] = applied; continue; }
-    unmatched.set(project.id, project.repoPath ? matchWorkspaces(project.repoPath, workspaces) : []);
+    unmatched.set(project.id, project.repoPath ? matchProjects(project.repoPath, projects).map((projectId) => projectScope(projectId)) : []);
   }
 
   // Every Workspace already spoken for, including by a manual or automatic mapping whose owner is
   // no longer discoverable; such a Workspace can never be auto-assigned to another legacy project.
-  const taken = workspaceOwners({ manual, automatic, mapped });
+  const taken = scopeOwners({ manual, automatic, mapped });
   const claims = new Map<string, string[]>();
   for (const [projectId, matches] of unmatched) {
     if (matches.length !== 1) continue;
@@ -666,6 +649,14 @@ async function runMigration(input: {
   const plan = await planBackfill(input.store, input.root, input.mapped, input.owners);
   const writes = plan.filter((item) => item.kind !== "conflict");
   const backupDir = writes.length ? await backupStateDir(input.root, input.now) : input.previousBackupDir ?? null;
+  if (writes.length) {
+    await input.store.write("meta", `${JOURNAL_ID}-pending`, {
+      schemaVersion: 1,
+      status: "prepared",
+      startedAt: input.startedAt,
+      backupDir,
+    });
+  }
   const { changed, rekeyed, conflicts } = await applyPlan(input.store, plan);
   const report: WorkspaceMigrationReport = {
     schemaVersion: 1,
@@ -684,6 +675,7 @@ async function runMigration(input: {
     backupDir,
   };
   await input.store.write(JOURNAL_COLLECTION, JOURNAL_ID, report);
+  await input.store.delete(JOURNAL_COLLECTION, `${JOURNAL_ID}-pending`);
   return report;
 }
 
@@ -699,7 +691,8 @@ function migrationRoot(store: StateStore, root: string): string {
  * mappings sticky, writes only records whose value changes, and takes no backup when nothing does.
  */
 export async function migrateWorkspaceState(input: { store: StateStore; paseo: PaseoApi; root: string; now?: () => string; listPageSize?: number }): Promise<WorkspaceMigrationReport> {
-  return withMigrationLock(input.store, async () => {
+  const root = migrationRoot(input.store, input.root);
+  return withStateMigrationLock(root, async () => {
     const now = input.now ?? (() => new Date().toISOString());
     const startedAt = now();
     const root = migrationRoot(input.store, input.root);
@@ -711,9 +704,9 @@ export async function migrateWorkspaceState(input: { store: StateStore; paseo: P
     for (const [legacyProjectId, workspaceId] of Object.entries(previous?.mapped ?? {})) {
       if (!manual[legacyProjectId]) automatic[legacyProjectId] = workspaceId;
     }
-    const workspaces = await listPaseoWorkspaces(input.paseo, input.listPageSize ?? DEFAULT_LIST_PAGE_SIZE);
+    const projects = await listPaseoProjects(input.paseo);
     const legacy = await discoverLegacyProjects(input.store, root);
-    const resolved = resolveMapping(legacy, workspaces, manual, automatic);
+    const resolved = resolveMapping(legacy, projects, manual, automatic);
     return runMigration({
       store: input.store, root, startedAt, now: now(), ...resolved, manual,
       previousBackupDir: previous?.backupDir, owners: legacy.map((project) => project.id),
@@ -730,8 +723,9 @@ export async function migrateWorkspaceState(input: { store: StateStore; paseo: P
  * — one owner per Workspace, so an operator cannot create the many-to-one mapping the automatic
  * pass refuses to create.
  */
-export async function mapLegacyProject(input: { store: StateStore; registry: WorkspaceRegistryLike; legacyProjectId: string; workspaceId: string; revision: string; now?: () => string }): Promise<WorkspaceMigrationReport> {
-  return withMigrationLock(input.store, async () => {
+export async function mapLegacyProject(input: { store: StateStore; registry: ProjectRegistryLike; legacyProjectId: string; scope: string; revision: string; now?: () => string }): Promise<WorkspaceMigrationReport> {
+  const root = input.store.root;
+  return withStateMigrationLock(root, async () => {
     const now = input.now ?? (() => new Date().toISOString());
     const startedAt = now();
     const journal = await readMigrationJournal(input.store);
@@ -741,12 +735,12 @@ export async function mapLegacyProject(input: { store: StateStore; registry: Wor
     if (!journal.unmapped.includes(input.legacyProjectId)) throw new DomainError("INVALID_INPUT", `Unknown legacy project: ${input.legacyProjectId}`);
     // Shared with `resolveMapping` so the operator path and the automatic pass enforce exactly the
     // same one-owner rule across manual, automatic, and derived mappings.
-    const owner = workspaceOwners(journal).get(input.workspaceId);
-    if (owner) throw new DomainError("INVALID_INPUT", `Workspace ${input.workspaceId} already owns legacy project ${owner}; a Workspace can own only one`);
-    if (!(await input.registry.get(input.workspaceId))) throw new DomainError("NOT_FOUND", `Unknown workspace: ${input.workspaceId}`);
+    const owner = scopeOwners(journal).get(input.scope);
+    if (owner) throw new DomainError("INVALID_INPUT", `Project ${input.scope} already owns legacy project ${owner}; a project can own only one`);
+    if (!(await input.registry.get(input.scope))) throw new DomainError("NOT_FOUND", `Unknown project: ${input.scope}`);
 
-    const manual = { ...journal.manual, [input.legacyProjectId]: input.workspaceId };
-    const mapped = { ...journal.mapped, [input.legacyProjectId]: input.workspaceId };
+    const manual = { ...journal.manual, [input.legacyProjectId]: input.scope };
+    const mapped = { ...journal.mapped, [input.legacyProjectId]: input.scope };
     const automatic = { ...journal.automatic };
     delete automatic[input.legacyProjectId];
     const unmapped = journal.unmapped.filter((id) => id !== input.legacyProjectId);

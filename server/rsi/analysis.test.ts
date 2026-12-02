@@ -1,15 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { RsiPolicySchema } from "../../shared/rsi-model";
-import type { WorkspaceConfig } from "../../shared/workspace";
+import { projectScope, type ProjectConfig } from "../../shared/project";
 import { AnalysisEngine } from "./analysis";
 
+const SCOPE_A = projectScope("proj_a");
+const SCOPE_PATH = projectScope("proj/path:like");
+
 const now = "2026-12-01T00:00:00.000Z";
-const workspace: WorkspaceConfig = {
-  schemaVersion: 2, workspaceId: "wks_a", paseoProjectId: "proj_a", repoPath: "/repo", baseBranch: "main",
+const workspace: ProjectConfig = {
+  schemaVersion: 3, scope: SCOPE_A, projectId: "proj_a", repoPath: "/repo", baseBranch: "main",
   bindingVersion: 1, boundAt: now, lastSeenAt: now,
   provider: "codex/gpt-5.4", verificationProfile: "default", automationMode: "propose",
   nightlyTime: "03:00", timezone: "UTC", vetoWindowMinutes: 60, mergeMethod: "squash", rsiCooldownMinutes: 60,
-  rsiPolicy: RsiPolicySchema.parse({}), paused: false,
+  rsiPolicy: RsiPolicySchema.parse({}), paused: false, conflictReason: null, kind: "git",
 };
 
 describe("AnalysisEngine", () => {
@@ -24,8 +27,8 @@ describe("AnalysisEngine", () => {
 
   it("tags the report with the workspace id and never a filesystem path key", async () => {
     const engine = new AnalysisEngine({ analyzeDimension: async ({ dimension }) => ({ dimension, summary: "checked", opportunities: [], unavailable: [] }) });
-    const report = await engine.run({ workspace: { ...workspace, workspaceId: "wks/path:like" }, trigger: "manual", goals: [] });
-    expect(report.workspaceId).toBe("wks/path:like");
+    const report = await engine.run({ workspace: { ...workspace, scope: SCOPE_PATH }, trigger: "manual", goals: [] });
+    expect(report.workspaceId).toBe(SCOPE_PATH);
     expect(report.scope).toContain("/repo");
   });
 

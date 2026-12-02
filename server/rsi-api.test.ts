@@ -20,17 +20,17 @@ beforeEach(async () => { store = new StateStore(await mkdtemp(join(tmpdir(), "rs
 describe("RSI API decisions", () => {
   it("requires a reason for opportunity rejection", async () => {
     await store.write("opportunities", opportunity.id, opportunity);
-    await expect(opportunityDecision({ store, opportunities: new OpportunityService({ store, now: () => now }), workspaceId: "wks_a", opportunityId: "o1", decision: "reject", reason: "", requireActiveWorkspace: activeGate })).rejects.toThrow(/reason/i);
+    await expect(opportunityDecision({ store, opportunities: new OpportunityService({ store, now: () => now }), workspaceId: "wks_a", opportunityId: "o1", decision: "reject", reason: "", requireActiveProject: activeGate })).rejects.toThrow(/reason/i);
   });
   it("hands an approved opportunity to execution", async () => {
     await store.write("opportunities", opportunity.id, opportunity);
     const executeOpportunity = vi.fn().mockResolvedValue({ id: "goal_1" });
-    await opportunityDecision({ store, opportunities: new OpportunityService({ store, now: () => now }), workspaceId: "wks_a", opportunityId: "o1", decision: "approve", reason: "aligned", executeOpportunity, requireActiveWorkspace: activeGate });
+    await opportunityDecision({ store, opportunities: new OpportunityService({ store, now: () => now }), workspaceId: "wks_a", opportunityId: "o1", decision: "approve", reason: "aligned", executeOpportunity, requireActiveProject: activeGate });
     expect(executeOpportunity).toHaveBeenCalledWith(expect.objectContaining({ id: "o1", status: "approved" }));
   });
   it("records manual decisions as paseo-client", async () => {
     await store.write("opportunities", opportunity.id, opportunity);
-    await opportunityDecision({ store, opportunities: new OpportunityService({ store, now: () => now }), workspaceId: "wks_a", opportunityId: "o1", decision: "approve", reason: "aligned", requireActiveWorkspace: activeGate });
+    await opportunityDecision({ store, opportunities: new OpportunityService({ store, now: () => now }), workspaceId: "wks_a", opportunityId: "o1", decision: "approve", reason: "aligned", requireActiveProject: activeGate });
     expect((await store.list<{ actor: string; action: string }>("events")).find((event) => event.action === "rsi.opportunity.decision")).toMatchObject({ actor: "paseo-client", action: "rsi.opportunity.decision" });
   });
 });
@@ -40,7 +40,7 @@ describe("RSI API workspace ownership", () => {
     await store.write("opportunities", ownedOpportunity.id, ownedOpportunity);
     await expect(opportunityDecision({
       store, opportunities: new OpportunityService({ store, now: () => now }),
-      workspaceId: "wks_a", opportunityId: ownedOpportunity.id, decision: "reject", reason: "x", requireActiveWorkspace: activeGate,
+      workspaceId: "wks_a", opportunityId: ownedOpportunity.id, decision: "reject", reason: "x", requireActiveProject: activeGate,
     })).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 
@@ -48,7 +48,7 @@ describe("RSI API workspace ownership", () => {
     await store.write("opportunities", ownedOpportunity.id, ownedOpportunity);
     const decided = await opportunityDecision({
       store, opportunities: new OpportunityService({ store, now: () => now }),
-      workspaceId: "wks_b", opportunityId: ownedOpportunity.id, decision: "reject", reason: "not aligned", requireActiveWorkspace: activeGate,
+      workspaceId: "wks_b", opportunityId: ownedOpportunity.id, decision: "reject", reason: "not aligned", requireActiveProject: activeGate,
     });
     expect(decided.status).toBe("rejected");
   });
@@ -59,7 +59,7 @@ describe("RSI API workspace ownership", () => {
     const executeOpportunity = vi.fn().mockResolvedValue({ id: "goal_1" });
     await expect(opportunityDecision({
       store, opportunities: new OpportunityService({ store, now: () => now }),
-      workspaceId: "wks_a", opportunityId: legacy.id, decision: "approve", reason: "aligned", executeOpportunity, requireActiveWorkspace: activeGate,
+      workspaceId: "wks_a", opportunityId: legacy.id, decision: "approve", reason: "aligned", executeOpportunity, requireActiveProject: activeGate,
     })).rejects.toMatchObject({ code: "NOT_FOUND" });
     expect(executeOpportunity).not.toHaveBeenCalled();
     expect(await store.read("opportunities", legacy.id)).toMatchObject({ status: "proposed" });
@@ -216,13 +216,13 @@ describe("RSI API workspace ownership", () => {
   it("rejects approving an opportunity on a paused or non-active workspace", async () => {
     await store.write("opportunities", ownedOpportunity.id, ownedOpportunity);
     const executeOpportunity = vi.fn().mockResolvedValue({ id: "goal_1" });
-    const requireActiveWorkspace = vi.fn().mockRejectedValue(new DomainError("INVALID_INPUT", "Workspace is paused and cannot start new work: wks_b"));
+    const requireActiveProject = vi.fn().mockRejectedValue(new DomainError("INVALID_INPUT", "Workspace is paused and cannot start new work: wks_b"));
     await expect(opportunityDecision({
       store, opportunities: new OpportunityService({ store, now: () => now }),
       workspaceId: "wks_b", opportunityId: ownedOpportunity.id, decision: "approve", reason: "aligned",
-      executeOpportunity, requireActiveWorkspace,
+      executeOpportunity, requireActiveProject,
     })).rejects.toMatchObject({ code: "INVALID_INPUT" });
-    expect(requireActiveWorkspace).toHaveBeenCalledWith("wks_b");
+    expect(requireActiveProject).toHaveBeenCalledWith("wks_b");
     // The gate runs before the transition, so a blocked Workspace leaves no half-approved record.
     expect(executeOpportunity).not.toHaveBeenCalled();
     expect(await store.read<{ status: string }>("opportunities", ownedOpportunity.id)).toMatchObject({ status: "proposed" });
@@ -231,38 +231,38 @@ describe("RSI API workspace ownership", () => {
   it("passes the active gate before executing an approved opportunity", async () => {
     await store.write("opportunities", ownedOpportunity.id, ownedOpportunity);
     const executeOpportunity = vi.fn().mockResolvedValue({ id: "goal_1" });
-    const requireActiveWorkspace = vi.fn().mockResolvedValue(undefined);
+    const requireActiveProject = vi.fn().mockResolvedValue(undefined);
     const decided = await opportunityDecision({
       store, opportunities: new OpportunityService({ store, now: () => now }),
       workspaceId: "wks_b", opportunityId: ownedOpportunity.id, decision: "approve", reason: "aligned",
-      executeOpportunity, requireActiveWorkspace,
+      executeOpportunity, requireActiveProject,
     });
-    expect(requireActiveWorkspace).toHaveBeenCalledWith("wks_b");
+    expect(requireActiveProject).toHaveBeenCalledWith("wks_b");
     expect(decided.status).toBe("approved");
     expect(executeOpportunity).toHaveBeenCalledWith(expect.objectContaining({ id: ownedOpportunity.id }));
   });
 
   it("checks ownership before the active gate, so a cross-Workspace approve cannot probe pause state", async () => {
     await store.write("opportunities", ownedOpportunity.id, ownedOpportunity);
-    const requireActiveWorkspace = vi.fn().mockResolvedValue(undefined);
+    const requireActiveProject = vi.fn().mockResolvedValue(undefined);
     await expect(opportunityDecision({
       store, opportunities: new OpportunityService({ store, now: () => now }),
       workspaceId: "wks_a", opportunityId: ownedOpportunity.id, decision: "approve", reason: "aligned",
-      requireActiveWorkspace,
+      requireActiveProject,
     })).rejects.toMatchObject({ code: "NOT_FOUND" });
-    expect(requireActiveWorkspace).not.toHaveBeenCalled();
+    expect(requireActiveProject).not.toHaveBeenCalled();
   });
 
   it("keeps reject and defer available on a paused workspace for recovery", async () => {
     await store.write("opportunities", ownedOpportunity.id, ownedOpportunity);
-    const requireActiveWorkspace = vi.fn().mockRejectedValue(new DomainError("INVALID_INPUT", "Workspace is paused and cannot start new work: wks_b"));
+    const requireActiveProject = vi.fn().mockRejectedValue(new DomainError("INVALID_INPUT", "Workspace is paused and cannot start new work: wks_b"));
     const decided = await opportunityDecision({
       store, opportunities: new OpportunityService({ store, now: () => now }),
       workspaceId: "wks_b", opportunityId: ownedOpportunity.id, decision: "reject", reason: "not aligned",
-      requireActiveWorkspace,
+      requireActiveProject,
     });
     expect(decided.status).toBe("rejected");
-    expect(requireActiveWorkspace).not.toHaveBeenCalled();
+    expect(requireActiveProject).not.toHaveBeenCalled();
   });
 
   it("still requires an explicit reason for global memory purge", async () => {

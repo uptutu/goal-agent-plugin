@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Effect, EvidenceRecord, GoalRecord, WorkflowRun } from "../../shared/model";
-import type { WorkspaceConfig } from "../../shared/workspace";
+import type { ProjectConfig } from "../../shared/project";
 import { DomainError } from "../errors";
 import { transitionGoal } from "../goals/lifecycle";
 import { StateStore } from "../state/store";
@@ -37,7 +37,7 @@ export class WorkflowPipeline {
     await this.store.write("effects", id, { schemaVersion: 1, id, goalId, kind, status, ...extra });
   }
 
-  async resumeExisting(workspace: WorkspaceConfig, initial: GoalRecord): Promise<{ status: string; runId: string }> {
+  async resumeExisting(workspace: ProjectConfig, initial: GoalRecord): Promise<{ status: string; runId: string }> {
     const goal = await this.store.read<GoalRecord>("goals", initial.id) ?? initial;
     const run = (await this.store.list<WorkflowRun>("runs")).filter((item) => item.goalId === goal.id).sort((a, b) => b.attempt - a.attempt)[0];
     if (!run) throw new DomainError("NOT_FOUND", "No run to resume");
@@ -46,7 +46,7 @@ export class WorkflowPipeline {
     return this.complete(workspace, goal, run, execution);
   }
 
-  async resumePr(workspace: WorkspaceConfig, initial: GoalRecord): Promise<{ status: string; runId: string }> {
+  async resumePr(workspace: ProjectConfig, initial: GoalRecord): Promise<{ status: string; runId: string }> {
     let goal = await this.store.read<GoalRecord>("goals", initial.id) ?? initial;
     if (!["pr-open", "reviewing"].includes(goal.status)) return { status: goal.status, runId: "" };
     const runs = (await this.store.list<WorkflowRun>("runs")).filter((run) => run.goalId === goal.id).sort((a, b) => b.attempt - a.attempt);
@@ -87,7 +87,7 @@ export class WorkflowPipeline {
     return { status: "merged", runId: run.id };
   }
 
-  async run(workspace: WorkspaceConfig, initial: GoalRecord): Promise<{ status: string; runId: string }> {
+  async run(workspace: ProjectConfig, initial: GoalRecord): Promise<{ status: string; runId: string }> {
     let goal = await this.store.read<GoalRecord>("goals", initial.id) ?? initial;
     if (workspace.automationMode === "observe") {
       const observed = transitionGoal(goal, { type: "block", reason: "Observe mode: no code changes are created" });
@@ -113,7 +113,7 @@ export class WorkflowPipeline {
     return this.complete(workspace, goal, run, execution);
   }
 
-  private async complete(workspace: WorkspaceConfig, initialGoal: GoalRecord, run: WorkflowRun, execution: Awaited<ReturnType<PaseoExecutor["startRun"]>>): Promise<{ status: string; runId: string }> {
+  private async complete(workspace: ProjectConfig, initialGoal: GoalRecord, run: WorkflowRun, execution: Awaited<ReturnType<PaseoExecutor["startRun"]>>): Promise<{ status: string; runId: string }> {
     let goal = initialGoal;
     let updatedGoal: GoalRecord;
     if (execution.status !== "idle") {

@@ -1,8 +1,8 @@
 import type { RsiOpportunity, RsiPolicy } from "../../shared/rsi-model";
-import type { WorkspaceConfig } from "../../shared/workspace";
+import type { ProjectConfig } from "../../shared/project";
 import { pathMatches } from "../delivery/github";
 
-export type AutoExecutionInput = { workspace: WorkspaceConfig; opportunity: RsiOpportunity; policy: RsiPolicy; headSha: string; budgetRemaining: boolean; trustedCommands: string[][] };
+export type AutoExecutionInput = { workspace: ProjectConfig; opportunity: RsiOpportunity; policy: RsiPolicy; headSha: string; budgetRemaining: boolean; trustedCommands: string[][] };
 export type AutoExecutionDecision = { allowed: true; reason: string } | { allowed: false; reason: string; requiresHuman: boolean };
 
 const highRisk = /(^|\/)(auth|permission|payment|migration|production)(\/|$)|(^|\/)\.env($|\.)|secret|credential|private[_-]?key/i;

@@ -3,7 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { readSnapshot } from "./snapshot";
-import { WorkspaceSummarySchema } from "../shared/workspace";
+import { ProjectSummarySchema, projectScope } from "../shared/project";
+
+const SCOPE_A = projectScope("proj_a");
+const SCOPE_B = projectScope("proj_b");
 
 /** Fixture with one goal per Workspace plus goalless/global records the scoped read must not leak. */
 async function dualReadState(): Promise<{ root: string; globalRoot: string }> {
@@ -23,8 +26,8 @@ async function dualReadState(): Promise<{ root: string; globalRoot: string }> {
   await mkdir(join(root, "goal-runs", "run_b"), { recursive: true });
   await mkdir(join(globalRoot, "memories"));
 
-  await writeFile(join(root, "goals", "g_a.json"), JSON.stringify({ id: "g_a", status: "merged", workspaceId: "wks_a", mergedSha: "abc123", rawInput: "Alpha goal" }));
-  await writeFile(join(root, "goals", "g_b.json"), JSON.stringify({ id: "g_b", status: "running", workspaceId: "wks_b", rawInput: "Beta goal" }));
+  await writeFile(join(root, "goals", "g_a.json"), JSON.stringify({ id: "g_a", status: "merged", workspaceId: SCOPE_A, mergedSha: "abc123", rawInput: "Alpha goal" }));
+  await writeFile(join(root, "goals", "g_b.json"), JSON.stringify({ id: "g_b", status: "running", workspaceId: SCOPE_B, rawInput: "Beta goal" }));
 
   await writeFile(join(root, "runs", "r_a.json"), JSON.stringify({ id: "r_a", goalId: "g_a", attempt: 1, status: "failed", currentStep: "verify", startedAt: "2026-12-01T00:00:00.000Z" }));
   await writeFile(join(root, "runs", "r_b.json"), JSON.stringify({ id: "r_b", goalId: "g_b", attempt: 1, status: "verification-failed", currentStep: "verify", startedAt: "2026-12-01T00:00:00.000Z" }));
@@ -38,19 +41,19 @@ async function dualReadState(): Promise<{ root: string; globalRoot: string }> {
   // Goalless Workspace-owned audit events: the RSI RPCs record the owner in `details.workspaceId`,
   // and a decision event also carries a `goalId` whose Goal belongs to a different Workspace —
   // the recorded owner must win over the Goal fallback (matching `NightlyRunner.eventOwner`).
-  await writeFile(join(root, "events", "ev_rsi_a.json"), JSON.stringify({ id: "ev_rsi_a", at: "2026-12-01T00:00:00.000Z", actor: "paseo-client", action: "rsi.scan-now", result: "ok", details: { workspaceId: "wks_a", trigger: "manual" } }));
-  await writeFile(join(root, "events", "ev_rsi_b.json"), JSON.stringify({ id: "ev_rsi_b", at: "2026-12-01T00:00:00.000Z", actor: "paseo-client", action: "rsi.memory.purge", result: "purged", details: { workspaceId: "wks_b", memoryId: "mem_b" } }));
-  await writeFile(join(root, "events", "ev_legacy_a.json"), JSON.stringify({ id: "ev_legacy_a", at: "2026-12-01T00:00:00.000Z", actor: "paseo-client", action: "rsi.skill.decision", result: "approve", details: { projectId: "wks_a", skillId: "s1" } }));
-  await writeFile(join(root, "events", "ev_override.json"), JSON.stringify({ id: "ev_override", at: "2026-12-01T00:00:00.000Z", actor: "paseo-client", action: "rsi.opportunity.decision", result: "approve", goalId: "g_b", details: { workspaceId: "wks_a", opportunityId: "o1" } }));
+  await writeFile(join(root, "events", "ev_rsi_a.json"), JSON.stringify({ id: "ev_rsi_a", at: "2026-12-01T00:00:00.000Z", actor: "paseo-client", action: "rsi.scan-now", result: "ok", details: { workspaceId: SCOPE_A, trigger: "manual" } }));
+  await writeFile(join(root, "events", "ev_rsi_b.json"), JSON.stringify({ id: "ev_rsi_b", at: "2026-12-01T00:00:00.000Z", actor: "paseo-client", action: "rsi.memory.purge", result: "purged", details: { workspaceId: SCOPE_B, memoryId: "mem_b" } }));
+  await writeFile(join(root, "events", "ev_legacy_a.json"), JSON.stringify({ id: "ev_legacy_a", at: "2026-12-01T00:00:00.000Z", actor: "paseo-client", action: "rsi.skill.decision", result: "approve", details: { projectId: SCOPE_A, skillId: "s1" } }));
+  await writeFile(join(root, "events", "ev_override.json"), JSON.stringify({ id: "ev_override", at: "2026-12-01T00:00:00.000Z", actor: "paseo-client", action: "rsi.opportunity.decision", result: "approve", goalId: "g_b", details: { workspaceId: SCOPE_A, opportunityId: "o1" } }));
 
-  await writeFile(join(root, "rsi-reports", "rep_a.json"), JSON.stringify({ id: "rep_a", projectId: "project_1", trigger: "manual", status: "complete", startedAt: "2026-12-01T00:00:00.000Z", finishedAt: "2026-12-01T00:10:00.000Z", workspaceId: "wks_a" }));
-  await writeFile(join(root, "rsi-reports", "rep_b.json"), JSON.stringify({ id: "rep_b", projectId: "project_1", trigger: "manual", status: "complete", startedAt: "2026-12-01T00:00:00.000Z", finishedAt: "2026-12-01T00:10:00.000Z", workspaceId: "wks_b" }));
+  await writeFile(join(root, "rsi-reports", "rep_a.json"), JSON.stringify({ id: "rep_a", projectId: "project_1", trigger: "manual", status: "complete", startedAt: "2026-12-01T00:00:00.000Z", finishedAt: "2026-12-01T00:10:00.000Z", workspaceId: SCOPE_A }));
+  await writeFile(join(root, "rsi-reports", "rep_b.json"), JSON.stringify({ id: "rep_b", projectId: "project_1", trigger: "manual", status: "complete", startedAt: "2026-12-01T00:00:00.000Z", finishedAt: "2026-12-01T00:10:00.000Z", workspaceId: SCOPE_B }));
 
-  await writeFile(join(root, "rsi-cycles", "cyc_a.json"), JSON.stringify({ workspaceId: "wks_a", projectId: "project_1", running: false, failures: 0, nextScanAt: "2026-12-01T03:00:00.000Z", lastStatus: "complete" }));
+  await writeFile(join(root, "rsi-cycles", "cyc_a.json"), JSON.stringify({ workspaceId: SCOPE_A, projectId: "project_1", running: false, failures: 0, nextScanAt: "2026-12-01T03:00:00.000Z", lastStatus: "complete" }));
   await writeFile(join(root, "rsi", "p1.json"), JSON.stringify({ projectId: "project_1", lastMergedAt: "2026-11-30T00:00:00.000Z", nextScanAt: "2026-12-01T02:00:00.000Z" }));
 
-  await writeFile(join(root, "memories", "mem_a.json"), JSON.stringify({ id: "mem_a", scope: "project", projectId: "project_1", rule: "Prefer small diffs", reason: "Large diffs stall review", createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-01T00:00:00.000Z", workspaceId: "wks_a" }));
-  await writeFile(join(root, "memories", "mem_b.json"), JSON.stringify({ id: "mem_b", scope: "project", projectId: "project_1", rule: "Pin versions", reason: "Floating versions break builds", createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-01T00:00:00.000Z", workspaceId: "wks_b" }));
+  await writeFile(join(root, "memories", "mem_a.json"), JSON.stringify({ id: "mem_a", scope: "project", projectId: "project_1", rule: "Prefer small diffs", reason: "Large diffs stall review", createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-01T00:00:00.000Z", workspaceId: SCOPE_A }));
+  await writeFile(join(root, "memories", "mem_b.json"), JSON.stringify({ id: "mem_b", scope: "project", projectId: "project_1", rule: "Pin versions", reason: "Floating versions break builds", createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-01T00:00:00.000Z", workspaceId: SCOPE_B }));
   await writeFile(join(globalRoot, "memories", "gmem.json"), JSON.stringify({ id: "gmem_1", scope: "global", rule: "Global rule", reason: "Applies everywhere", createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-01T00:00:00.000Z" }));
 
   await writeFile(join(root, "proposals", "prop_1.json"), JSON.stringify({ id: "prop_1", status: "pending-approval", proposal: { title: "Tighten gates", risk: "medium", evidenceKind: "diff", evidence: ["e_a"] } }));
@@ -65,12 +68,12 @@ async function dualReadState(): Promise<{ root: string; globalRoot: string }> {
 describe("workspace-scoped snapshot", () => {
   it("returns only records for the requested workspace", async () => {
     const { root } = await dualReadState();
-    const snapshot = readSnapshot({ stateDir: root, workspaceId: "wks_a" });
+    const snapshot = readSnapshot({ stateDir: root, workspaceId: SCOPE_A });
     expect(snapshot.goals).toHaveLength(1);
-    const goals = snapshot.goals.every((goal) => goal.workspaceId === "wks_a");
+    const goals = snapshot.goals.every((goal) => goal.workspaceId === SCOPE_A);
     expect(goals).toBe(true);
     expect(snapshot.rsiReports).toHaveLength(1);
-    const reports = snapshot.rsiReports.every((report) => report.workspaceId === "wks_a");
+    const reports = snapshot.rsiReports.every((report) => report.workspaceId === SCOPE_A);
     expect(reports).toBe(true);
   });
 
@@ -80,22 +83,22 @@ describe("workspace-scoped snapshot", () => {
    */
   it("never returns another workspace's goals", async () => {
     const { root } = await dualReadState();
-    expect(readSnapshot({ stateDir: root, workspaceId: "wks_a" }).goals.map((goal) => goal.id)).toEqual(["g_a"]);
-    expect(readSnapshot({ stateDir: root, workspaceId: "wks_b" }).goals.map((goal) => goal.id)).toEqual(["g_b"]);
+    expect(readSnapshot({ stateDir: root, workspaceId: SCOPE_A }).goals.map((goal) => goal.id)).toEqual(["g_a"]);
+    expect(readSnapshot({ stateDir: root, workspaceId: SCOPE_B }).goals.map((goal) => goal.id)).toEqual(["g_b"]);
   });
 
   it("no longer echoes a legacy projectId", async () => {
     const { root } = await dualReadState();
-    expect(readSnapshot({ stateDir: root, workspaceId: "wks_a" })).not.toHaveProperty("projectId");
+    expect(readSnapshot({ stateDir: root, workspaceId: SCOPE_A })).not.toHaveProperty("projectId");
   });
 
   it("joins executions, evidence, events, and runs to the scoped goals only", async () => {
     const { root } = await dualReadState();
-    const snapshot = readSnapshot({ stateDir: root, workspaceId: "wks_a" });
+    const snapshot = readSnapshot({ stateDir: root, workspaceId: SCOPE_A });
     expect(snapshot.executions.map((run) => run.id)).toEqual(["r_a"]);
     expect(snapshot.evidence.map((item) => item.id)).toEqual(["e_a"]);
     expect(snapshot.runs.map((run) => run.goalId)).toEqual(["g_a"]);
-    const other = readSnapshot({ stateDir: root, workspaceId: "wks_b" });
+    const other = readSnapshot({ stateDir: root, workspaceId: SCOPE_B });
     expect(other.executions.map((run) => run.id)).toEqual(["r_b"]);
     expect(other.evidence.map((item) => item.id)).toEqual(["e_b"]);
     expect(other.runs.map((run) => run.goalId)).toEqual(["g_b"]);
@@ -103,13 +106,13 @@ describe("workspace-scoped snapshot", () => {
 
   it("keeps goalless Workspace-owned events in the scoped read", async () => {
     const { root } = await dualReadState();
-    const snapshot = readSnapshot({ stateDir: root, workspaceId: "wks_a" });
+    const snapshot = readSnapshot({ stateDir: root, workspaceId: SCOPE_A });
     // The Goal-owned event plus every event whose `details.workspaceId` records wks_a as the owner,
     // including the decision whose recorded owner overrides its cross-Workspace `goalId`. A legacy
     // `details.projectId` is migration-only data and must not claim a colliding Workspace.
     expect(snapshot.events.map((event) => event.id).sort()).toEqual(["ev_a", "ev_override", "ev_rsi_a"]);
 
-    const other = readSnapshot({ stateDir: root, workspaceId: "wks_b" });
+    const other = readSnapshot({ stateDir: root, workspaceId: SCOPE_B });
     expect(other.events.map((event) => event.id).sort()).toEqual(["ev_b", "ev_rsi_b"]);
   });
 
@@ -118,11 +121,11 @@ describe("workspace-scoped snapshot", () => {
     await mkdir(join(root, "goals"));
     await mkdir(join(root, "events"));
     await mkdir(join(root, "rsi-cycles"));
-    await writeFile(join(root, "goals", "legacy.json"), JSON.stringify({ id: "legacy", projectId: "wks_a", status: "running", rawInput: "Legacy" }));
+    await writeFile(join(root, "goals", "legacy.json"), JSON.stringify({ id: "legacy", projectId: SCOPE_A, status: "running", rawInput: "Legacy" }));
     await writeFile(join(root, "events", "goal-event.json"), JSON.stringify({ id: "goal-event", at: "2026-12-01T00:00:00.000Z", actor: "system", action: "goal.create", goalId: "legacy", result: "ok", details: {} }));
-    await writeFile(join(root, "events", "project-event.json"), JSON.stringify({ id: "project-event", at: "2026-12-01T00:00:00.000Z", actor: "system", action: "rsi.scan-now", result: "ok", details: { projectId: "wks_a" } }));
-    await writeFile(join(root, "rsi-cycles", "legacy-cycle.json"), JSON.stringify({ projectId: "wks_a", nextScanAt: "2026-12-01T03:00:00.000Z", lastStatus: "complete" }));
-    const snapshot = readSnapshot({ stateDir: root, workspaceId: "wks_a" });
+    await writeFile(join(root, "events", "project-event.json"), JSON.stringify({ id: "project-event", at: "2026-12-01T00:00:00.000Z", actor: "system", action: "rsi.scan-now", result: "ok", details: { projectId: SCOPE_A } }));
+    await writeFile(join(root, "rsi-cycles", "legacy-cycle.json"), JSON.stringify({ projectId: SCOPE_A, nextScanAt: "2026-12-01T03:00:00.000Z", lastStatus: "complete" }));
+    const snapshot = readSnapshot({ stateDir: root, workspaceId: SCOPE_A });
     expect(snapshot.goals).toEqual([]);
     expect(snapshot.events).toEqual([]);
     expect(snapshot.rsiState).toEqual({ nextScanAt: null, lastStatus: null, lastMergedAt: null });
@@ -130,7 +133,7 @@ describe("workspace-scoped snapshot", () => {
 
   it("keeps owner-less legacy proposals and approvals out of every workspace read", async () => {
     const { root } = await dualReadState();
-    for (const workspaceId of ["wks_a", "wks_b"]) {
+    for (const workspaceId of [SCOPE_A, SCOPE_B]) {
       const snapshot = readSnapshot({ stateDir: root, workspaceId });
       expect(snapshot.proposals).toEqual([]);
       expect(snapshot.approvals).toEqual([]);
@@ -139,30 +142,30 @@ describe("workspace-scoped snapshot", () => {
 
   it("reads workspace RSI state from rsi-cycles and never from the legacy rsi collection", async () => {
     const { root } = await dualReadState();
-    const snapshot = readSnapshot({ stateDir: root, workspaceId: "wks_a" });
+    const snapshot = readSnapshot({ stateDir: root, workspaceId: SCOPE_A });
     expect(snapshot.rsiState.nextScanAt).toBe("2026-12-01T03:00:00.000Z");
     expect(snapshot.rsiState.lastStatus).toBe("complete");
     // wks_b has no cycle record; the legacy `rsi` collection must not speak for it.
-    expect(readSnapshot({ stateDir: root, workspaceId: "wks_b" }).rsiState).toEqual({ nextScanAt: null, lastStatus: null, lastMergedAt: null });
+    expect(readSnapshot({ stateDir: root, workspaceId: SCOPE_B }).rsiState).toEqual({ nextScanAt: null, lastStatus: null, lastMergedAt: null });
   });
 
   it("scopes project memories but never global memories", async () => {
     const { root, globalRoot } = await dualReadState();
-    const snapshot = readSnapshot({ stateDir: root, globalMemoryDir: globalRoot, workspaceId: "wks_a" });
+    const snapshot = readSnapshot({ stateDir: root, globalMemoryDir: globalRoot, workspaceId: SCOPE_A });
     expect(snapshot.projectMemories.map((memory) => memory.id)).toEqual(["mem_a"]);
     expect(snapshot.globalMemories.map((memory) => memory.id)).toEqual(["gmem_1"]);
   });
 
   it("echoes the workspace summary and computes metrics from the filtered records", async () => {
     const { root } = await dualReadState();
-    const workspace = WorkspaceSummarySchema.parse({ workspaceId: "wks_a", title: "Alpha", paseoProjectId: "proj_1", projectDisplayName: "Alpha project", directory: "/alpha", branch: "main", status: "active", configured: true, paused: false, available: true, unavailableReason: null });
-    const snapshot = readSnapshot({ stateDir: root, workspaceId: "wks_a", workspace });
-    expect(snapshot.workspace?.workspaceId).toBe("wks_a");
+    const project = ProjectSummarySchema.parse({ scope: SCOPE_A, projectId: "proj_a", title: "Alpha", directory: "/alpha", branch: "main", kind: "git", status: "active", configured: true, paused: false, available: true, unavailableReason: null });
+    const snapshot = readSnapshot({ stateDir: root, workspaceId: SCOPE_A, project });
+    expect(snapshot.project?.projectId).toBe("proj_a");
     expect(snapshot.metrics.builds).toBe(1);
     expect(snapshot.metrics.merges).toBe(1);
     expect(snapshot.metrics.failedRuns).toBe(1);
     expect(snapshot.metrics.notRunChecks).toBe(1);
-    const other = readSnapshot({ stateDir: root, workspaceId: "wks_b" });
+    const other = readSnapshot({ stateDir: root, workspaceId: SCOPE_B });
     expect(other.metrics.builds).toBe(1);
     expect(other.metrics.merges).toBe(0);
     expect(other.metrics.failedRuns).toBe(1);
@@ -175,9 +178,9 @@ describe("extended snapshot", () => {
     const root = await mkdtemp(join(tmpdir(), "snapshot-"));
     await mkdir(join(root, "goals"));
     await mkdir(join(root, "evidence"));
-    await writeFile(join(root, "goals", "g1.json"), JSON.stringify({ id: "g1", status: "running", workspaceId: "wks_a", rawInput: "Goal" }));
+    await writeFile(join(root, "goals", "g1.json"), JSON.stringify({ id: "g1", status: "running", workspaceId: SCOPE_A, rawInput: "Goal" }));
     await writeFile(join(root, "evidence", "e1.json"), JSON.stringify({ schemaVersion: 1, id: "e1", goalId: "g1", runId: "r1", kind: "review", label: "browser", status: "not_run", required: true, reason: "No browser", createdAt: "2026-12-01T00:00:00.000Z", summary: "browser" }));
-    const snapshot = readSnapshot({ stateDir: root, workspaceId: "wks_a" });
+    const snapshot = readSnapshot({ stateDir: root, workspaceId: SCOPE_A });
     expect(snapshot.evidence[0]).toMatchObject({ status: "not_run", reason: "No browser" });
     expect(snapshot.metrics.notRunChecks).toBe(1);
     expect(snapshot.metrics.costUsd).toBeUndefined();
@@ -185,8 +188,8 @@ describe("extended snapshot", () => {
   it("shows persisted RSI cooldown", async () => {
     const root = await mkdtemp(join(tmpdir(), "snapshot-"));
     await mkdir(join(root, "rsi-cycles"));
-    await writeFile(join(root, "rsi-cycles", "cyc.json"), JSON.stringify({ workspaceId: "wks_a", lastMergedAt: "2026-12-01T00:00:00.000Z", nextScanAt: "2026-12-01T01:00:00.000Z" }));
-    expect(readSnapshot({ stateDir: root, workspaceId: "wks_a" }).rsiState.nextScanAt).toBe("2026-12-01T01:00:00.000Z");
+    await writeFile(join(root, "rsi-cycles", "cyc.json"), JSON.stringify({ workspaceId: SCOPE_A, lastMergedAt: "2026-12-01T00:00:00.000Z", nextScanAt: "2026-12-01T01:00:00.000Z" }));
+    expect(readSnapshot({ stateDir: root, workspaceId: SCOPE_A }).rsiState.nextScanAt).toBe("2026-12-01T01:00:00.000Z");
   });
   it("exposes goal contract, clarification, run plan, and audit events", async () => {
     const root = await mkdtemp(join(tmpdir(), "snapshot-"));
@@ -194,7 +197,7 @@ describe("extended snapshot", () => {
     await mkdir(join(root, "runs"));
     await mkdir(join(root, "events"));
     await writeFile(join(root, "goals", "g1.json"), JSON.stringify({
-      id: "g1", status: "clarifying", workspaceId: "wks_a", rawInput: "Add filters", restatement: "Add status filters", assumptions: ["Reuse query state"],
+      id: "g1", status: "clarifying", workspaceId: SCOPE_A, rawInput: "Add filters", restatement: "Add status filters", assumptions: ["Reuse query state"],
       clarificationMessages: [{ id: "m1", role: "user", text: "Add filters", at: "2026-12-01T00:00:00.000Z", specRevision: 0 }],
       spec: { title: "Filters", problem: "Hard to find goals", desiredOutcome: "Filter by status", acceptanceCriteria: [] },
     }));
@@ -205,7 +208,7 @@ describe("extended snapshot", () => {
     await writeFile(join(root, "events", "e1.json"), JSON.stringify({
       id: "e1", at: "2026-12-01T00:00:00.000Z", actor: "paseo-client", action: "goal.create", goalId: "g1", result: "ok", details: {},
     }));
-    const snapshot = readSnapshot({ stateDir: root, workspaceId: "wks_a" });
+    const snapshot = readSnapshot({ stateDir: root, workspaceId: SCOPE_A });
     expect(snapshot.goals[0]).toMatchObject({ rawInput: "Add filters", restatement: "Add status filters", riskLevel: "low" });
     expect(snapshot.goals[0].clarificationMessages[0]).toMatchObject({ role: "user", text: "Add filters" });
     expect(snapshot.executions[0].plan[0]).toMatchObject({ title: "Implement" });

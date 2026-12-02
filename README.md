@@ -4,34 +4,38 @@ Goal-driven workflow plugin for Paseo: clarify and confirm a goal, implement it 
 verify the exact commit, independently review it, open a PR, and merge only through explicit risk gates.
 It also persists RSI cooldowns, nightly reports, lessons, and recoverable external effects.
 
-## Workspaces are the project boundary
+## Projects are the management boundary
 
-A **Paseo Workspace** is the one project boundary. Goals, RSI reports and opportunities, project memory,
-nightly reports, lessons, and automation policy all belong to the Workspace you select in the picker at the
-top of the screen — they never mix between Workspaces. Workspace identity, directory, and base branch all come
-from Paseo; the plugin never accepts a repository path from the client.
+A **Paseo Project** is the management boundary. Goals, RSI reports and opportunities, project memory,
+nightly reports, lessons, and automation policy belong to the Project selected in the console. Multiple
+sessions of one Project share that history; Projects without an active session are selectable too.
+Project identity and root directory come from Paseo. The execution baseline comes from trusted Host
+configuration, rather than a session's current branch. The client cannot supply a repository path.
 
-Two Paseo Worktrees over the same repository are two independent Workspaces with their own Goals and RSI. The
-plugin keeps one Host-level state directory, and every record in it records which Workspace owns it.
+The Chinese product name is **超级目标**. The plugin keeps its runtime ID, `goal-agent`, and one Host-level
+state directory. For storage compatibility, existing management-owner fields such as `workspaceId` contain
+`project:v1:<Paseo project ID>`. A run's `workspaceId` continues to identify its actual isolated execution
+Workspace.
 
-Select a Workspace before opening a scoped screen: with no selection those screens have no history to show,
-because snapshots are Workspace-scoped. The sidebar badge is a separate Host-level aggregate of actionable
-Goals, pending proposals, and approvals. Archiving a Workspace, losing its directory, or a Paseo outage blocks
-*new* work only — history stays readable, and restoring the Workspace makes its existing state usable again.
+Select a Project before opening scoped history. Host settings remain accessible without a selection.
+The sidebar badge is a separate Host-level aggregate of actionable Goals, pending proposals, and approvals.
+A removed Project, inaccessible root, or Paseo outage blocks new work while stored history stays readable.
+Archiving a session does not archive its parent Project.
 
 Settings are split to match: **Host settings** cover the state directory, global memory, maintenance cadence,
-and the defaults applied to newly bound Workspaces. **Workspace settings** cover that Workspace's own provider,
+and the defaults applied to newly bound Projects. **Project settings** cover that Project's own provider,
 automation mode, veto window, merge method, nightly time, timezone, RSI policy, and pause.
 
-## Workspace RSI and memory
+## Project RSI and memory
 
 RSI continuously reviews security, performance, logic, goal progress, feature opportunities, architecture, and
-dependency health **within one Workspace**. It produces evidence-backed reports and a pre-deduplicated
+dependency health **within one Project**. It produces evidence-backed reports and a pre-deduplicated
 opportunity backlog. Low-risk opportunities can be auto-implemented only inside an explicit pre-authorization
 policy; new features and product decisions always require a person.
 
-Project memory captures lessons and corrections per Workspace. Global memory stores sanitized, cross-Workspace
-patterns and requires at least two Workspaces and three distinct dates before promotion. Weekly maintenance
+Project memory captures lessons and corrections per Project. Global memory stores sanitized, cross-Project
+patterns and requires at least two Projects and three distinct dates before promotion. Multiple sessions of
+one Project count as one source. Weekly maintenance
 proposes cleanup, and monthly maintenance proposes skills; permanent deletion and skill/policy approval remain
 user actions.
 
@@ -49,9 +53,10 @@ See [OVERVIEW.md](OVERVIEW.md) for the surface contract and
 paseo-plugin.json   manifest (id, Paseo requirement)
 index.server.ts    settings, RPC, scheduler bootstrap, Paseo/Git orchestration
 index.client.tsx   goal console and settings screen
-client/            React Native goal, evidence, learning, Workspace picker, and settings views
+client/            React Native goal, evidence, learning, Project picker, and settings views
 server/            state machine, atomic store, scheduler, verification, delivery, recovery
-server/workspaces/ Workspace resolver, registry, ownership checks, and safe storage keys
+server/projects/   Project resolver, registry, API, and scope migration
+server/workspaces/ legacy mapping, ownership checks, and safe storage keys
 shared/            Zod domain schemas, RPC contracts, settings and snapshot schemas
 ```
 
@@ -92,27 +97,35 @@ paseo plugin ls goal-agent               # expect running at the new revision
 
 The daemon follows the remote default HEAD, so a push is enough: no file copy and no reload.
 
-Set **`stateDir`** through Paseo's native settings or `paseo plugin settings` on first run. The Goal agent
-Host form displays this native-authoritative value read-only; it cannot move the state store. `stateDir` is
-deliberately not defaulted to a development path. There is nothing else to configure for identity: a project
-is a Paseo Workspace, so you pick one in the console rather than entering a repository path. The server
+### First run: set the state directory
+
+The plugin keeps goals, RSI reports, and memory in a **state directory**, and it has no default: the user
+confirms the path, because it decides where that history lives. On a fresh install the console shows a first-run
+card with a suggested path (`<Paseo home>/goal-agent-state`); save it and the plugin boots with it on the next
+call — no reload, no daemon restart. The same value can be set in Paseo's own settings
+(Settings → Plugins → goal-agent); Paseo 0.17.6 has no `paseo plugin settings` command.
+
+The Goal agent Host form displays the value read-only, because the state directory is native-authoritative and
+the plugin must not move its own store. Moving it later is a separate action: the plugin keeps serving the
+directory it booted with until it is reloaded, and the old files stay where they are. There is nothing else to configure for identity:
+pick a Paseo Project in the console rather than entering a repository path. The server
 initializes its store when the first plugin RPC or agent-turn hook supplies a Paseo API context; open the
 console once after installation or reload.
 
-Select a Workspace in the picker, then the console supports creating goals, answering clarification, confirming
+Select a Project in the picker, then the console supports creating goals, answering clarification, confirming
 specifications, pausing/resuming, canceling, risk decisions, execution status, evidence (`Not run` included),
-nightly reports, lessons, and Host/Workspace settings. `stateDir` changes require Paseo's native settings or
-the settings CLI, followed by a daemon restart/plugin reload.
+nightly reports, lessons, and Host/Project settings. `stateDir` changes require Paseo's native settings,
+followed by a plugin reload.
 
-## Upgrading from a single-project install
+## Upgrading from earlier ownership models
 
-On every boot the plugin backs up `stateDir` (only when something will change) and migrates legacy
-project-scoped records onto Workspaces, matching each legacy `repoPath` against a Paseo Workspace directory by
-exact path. The migration never guesses: a legacy project with zero or several matches stays unmapped, and the
-console shows a banner where you pick its Workspace explicitly. A Workspace can own only one legacy project,
-and an applied automatic mapping remains pinned if Paseo directories later change.
-See [docs/goal-agent-operations.md](docs/goal-agent-operations.md#workspace-migration) for the backup location,
-the journal, and the known limitations.
+On boot the plugin maps legacy single-project records by exact host Project-root match, then moves older
+Workspace-owned records to their parent Project scope. Both migrations back up changed stores and keep
+journals. Unmatched records stay read-only and appear in the manual mapping banner. Conflicting policies
+pause the Project until a user reviews and saves the intended settings. Existing Project settings
+survive restarts, and actual execution Workspace IDs remain unchanged.
+See [docs/goal-agent-operations.md](docs/goal-agent-operations.md#project-scope-migration) for backups,
+crash recovery, manual mapping, and limitations.
 
 Clarification uses a single questionnaire round. Every question is derived from first principles and includes
 its decision impact, option benefits/costs/risks, a recommendation with rationale, reversibility, and a custom
@@ -122,12 +135,12 @@ scope and acceptance criteria, and explicitly confirm before the specification h
 
 ## Safety invariants
 
-- A Workspace is the project boundary: no RPC mutates a record another Workspace owns, and cross-Workspace
+- A Project is the management boundary: no RPC mutates a record another Project owns, and cross-Project
   access returns `NOT_FOUND` rather than leaking existence.
-- No new Goal, scan, or execution starts in a paused, archived, missing, or unreachable Workspace; its history
+- No new Goal, scan, or execution starts in a paused, missing, or unreachable Project; its history
   stays readable.
-- Goal implementation always runs in a new isolated Paseo Worktree, never in the management Workspace directory.
-- Non-Git Workspaces allow scheduled/manual read-only RSI analysis, but code execution and auto-implementation stay blocked.
+- Goal implementation always runs in a new isolated Paseo Worktree, never directly in the Project root.
+- Non-Git Projects allow scheduled/manual read-only RSI analysis, but code execution and auto-implementation stay blocked.
 - No implementation starts before `clarifying → awaiting-confirmation → approved`.
 - Objective evidence is collected after the implementation commit and bound to that HEAD.
 - A required failed or `Not run` check blocks PR creation.

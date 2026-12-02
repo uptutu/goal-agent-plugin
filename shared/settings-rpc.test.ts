@@ -1,44 +1,45 @@
 import { describe, expect, it } from "vitest";
-import { settingsReadRpc, settingsSaveRpc, workspaceSettingsReadRpc, workspaceSettingsSaveRpc } from "./settings-rpc";
+import { projectSettingsReadRpc, projectSettingsSaveRpc, settingsReadRpc, settingsSaveRpc } from "./settings-rpc";
 
-describe("Workspace settings RPC contracts", () => {
+describe("Project settings RPC contracts", () => {
   it("uses SDK-valid lowercase RPC names", () => {
-    for (const rpc of [workspaceSettingsReadRpc, workspaceSettingsSaveRpc, settingsReadRpc, settingsSaveRpc]) {
+    for (const rpc of [projectSettingsReadRpc, projectSettingsSaveRpc, settingsReadRpc, settingsSaveRpc]) {
       expect(rpc.name).toMatch(/^[a-z][a-z0-9._-]*$/);
     }
   });
 
-  it("workspaceSettingsReadRpc requires workspaceId", () => {
-    expect(workspaceSettingsReadRpc.input.safeParse({}).success).toBe(false);
-    expect(workspaceSettingsReadRpc.input.safeParse({ workspaceId: "wks_a" }).success).toBe(true);
+  it("projectSettingsReadRpc requires a Project scope", () => {
+    expect(projectSettingsReadRpc.input.safeParse({}).success).toBe(false);
+    expect(projectSettingsReadRpc.input.safeParse({ workspaceId: "wks_a" }).success).toBe(false);
+    expect(projectSettingsReadRpc.input.safeParse({ workspaceId: "project:v1:proj_1" }).success).toBe(true);
   });
 
-  it("workspaceSettingsReadRpc output carries revision and Workspace settings values", () => {
-    const parsed = workspaceSettingsReadRpc.output.safeParse({ revision: "r1", values: {} });
+  it("projectSettingsReadRpc output carries revision and Project settings values", () => {
+    const parsed = projectSettingsReadRpc.output.safeParse({ revision: "r1", values: {} });
     expect(parsed.success).toBe(true);
     expect(parsed.success && parsed.data.values.paused).toBe(false);
     expect(parsed.success && parsed.data.values.rsiPolicy.enabled).toBe(false);
   });
 
-  it("workspaceSettingsSaveRpc requires workspaceId, revision, and values", () => {
-    expect(workspaceSettingsSaveRpc.input.safeParse({ revision: "r1", values: {} }).success).toBe(false);
-    expect(workspaceSettingsSaveRpc.input.safeParse({ workspaceId: "wks_a", values: {} }).success).toBe(false);
-    expect(workspaceSettingsSaveRpc.input.safeParse({ workspaceId: "wks_a", revision: "r1" }).success).toBe(false);
-    expect(workspaceSettingsSaveRpc.input.safeParse({ workspaceId: "wks_a", revision: "r1", values: {} }).success).toBe(true);
+  it("projectSettingsSaveRpc requires a Project scope, revision, and values", () => {
+    expect(projectSettingsSaveRpc.input.safeParse({ revision: "r1", values: {} }).success).toBe(false);
+    expect(projectSettingsSaveRpc.input.safeParse({ workspaceId: "project:v1:proj_1", values: {} }).success).toBe(false);
+    expect(projectSettingsSaveRpc.input.safeParse({ workspaceId: "project:v1:proj_1", revision: "r1" }).success).toBe(false);
+    expect(projectSettingsSaveRpc.input.safeParse({ workspaceId: "project:v1:proj_1", revision: "r1", values: {} }).success).toBe(true);
   });
 
-  it("accepts a partial Workspace patch without materializing defaults", () => {
-    const parsed = workspaceSettingsSaveRpc.input.safeParse({
-      workspaceId: "wks_a", revision: "r1", values: { paused: true, rsiPolicy: { enabled: true } },
+  it("accepts a partial Project patch without materializing defaults", () => {
+    const parsed = projectSettingsSaveRpc.input.safeParse({
+      workspaceId: "project:v1:proj_1", revision: "r1", values: { paused: true, rsiPolicy: { enabled: true } },
     });
     expect(parsed.success).toBe(true);
     expect(parsed.success && parsed.data.values).toEqual({ paused: true, rsiPolicy: { enabled: true } });
   });
 
-  it("Workspace settings values reject client-supplied identity and binding fields", () => {
-    for (const key of ["repoPath", "paseoProjectId", "baseBranch", "workspaceId", "boundAt", "lastSeenAt", "bindingVersion", "schemaVersion"]) {
+  it("Project settings values reject client-supplied identity and binding fields", () => {
+    for (const key of ["repoPath", "paseoProjectId", "baseBranch", "scope", "projectId", "workspaceId", "boundAt", "lastSeenAt", "bindingVersion", "schemaVersion"]) {
       expect(
-        workspaceSettingsSaveRpc.input.safeParse({ workspaceId: "wks_a", revision: "r1", values: { [key]: "x" } }).success,
+        projectSettingsSaveRpc.input.safeParse({ workspaceId: "project:v1:proj_1", revision: "r1", values: { [key]: "x" } }).success,
         `${key} must never be client-writable`,
       ).toBe(false);
     }
@@ -86,8 +87,8 @@ describe("Host settings RPC contract", () => {
     }
   });
 
-  it("removes the Host pause switch: pause is Workspace-scoped only", () => {
+  it("removes the Host pause switch: pause is Project-scoped only", () => {
     expect(settingsSaveRpc.input.safeParse({ revision: "r1", values: { ...hostValues, paused: true } }).success).toBe(false);
-    expect(workspaceSettingsSaveRpc.input.safeParse({ workspaceId: "wks_a", revision: "r1", values: { paused: true } }).success).toBe(true);
+    expect(projectSettingsSaveRpc.input.safeParse({ workspaceId: "project:v1:proj_1", revision: "r1", values: { paused: true } }).success).toBe(true);
   });
 });

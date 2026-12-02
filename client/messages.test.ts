@@ -55,14 +55,14 @@ describe("Paseo translations", () => {
     try {
       expect([...titles.keys()]).toEqual(["screen:main", "screen:settings", "screen:rsi", "sidebar:main"]);
       expect(resolveTitles(first.runtime)).toEqual(["Goal agent", "Goal agent settings", "RSI workspace", "Goal agent"]);
-      expect(resolveTitles(second.runtime)).toEqual(["目标代理", "目标代理设置", "RSI 工作区", "目标代理"]);
+      expect(resolveTitles(second.runtime)).toEqual(["超级目标", "超级目标设置", "超级目标 RSI", "超级目标"]);
       first.setLocale("zh-CN");
       expect(onChange).toHaveBeenCalledOnce();
       expect(first.runtime.getSnapshot()).toBe("zh-CN");
       expect(resolveTitles(first.runtime)).toEqual(resolveTitles(second.runtime));
       first.setLocale("en");
       expect(resolveTitles(first.runtime)[0]).toBe("Goal agent");
-      expect(resolveTitles(second.runtime)[0]).toBe("目标代理");
+      expect(resolveTitles(second.runtime)[0]).toBe("超级目标");
     } finally {
       first.runtime.dispose();
       second.runtime.dispose();
@@ -76,16 +76,16 @@ describe("Paseo translations", () => {
 
     try {
       expect(t("shell.sidebarCount", { count: 2 })).toBe("目标（2）");
-      expect(t("auditActor.goal-agent")).toBe("目标代理");
+      expect(t("auditActor.goal-agent")).toBe("超级目标");
       expect(goalStatusLabel("awaiting-confirmation", t)).toBe("待确认");
       expect(formatEvidenceStatus("not_run", t)).toBe("未运行");
       expect(executionStepLabel("verify", t)).toBe("验证");
       expect(executionStepLabel("custom-step", t)).toBe("custom-step");
-      expect(t("migration.mapped", { project: "<project>", workspace: "wks_a" })).toBe("已将 <project> 映射到 wks_a");
-      expect(legacyMappingBanner(legacy, t)?.title).toBe("有 1 个旧项目尚未映射到工作区");
+      expect(t("migration.mapped", { legacy: "<legacy>", project: "project:v1:proj_a" })).toBe("已将 <legacy> 映射到 project:v1:proj_a");
+      expect(legacyMappingBanner(legacy, t)?.title).toBe("有 1 个旧项目尚未映射到项目");
       app.setLocale("fr");
-      expect(legacyMappingBanner(legacy, t)?.title).toBe("1 legacy project is not mapped to a Workspace");
-      expect(legacyMappingBanner({ ...legacy, unmapped: ["project_1", "project_2"] }, t)?.title).toBe("2 legacy projects are not mapped to Workspaces");
+      expect(legacyMappingBanner(legacy, t)?.title).toBe("1 legacy project is not mapped to a Project");
+      expect(legacyMappingBanner({ ...legacy, unmapped: ["project_1", "project_2"] }, t)?.title).toBe("2 legacy projects are not mapped to Projects");
     } finally {
       app.runtime.dispose();
     }

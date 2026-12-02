@@ -44,11 +44,21 @@ describe("RPC contracts", () => {
   });
 
   it("accepts workspace-scoped goal RPC inputs", () => {
-    expect(goalCreateRpc.input.safeParse({ workspaceId: "wks_a", rawInput: "Ship it" }).success).toBe(true);
-    expect(goalAnswerRpc.input.safeParse({ workspaceId: "wks_a", goalId: "goal_1", answer: "a" }).success).toBe(true);
-    expect(goalActionRpc.input.safeParse({ workspaceId: "wks_a", goalId: "goal_1", action: "pause" }).success).toBe(true);
-    expect(goalConfirmRpc.input.safeParse({ workspaceId: "wks_a", goalId: "goal_1", spec }).success).toBe(true);
-    expect(riskApprovalRpc.input.safeParse({ workspaceId: "wks_a", goalId: "goal_1", decision: "reject", reason: "too risky" }).success).toBe(true);
+    expect(goalCreateRpc.input.safeParse({ workspaceId: "project:v1:proj_1", rawInput: "Ship it" }).success).toBe(true);
+    expect(goalAnswerRpc.input.safeParse({ workspaceId: "project:v1:proj_1", goalId: "goal_1", answer: "a" }).success).toBe(true);
+    expect(goalActionRpc.input.safeParse({ workspaceId: "project:v1:proj_1", goalId: "goal_1", action: "pause" }).success).toBe(true);
+    expect(goalConfirmRpc.input.safeParse({ workspaceId: "project:v1:proj_1", goalId: "goal_1", spec }).success).toBe(true);
+    expect(riskApprovalRpc.input.safeParse({ workspaceId: "project:v1:proj_1", goalId: "goal_1", decision: "reject", reason: "too risky" }).success).toBe(true);
+  });
+
+  /**
+   * The management scope is a **Project** scope. A stale client that still sends a real Paseo
+   * Workspace ID must fail at the contract boundary instead of silently binding to something else.
+   */
+  it("rejects a real Workspace ID where a Project scope is required", () => {
+    expect(goalCreateRpc.input.safeParse({ workspaceId: "wks_a", rawInput: "Ship it" }).success).toBe(false);
+    expect(goalActionRpc.input.safeParse({ workspaceId: "wks_a", goalId: "goal_1", action: "pause" }).success).toBe(false);
+    expect(goalSnapshotRpc.input.safeParse({ workspaceId: "wks_a" }).success).toBe(false);
   });
 
   /**
@@ -58,7 +68,7 @@ describe("RPC contracts", () => {
   it("requires workspaceId for snapshots", () => {
     expect(goalSnapshotRpc.input.safeParse({}).success).toBe(false);
     expect(goalSnapshotRpc.input.safeParse({ workspaceId: "" }).success).toBe(false);
-    expect(goalSnapshotRpc.input.safeParse({ workspaceId: "wks_a" }).success).toBe(true);
+    expect(goalSnapshotRpc.input.safeParse({ workspaceId: "project:v1:proj_1" }).success).toBe(true);
   });
 
   it("no longer echoes a legacy projectId in the snapshot output", () => {

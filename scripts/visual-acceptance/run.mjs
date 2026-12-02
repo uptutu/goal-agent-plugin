@@ -1,0 +1,420 @@
+import { createRequire } from "node:module";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const output = "/tmp/goal-agent-visual/evidence";
+const temp = "/tmp/goal-agent-visual";
+const require = createRequire("/home/alex/codes/node_modules/playwright/index.js");
+const { chromium } = require("playwright");
+const esbuild = createRequire(`${temp}/node_modules/esbuild/lib/main.js`)("esbuild");
+
+await mkdir(output, { recursive: true });
+const appHtml = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body,#root{margin:0;width:100%;height:100%;overflow:hidden}body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif}</style></head><body><div id="root"></div><script src="./bundle.js"></script></body></html>`;
+await writeFile(path.join(temp, "index.html"), appHtml);
+await esbuild.build({
+  entryPoints: [path.join(root, "scripts/visual-acceptance/app.tsx")],
+  bundle: true,
+  outfile: path.join(temp, "bundle.js"),
+  format: "iife",
+  platform: "browser",
+  target: "es2022",
+  jsx: "automatic",
+  alias: {
+    "@getpaseo/plugin/client": path.join(root, "scripts/visual-acceptance/host-mock.tsx"),
+    "@getpaseo/plugin/client/ui": path.join(root, "scripts/visual-acceptance/ui-mock.tsx"),
+    "react-native": `${temp}/node_modules/react-native-web/dist/index.js`,
+    "react": path.join(temp, "node_modules/react"),
+    "react-dom": path.join(temp, "node_modules/react-dom"),
+  },
+  nodePaths: [path.join(root, "node_modules"), path.join(temp, "node_modules")],
+});
+
+const browser = await chromium.launch({ headless: true });
+const widths = [320, 390, 800, 1000, 1440];
+const themes = ["light", "dark"];
+const screens = ["overview", "goals", "execution", "evidence", "learning", "settings"];
+const report = { generatedAt: new Date().toISOString(), componentScreenshots: [], prototypeScreenshots: [], measurements: [], checks: [], limitations: [] };
+
+async function settle(page) {
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+
+async function measureApp(page) {
+  return page.evaluate(() => {
+    const measure = (id) => {
+      const element = document.getElementById(id);
+      if (!element) return null;
+      const rect = element.getBoundingClientRect();
+      return { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height), scrollWidth: element.scrollWidth, clientWidth: element.clientWidth };
+    };
+    return Object.fromEntries(["goal-agent-root", "goal-agent-sidebar", "goal-agent-topbar", "goal-agent-content", "goal-agent-status-strip", "goal-agent-dashboard", "goal-agent-workspace-grid", "goal-agent-goal-index", "goal-agent-goal-detail", "goal-agent-spec-grid", "goal-agent-execution-grid", "goal-agent-execution-main", "goal-agent-execution-side", "goal-agent-evidence-summary", "goal-agent-evidence-table", "goal-agent-evidence-header", "goal-agent-evidence-check-column", "goal-agent-evidence-status-column", "goal-agent-evidence-head-column", "goal-agent-evidence-note-column", "goal-agent-learning-grid", "goal-agent-learning-main", "goal-agent-learning-side", "goal-agent-settings-grid", "goal-agent-settings-form-column", "goal-agent-settings-trust-column"].map((id) => [id, measure(id)]));
+  });
+}
+
+async function chooseProject(page) {
+  await page.getByRole("button", { name: /选择项目/ }).first().click();
+  await page.getByText("目标控制台示例项目", { exact: true }).last().click();
+  await settle(page);
+}
+
+for (const theme of themes) {
+  for (const width of widths) {
+    const page = await browser.newPage({ viewport: { width, height: 1000 }, deviceScaleFactor: 1 });
+    page.on("pageerror", (error) => report.checks.push({ screen: "runtime", width, theme, error: error.message }));
+    await page.goto(`${pathToFileURL(path.join(temp, "index.html")).href}?mode=main&theme=${theme}`);
+    await page.waitForSelector("body");
+    await page.getByRole("button", { name: "设置", exact: true }).first().click();
+    await settle(page);
+    report.checks.push({ screen: "host-settings-without-project", width, theme, reachable: (await page.getByText("主机设置", { exact: true }).count()) > 0 });
+    await chooseProject(page);
+    await page.getByRole("button", { name: "驾驶舱", exact: true }).first().click();
+    await settle(page);
+    for (const screen of screens) {
+      if (screen !== "overview") {
+        const label = ({ goals: "目标", execution: "执行", evidence: "验收", learning: "RSI 与学习", settings: "设置" })[screen];
+        await page.getByRole("button", { name: label, exact: true }).first().click();
+        await settle(page);
+      }
+      const file = path.join(output, `component-${screen}-${width}-${theme}.png`);
+      await page.screenshot({ path: file, fullPage: true });
+      const dimensions = await page.evaluate(() => ({
+        viewport: innerWidth,
+        bodyScrollWidth: document.body.scrollWidth,
+        documentScrollWidth: document.documentElement.scrollWidth,
+        bodyScrollHeight: document.body.scrollHeight,
+      }));
+      report.componentScreenshots.push({ screen, width, theme, file });
+      const metrics = await measureApp(page);
+      const measuredContent = metrics["goal-agent-content"];
+      report.checks.push({ screen, width, theme, horizontalOverflow: dimensions.bodyScrollWidth > width || dimensions.documentScrollWidth > width || Boolean(measuredContent && measuredContent.scrollWidth > measuredContent.clientWidth + 1), dimensions });
+      report.measurements.push({ screen, width, theme, metrics });
+      if (screen === "execution") {
+        const boundaries = page.locator("#goal-agent-execution-boundaries");
+        report.checks.push({
+          screen: "execution-boundaries",
+          width,
+          theme,
+          reachable: await boundaries.getByText("client/**", { exact: true }).isVisible()
+            && await boundaries.getByText("server/security/**", { exact: true }).isVisible()
+            && await boundaries.getByText("legacy-snapshot-allow/**", { exact: true }).count() === 0
+            && await boundaries.getByText("legacy-snapshot-deny/**", { exact: true }).count() === 0,
+        });
+      }
+      const titleText = {
+        overview: "项目驾驶舱", goals: "目标工作台", execution: "执行现场",
+        evidence: "验收与证据", learning: "RSI 与学习", settings: "项目设置",
+      }[screen];
+      const titleLocator = page.locator("#goal-agent-content").getByText(titleText, { exact: true }).first();
+      report.checks.push({ screen, width, theme, pageTitleVisible: (await titleLocator.count()) > 0 });
+      if (await titleLocator.count()) {
+        report.measurements.push({
+          surface: "page-title",
+          screen,
+          width,
+          theme,
+          typography: await titleLocator.evaluate((element) => {
+            const style = getComputedStyle(element);
+            return { fontSize: style.fontSize, lineHeight: style.lineHeight };
+          }),
+        });
+      }
+      if (screen === "overview" && width === 1440 && theme === "light") {
+        const nav = page.getByRole("button", { name: "驾驶舱" }).first();
+        report.measurements.push({ surface: "primary-navigation-target", screen, width, theme, bounds: await nav.boundingBox() });
+      }
+      if (screen === "overview") {
+        const configuredCooldownText = page.getByText("合并后 60 分钟再扫描", { exact: true });
+        report.checks.push({
+          screen: "configured-rsi-cooldown",
+          width,
+          theme,
+          configMinutes: 60,
+          configuredCopyVisible: (await configuredCooldownText.count()) === 1,
+          remainingMinutesVisible: await page.getByText("58 分钟", { exact: true }).count() > 0,
+        });
+      }
+      if (screen === "goals") {
+        report.checks.push({
+          screen: "goal-spec-structure",
+          width,
+          theme,
+          contractBannerVisible: (await page.getByText("规格 r2 已确认", { exact: true }).count()) === 1,
+          pauseActionInHeader: (await page.getByRole("button", { name: "暂停", exact: true }).count()) === 1,
+          fullWidthProblemSection: (await page.getByText("问题", { exact: true }).count()) > 0,
+        });
+      }
+      if (screen === "evidence") {
+        const headingsVisible = await Promise.all(["检查", "状态", "绑定 HEAD", "说明"].map(async (label) => (await page.getByText(label, { exact: true }).count()) > 0));
+        report.checks.push({
+          screen: "evidence-table-headings",
+          width,
+          theme,
+          headingsVisible,
+          responsiveColumnsMatch: headingsVisible.every((visible, index) => visible === (index !== 2 || width > 620)),
+        });
+      }
+    }
+
+    await page.getByRole("button", { name: "创建目标" }).first().click();
+    await settle(page);
+    const createDialog = page.getByRole("dialog", { name: "创建目标" });
+    report.checks.push({ screen: "create-modal", width, theme, opens: (await createDialog.count()) === 1 });
+    const createFile = path.join(output, `component-create-modal-${width}-${theme}.png`);
+    await page.screenshot({ path: createFile, fullPage: true });
+    report.componentScreenshots.push({ screen: "create-modal", width, theme, file: createFile });
+    await page.getByRole("button", { name: "Close dialog" }).click();
+    await page.getByRole("button", { name: "目标", exact: true }).first().click();
+    await settle(page);
+    await page.getByRole("button", { name: /导出目标验收证据为 CSV/ }).click();
+    await settle(page);
+    const confirmButton = page.getByRole("button", { name: "确认并开始执行" });
+    report.checks.push({ screen: "confirmation-entry", width, theme, reachable: (await confirmButton.count()) > 0 });
+    const confirmationFile = path.join(output, `component-confirmation-${width}-${theme}.png`);
+    await page.screenshot({ path: confirmationFile, fullPage: true });
+    report.componentScreenshots.push({ screen: "confirmation-entry", width, theme, file: confirmationFile });
+    await page.getByRole("button", { name: /保留筛选条件分享链接/ }).click();
+    await page.getByRole("tab", { name: "澄清", exact: true }).click();
+    await settle(page);
+    const alignmentFile = path.join(output, `component-alignment-${width}-${theme}.png`);
+    await page.screenshot({ path: alignmentFile, fullPage: true });
+    report.componentScreenshots.push({ screen: "alignment", width, theme, file: alignmentFile });
+    await page.getByRole("button", { name: "执行", exact: true }).first().click();
+    await page.getByRole("button", { name: "目标", exact: true }).first().click();
+    await settle(page);
+    await page.getByRole("button", { name: /调整认证中间件权限检查/ }).click();
+    await settle(page);
+    report.checks.push({ screen: "risk-entry", width, theme, reachable: (await page.getByRole("button", { name: "批准风险" }).count()) > 0 });
+    const riskFile = path.join(output, `component-risk-${width}-${theme}.png`);
+    await page.screenshot({ path: riskFile, fullPage: true });
+    report.componentScreenshots.push({ screen: "risk-entry", width, theme, file: riskFile });
+    await page.close();
+  }
+}
+
+for (const theme of themes) {
+  for (const width of widths) {
+    for (const screen of ["rsi", "settings"]) {
+      const page = await browser.newPage({ viewport: { width, height: 1000 }, deviceScaleFactor: 1 });
+      page.on("pageerror", (error) => report.checks.push({ screen: `standalone-${screen}`, width, theme, error: error.message }));
+      await page.goto(`${pathToFileURL(path.join(temp, "index.html")).href}?mode=${screen}&theme=${theme}`);
+      await settle(page);
+      await chooseProject(page);
+      const file = path.join(output, `component-standalone-${screen}-${width}-${theme}.png`);
+      await page.screenshot({ path: file, fullPage: true });
+      report.componentScreenshots.push({ screen: `standalone-${screen}`, width, theme, file });
+      const title = screen === "rsi" ? "项目 RSI" : "项目设置";
+      report.checks.push({ screen: `standalone-${screen}`, width, theme, titleVisible: (await page.getByText(title).count()) > 0, noHorizontalOverflow: await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth) });
+      await page.close();
+    }
+  }
+}
+
+const prototypePath = path.join(root, "docs/superpowers/specs/2026-12-01-goal-agent-uiux-prototype.html");
+for (const theme of themes) {
+  for (const width of widths) {
+    const page = await browser.newPage({ viewport: { width, height: 1000 }, deviceScaleFactor: 1 });
+    await page.goto(pathToFileURL(prototypePath).href);
+    await page.evaluate((appearance) => { document.documentElement.dataset.appearance = appearance; }, theme);
+    const appearance = await page.locator("html").getAttribute("data-appearance");
+    report.checks.push({ screen: "prototype-theme-state", width, theme, actualAppearance: appearance, matchesRequest: appearance === theme });
+    for (const screen of screens) {
+      if (screen !== "overview") {
+        const navigation = width <= 620 ? ".mobile-nav" : ".sidebar";
+        await page.locator(`${navigation} [data-view="${screen}"]`).click();
+      }
+      await settle(page);
+      const metrics = await page.evaluate(() => Object.fromEntries([
+        ".app", ".sidebar", ".topbar", ".content", ".status-strip", ".dashboard-grid", ".workspace-grid",
+        ".workspace-grid > :first-child", ".workspace-grid > :last-child", "#pane-spec .spec-grid", ".execution-grid",
+        ".execution-grid > .stack:first-child", ".execution-grid > .stack:last-child", ".evidence-summary",
+        "#view-evidence section.panel", ".evidence-table thead tr", ".evidence-table th:nth-child(1)", ".evidence-table th:nth-child(2)",
+        ".evidence-table th:nth-child(3)", ".evidence-table th:nth-child(4)", ".learning-grid",
+        ".learning-grid > .stack:first-child", ".learning-grid > .stack:last-child", ".settings-grid",
+        ".settings-grid > section", ".settings-grid > .stack:last-child",
+      ].map((selector) => {
+        const element = document.querySelector(selector);
+        const rect = element?.getBoundingClientRect();
+        return [selector, rect ? { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) } : null];
+      })));
+      const title = await page.locator(`#view-${screen} h1`).first().evaluate((element) => {
+        const style = getComputedStyle(element);
+        return { fontSize: style.fontSize, lineHeight: style.lineHeight };
+      });
+      const file = path.join(output, `prototype-${screen}-${width}-${theme}.png`);
+      await page.screenshot({ path: file, fullPage: true });
+      report.prototypeScreenshots.push({ screen, width, theme, file, metrics, title });
+    }
+    await page.close();
+  }
+}
+
+report.limitations.push("截图使用仓库中的实际 React Native screen/view 组件；Paseo RPC、翻译宿主和 UI primitive 用固定夹具替身。");
+report.limitations.push("夹具用稳定 SVG 绘制常见图标轮廓；Paseo 图标集、字形和最终像素仍未验证。");
+report.limitations.push("Paseo 宿主运行时不可用，宿主控件交互仍未运行。");
+for (const [screen, actualIds, prototypeSelectors] of [
+  ["goals", ["goal-agent-goal-index", "goal-agent-goal-detail"], [".workspace-grid > :first-child", ".workspace-grid > :last-child"]],
+  ["execution", ["goal-agent-execution-main", "goal-agent-execution-side"], [".execution-grid > .stack:first-child", ".execution-grid > .stack:last-child"]],
+  ["learning", ["goal-agent-learning-main", "goal-agent-learning-side"], [".learning-grid > .stack:first-child", ".learning-grid > .stack:last-child"]],
+  ["settings", ["goal-agent-settings-form-column", "goal-agent-settings-trust-column"], [".settings-grid > section", ".settings-grid > .stack:last-child"]],
+]) {
+  const actual = report.measurements.find((item) => item.screen === screen && item.width === 1440 && item.theme === "light")?.metrics;
+  const prototype = report.prototypeScreenshots.find((item) => item.screen === screen && item.width === 1440 && item.theme === "light")?.metrics;
+  const actualMainWidth = actual?.[actualIds[0]]?.width ?? 0;
+  const actualSideWidth = actual?.[actualIds[1]]?.width ?? 0;
+  const prototypeMainWidth = prototype?.[prototypeSelectors[0]]?.width ?? 0;
+  const prototypeSideWidth = prototype?.[prototypeSelectors[1]]?.width ?? 0;
+  const actualRatio = actualSideWidth ? actualMainWidth / actualSideWidth : null;
+  const prototypeRatio = prototypeSideWidth ? prototypeMainWidth / prototypeSideWidth : null;
+  report.checks.push({
+    screen: `${screen}-column-ratio`,
+    width: 1440,
+    theme: "light",
+    actualRatio,
+    prototypeRatio,
+    absoluteDelta: actualRatio !== null && prototypeRatio !== null ? Math.abs(actualRatio - prototypeRatio) : null,
+    withinTolerance: actualRatio !== null && prototypeRatio !== null && Math.abs(actualRatio - prototypeRatio) <= 0.08,
+  });
+}
+const failed = report.checks.filter((check) => check.error || check.horizontalOverflow || check.pageTitleVisible === false || check.opens === false || check.reachable === false || check.noHorizontalOverflow === false || check.titleVisible === false || check.matchesRequest === false || check.configuredCopyVisible === false || check.remainingMinutesVisible === false || check.contractBannerVisible === false || check.pauseActionInHeader === false || check.fullWidthProblemSection === false || check.responsiveColumnsMatch === false || check.withinTolerance === false);
+const parityMeasurements = widths.map((width) => {
+  const actual = report.measurements.find((item) => item.screen === "overview" && item.width === width && item.theme === "light")?.metrics;
+  const prototype = report.prototypeScreenshots.find((item) => item.screen === "overview" && item.width === width && item.theme === "light")?.metrics;
+  const sidebar = actual?.["goal-agent-sidebar"];
+  const prototypeSidebar = prototype?.[".sidebar"];
+  const topbar = actual?.["goal-agent-topbar"];
+  const prototypeTopbar = prototype?.[".topbar"];
+  const content = actual?.["goal-agent-content"];
+  const prototypeContent = prototype?.[".content"];
+  return {
+    width,
+    sidebarWidth: sidebar?.width ?? 0,
+    prototypeSidebarWidth: prototypeSidebar?.width ?? null,
+    sidebarDelta: prototypeSidebar ? (sidebar?.width ?? 0) - prototypeSidebar.width : null,
+    topbarHeight: topbar?.height ?? null,
+    prototypeTopbarHeight: prototypeTopbar?.height ?? null,
+    topbarDelta: topbar && prototypeTopbar ? topbar.height - prototypeTopbar.height : null,
+    contentWidth: content?.width ?? null,
+    prototypeContentWidth: prototypeContent?.width ?? null,
+    contentDelta: content && prototypeContent ? content.width - prototypeContent.width : null,
+  };
+});
+const regionMapping = {
+  overview: ["goal-agent-dashboard", ".dashboard-grid"],
+  goals: ["goal-agent-workspace-grid", ".workspace-grid"],
+  execution: ["goal-agent-execution-grid", ".execution-grid"],
+  evidence: ["goal-agent-evidence-summary", ".evidence-summary"],
+  learning: ["goal-agent-learning-grid", ".learning-grid"],
+  settings: ["goal-agent-settings-grid", ".settings-grid"],
+};
+const pageRegionMeasurements = Object.entries(regionMapping).map(([screen, [actualId, prototypeSelector]]) => {
+  const actual = report.measurements.find((item) => item.screen === screen && item.width === 1440 && item.theme === "light")?.metrics?.[actualId];
+  const prototype = report.prototypeScreenshots.find((item) => item.screen === screen && item.width === 1440 && item.theme === "light")?.metrics?.[prototypeSelector];
+  return {
+    screen,
+    actualWidth: actual?.width ?? null,
+    prototypeWidth: prototype?.width ?? null,
+    widthDelta: actual && prototype ? actual.width - prototype.width : null,
+    actualHeight: actual?.height ?? null,
+    prototypeHeight: prototype?.height ?? null,
+    heightDelta: actual && prototype ? actual.height - prototype.height : null,
+  };
+});
+const titleTypography = screens.map((screen) => {
+  const actual = report.measurements.find((item) => item.surface === "page-title" && item.screen === screen && item.width === 1440 && item.theme === "light")?.typography;
+  const prototype = report.prototypeScreenshots.find((item) => item.screen === screen && item.width === 1440 && item.theme === "light")?.title;
+  return { screen, actual: actual?.fontSize ?? "n/a", prototype: prototype?.fontSize ?? "n/a" };
+});
+const internalRegionMapping = {
+  goals: [
+    ["goal-agent-goal-index", ".workspace-grid > :first-child"],
+    ["goal-agent-goal-detail", ".workspace-grid > :last-child"],
+    ["goal-agent-spec-grid", "#pane-spec .spec-grid"],
+  ],
+  execution: [
+    ["goal-agent-execution-main", ".execution-grid > .stack:first-child"],
+    ["goal-agent-execution-side", ".execution-grid > .stack:last-child"],
+  ],
+  evidence: [
+    ["goal-agent-evidence-table", "#view-evidence section.panel"],
+    ["goal-agent-evidence-header", ".evidence-table thead tr"],
+    ["goal-agent-evidence-check-column", ".evidence-table th:nth-child(1)"],
+    ["goal-agent-evidence-status-column", ".evidence-table th:nth-child(2)"],
+    ["goal-agent-evidence-head-column", ".evidence-table th:nth-child(3)"],
+    ["goal-agent-evidence-note-column", ".evidence-table th:nth-child(4)"],
+  ],
+  learning: [
+    ["goal-agent-learning-main", ".learning-grid > .stack:first-child"],
+    ["goal-agent-learning-side", ".learning-grid > .stack:last-child"],
+  ],
+  settings: [
+    ["goal-agent-settings-form-column", ".settings-grid > section"],
+    ["goal-agent-settings-trust-column", ".settings-grid > .stack:last-child"],
+  ],
+};
+const internalRegionMeasurements = Object.entries(internalRegionMapping).flatMap(([screen, regions]) => regions.map(([actualId, prototypeSelector]) => {
+  const actual = report.measurements.find((item) => item.screen === screen && item.width === 1440 && item.theme === "light")?.metrics?.[actualId];
+  const prototype = report.prototypeScreenshots.find((item) => item.screen === screen && item.width === 1440 && item.theme === "light")?.metrics?.[prototypeSelector];
+  return {
+    screen,
+    region: actualId.replace("goal-agent-", ""),
+    actualWidth: actual?.width ?? null,
+    prototypeWidth: prototype?.width ?? null,
+    widthDelta: actual && prototype ? actual.width - prototype.width : null,
+    actualHeight: actual?.height ?? null,
+    prototypeHeight: prototype?.height ?? null,
+    heightDelta: actual && prototype ? actual.height - prototype.height : null,
+  };
+}));
+const frameMetrics = report.prototypeScreenshots.find((item) => item.screen === "overview" && item.width === 1440 && item.theme === "light")?.metrics?.[".app"];
+const reportMarkdown = [
+  "# 2026-12-02 视觉验收",
+  "",
+  `- 实际组件截图：${report.componentScreenshots.length} 张；原型截图：${report.prototypeScreenshots.length} 张。`,
+  `- 视口：${widths.join(", ")}px；主题：浅色、深色。`,
+  `- 自动断言失败：${failed.length} 项。`,
+  `- 截图与完整量测：\`${output}\`。`,
+  "",
+  "## 公共外壳偏差",
+  "",
+  "| 容器宽度 | 实现侧栏 | 原型侧栏 | 侧栏偏差 | 实现顶栏高 | 原型顶栏高 | 高度偏差 | 内容宽偏差 |",
+  "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+  ...parityMeasurements.map((item) => `| ${item.width} | ${item.sidebarWidth} | ${item.prototypeSidebarWidth ?? "n/a"} | ${item.sidebarDelta ?? "n/a"} | ${item.topbarHeight ?? "n/a"} | ${item.prototypeTopbarHeight ?? "n/a"} | ${item.topbarDelta ?? "n/a"} | ${item.contentDelta ?? "n/a"} |`),
+  "",
+  "### 页面区域（1440px）",
+  "",
+  "| 页面 | 实现宽×高 | 原型宽×高 | 宽偏差 | 高偏差 |",
+  "| --- | ---: | ---: | ---: | ---: |",
+  ...pageRegionMeasurements.map((item) => `| ${item.screen} | ${item.actualWidth ?? "n/a"}×${item.actualHeight ?? "n/a"} | ${item.prototypeWidth ?? "n/a"}×${item.prototypeHeight ?? "n/a"} | ${item.widthDelta ?? "n/a"} | ${item.heightDelta ?? "n/a"} |`),
+  "",
+  "### 页面标题字号（1440px）",
+  "",
+  "| 页面 | 实现 | 原型 |",
+  "| --- | ---: | ---: |",
+  ...titleTypography.map((item) => `| ${item.screen} | ${item.actual} | ${item.prototype} |`),
+  "",
+  "### 页面内部区域（1440px）",
+  "",
+  "| 页面区域 | 实现宽×高 | 原型宽×高 | 宽偏差 | 高偏差 |",
+  "| --- | ---: | ---: | ---: | ---: |",
+  ...internalRegionMeasurements.map((item) => `| ${item.region} | ${item.actualWidth ?? "n/a"}×${item.actualHeight ?? "n/a"} | ${item.prototypeWidth ?? "n/a"}×${item.prototypeHeight ?? "n/a"} | ${item.widthDelta ?? "n/a"} | ${item.heightDelta ?? "n/a"} |`),
+  "",
+  `- 原型外壳从视口 x=${frameMetrics?.x ?? "n/a"}px 开始；这是 4px stage frame，组件 harness 根容器从 x=0 开始。`,
+  "",
+  "## 已知差异",
+  "",
+  "- 夹具使用真实仓库 React Native 页面组件；Paseo RPC、翻译宿主及 UI primitive 由固定替身提供，因此验证客户端结构与布局，不代表真实宿主渲染。",
+  "- RSI、记忆、对齐和设置扩展展示真实组件的空态或固定结构化夹具；无值不以原型演示数据冒充真实项目结果。",
+  "- 原型使用蓝紫强调色和 4px 外壳边距；组件使用 Paseo 宿主绿色主题并铺满容器，这些外壳差异不作像素一致声明。",
+  "- SVG 图标仅近似常见轮廓，Paseo 图标集、字形和宿主最终绘制未验证；夹具中的计数/状态密度也与原型演示值不同。",
+  "- Paseo 宿主运行时不可用，宿主主题/通知和真实宿主控件交互未运行。",
+  "",
+  "重跑：`node scripts/visual-acceptance/run.mjs`。临时依赖位于 `/tmp/goal-agent-visual`，截图输出位于上述目录。",
+  "",
+];
+await writeFile(path.join(root, "docs/superpowers/visual-acceptance-2026-12-02.md"), reportMarkdown.join("\n"));
+await writeFile(path.join(output, "visual-acceptance.json"), `${JSON.stringify(report, null, 2)}\n`);
+await writeFile(path.join(output, "index.html"), appHtml);
+await browser.close();
+console.log(JSON.stringify({ output, components: report.componentScreenshots.length, prototypes: report.prototypeScreenshots.length, checks: report.checks.length, failed: failed.length }));

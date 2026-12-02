@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 
 import { GoalRecordSchema, type GoalRecord } from "../../shared/model";
-import { WorkspaceDefaultsSchema, type WorkspaceConfig } from "../../shared/workspace";
+import { ProjectDefaultsSchema, projectScope, type ProjectConfig } from "../../shared/project";
 import { mapLegacyProjectRpc, migrationStatusRpc } from "../../shared/migration-rpc";
 import { StateStore } from "../state/store";
 import type { WorkspaceMigrationReport } from "../state/workspace-migration";
@@ -13,18 +13,19 @@ import { mapLegacyProjectHandler, migrationStatus, registerMigrationApi, type Mi
 
 const FIXED = "2026-12-01T00:00:00.000Z";
 
-function boundConfig(workspaceId: string): WorkspaceConfig {
+function boundConfig(scope: string): ProjectConfig {
   return {
-    schemaVersion: 2, workspaceId, paseoProjectId: "proj_1", repoPath: `/shared/${workspaceId}`,
+    schemaVersion: 3, scope, projectId: "proj_1", repoPath: `/shared/${scope}`, kind: "git",
     baseBranch: "main", bindingVersion: 1, boundAt: FIXED, lastSeenAt: FIXED,
-    ...WorkspaceDefaultsSchema.parse({}), paused: false,
+    ...ProjectDefaultsSchema.parse({}), paused: false, conflictReason: null,
   };
 }
 
 function journal(overrides: Partial<WorkspaceMigrationReport> = {}): WorkspaceMigrationReport {
   return {
     schemaVersion: 1, revision: "rev_1", startedAt: FIXED, finishedAt: FIXED,
-    mapped: { project_1: "wks_a" }, unmapped: ["project_2"], candidates: { project_2: ["wks_x", "wks_y"] },
+    mapped: { project_1: projectScope("proj_1") }, unmapped: ["project_2"],
+    candidates: { project_2: [projectScope("proj_x"), projectScope("proj_y")] },
     manual: {}, changedGoals: 2, changed: {}, rekeyed: [], backupDir: null, ...overrides,
   };
 }
@@ -38,7 +39,8 @@ async function storeWith(record: WorkspaceMigrationReport | null): Promise<State
 function services(store: StateStore, overrides: Partial<MigrationApiServices> = {}): MigrationApiServices {
   return {
     store,
-    registry: { get: vi.fn(async (id: string) => (id.startsWith("wks_") ? boundConfig(id) : null)) },
+    // Only the Projects that were actually bound resolve; anything else is NOT_FOUND.
+    registry: { get: vi.fn(async (id: string) => (id === projectScope("proj_1") || id === projectScope("proj_y") ? boundConfig(id) : null)) },
     ...overrides,
   };
 }
@@ -49,7 +51,10 @@ describe("migrationStatus", () => {
     const status = await migrationStatus(services(store));
 
     expect(migrationStatusRpc.output.safeParse(status).success).toBe(true);
-    expect(status).toEqual({ revision: "rev_1", mapped: { project_1: "wks_a" }, unmapped: ["project_2"], changedGoals: 2, unowned: [], owners: { wks_a: "project_1" } });
+    expect(status).toEqual({
+      revision: "rev_1", mapped: { project_1: projectScope("proj_1") }, unmapped: ["project_2"],
+      changedGoals: 2, unowned: [], owners: { [projectScope("proj_1")]: "project_1" },
+    });
   });
 
   it("returns an empty status when no migration has run", async () => {
@@ -60,9 +65,9 @@ describe("migrationStatus", () => {
   });
 
   it("includes manual-only ghost owners alongside derived mappings", async () => {
-    const store = await storeWith(journal({ manual: { ghost: "wks_ghost" } }));
+    const store = await storeWith(journal({ manual: { ghost: projectScope("proj_ghost") } }));
     const status = await migrationStatus(services(store));
-    expect(status.owners).toEqual({ wks_ghost: "ghost", wks_a: "project_1" });
+    expect(status.owners).toEqual({ [projectScope("proj_ghost")]: "ghost", [projectScope("proj_1")]: "project_1" });
   });
 
   it("surfaces unowned records even before a migration journal exists", async () => {
@@ -75,7 +80,7 @@ describe("migrationStatus", () => {
   it("surfaces ownerless Legacy Goals, RSI records, and project memory as read-only summaries", async () => {
     const store = await storeWith(journal({ unmapped: [] }));
     await store.write("goals", "goal_legacy", GoalRecordSchema.parse({ schemaVersion: 1, id: "goal_legacy", projectId: "project_legacy", status: "merged", rawInput: "Legacy Goal", createdAt: FIXED }));
-    await store.write("goals", "goal_owned", GoalRecordSchema.parse({ schemaVersion: 2, id: "goal_owned", workspaceId: "wks_a", status: "running", rawInput: "Owned Goal", createdAt: FIXED }));
+    await store.write("goals", "goal_owned", GoalRecordSchema.parse({ schemaVersion: 2, id: "goal_owned", workspaceId: projectScope("proj_1"), status: "running", rawInput: "Owned Goal", createdAt: FIXED }));
     await store.write("rsi-reports", "report_legacy", { id: "report_legacy", projectId: "project_legacy", trigger: "weekly", status: "complete" });
     await store.write("opportunities", "opportunity_legacy", { id: "opportunity_legacy", projectId: "project_legacy", title: "Legacy opportunity", status: "proposed" });
     await store.write("memories", "memory_legacy", { id: "memory_legacy", scope: "project", projectId: "project_legacy", rule: "Legacy rule", status: "active" });
@@ -96,10 +101,10 @@ describe("migrationStatus", () => {
 
   it("surfaces unowned proposals and approvals as read-only summaries without assigning them", async () => {
     const store = await storeWith(journal({ unmapped: [] }));
-    await store.write("proposals", "p_legacy", { id: "p_legacy", projectId: "wks_a", status: "pending-approval", proposal: { title: "Legacy proposal" } });
-    await store.write("proposals", "p_owned", { id: "p_owned", workspaceId: "wks_a", status: "pending-approval", proposal: { title: "Owned proposal" } });
+    await store.write("proposals", "p_legacy", { id: "p_legacy", projectId: "project_1", status: "pending-approval", proposal: { title: "Legacy proposal" } });
+    await store.write("proposals", "p_owned", { id: "p_owned", workspaceId: projectScope("proj_1"), status: "pending-approval", proposal: { title: "Owned proposal" } });
     await store.write("approvals", "a_legacy", { id: "a_legacy", title: "Legacy approval", status: "pending" });
-    await store.write("approvals", "a_owned", { id: "a_owned", workspaceId: "wks_a", title: "Owned approval", status: "pending" });
+    await store.write("approvals", "a_owned", { id: "a_owned", workspaceId: projectScope("proj_1"), title: "Owned approval", status: "pending" });
     const status = await migrationStatus(services(store));
     expect(status.unowned).toEqual([
       { id: "a_legacy", title: "Legacy approval", status: "pending", kind: "approval", collection: "approvals" },
@@ -121,46 +126,46 @@ describe("mapLegacyProjectHandler", () => {
 
   it("maps an unmapped legacy project and returns the refreshed status", async () => {
     const store = await mappable();
-    const result = await mapLegacyProjectHandler(services(store), { legacyProjectId: "project_2", workspaceId: "wks_y", revision: "rev_1" });
+    const result = await mapLegacyProjectHandler(services(store), { legacyProjectId: "project_2", scope: projectScope("proj_y"), revision: "rev_1" });
 
     expect(mapLegacyProjectRpc.output.safeParse(result).success).toBe(true);
-    expect(result.mapped).toMatchObject({ project_1: "wks_a", project_2: "wks_y" });
-    expect(result.owners).toMatchObject({ wks_a: "project_1", wks_y: "project_2" });
+    expect(result.mapped).toMatchObject({ project_1: projectScope("proj_1"), project_2: projectScope("proj_y") });
+    expect(result.owners).toMatchObject({ [projectScope("proj_1")]: "project_1", [projectScope("proj_y")]: "project_2" });
     expect(result.unmapped).not.toContain("project_2");
     expect(result.revision).not.toBe("rev_1");
-    expect((await store.read<GoalRecord>("goals", "goal_b"))?.workspaceId).toBe("wks_y");
+    expect((await store.read<GoalRecord>("goals", "goal_b"))?.workspaceId).toBe(projectScope("proj_y"));
   });
 
   it("rejects a stale journal revision without writing", async () => {
     const store = await mappable();
-    await expect(mapLegacyProjectHandler(services(store), { legacyProjectId: "project_2", workspaceId: "wks_y", revision: "rev_0" }))
+    await expect(mapLegacyProjectHandler(services(store), { legacyProjectId: "project_2", scope: projectScope("proj_y"), revision: "rev_0" }))
       .rejects.toMatchObject({ code: "INVALID_INPUT" });
     expect((await store.read<GoalRecord>("goals", "goal_b"))?.workspaceId).toBeUndefined();
   });
 
-  it("rejects a workspace that was never bound through the registry", async () => {
+  it("rejects a project scope that was never bound through the registry", async () => {
     const store = await mappable();
-    await expect(mapLegacyProjectHandler(services(store), { legacyProjectId: "project_2", workspaceId: "unbound", revision: "rev_1" }))
+    await expect(mapLegacyProjectHandler(services(store), { legacyProjectId: "project_2", scope: projectScope("proj_unbound"), revision: "rev_1" }))
       .rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 
-  it("rejects mapping onto a workspace another legacy project already owns (F3)", async () => {
+  it("rejects mapping onto a project another legacy project already owns (F3)", async () => {
     const store = await mappable();
-    // `wks_a` already owns `project_1` per the journal; one owner per Workspace.
-    await expect(mapLegacyProjectHandler(services(store), { legacyProjectId: "project_2", workspaceId: "wks_a", revision: "rev_1" }))
+    // `proj_1` already owns `project_1` per the journal; one owner per Project.
+    await expect(mapLegacyProjectHandler(services(store), { legacyProjectId: "project_2", scope: projectScope("proj_1"), revision: "rev_1" }))
       .rejects.toMatchObject({ code: "INVALID_INPUT" });
     expect((await store.read<GoalRecord>("goals", "goal_b"))?.workspaceId).toBeUndefined();
   });
 
   it("rejects mapping a legacy project that is not listed as unmapped", async () => {
     const store = await mappable();
-    await expect(mapLegacyProjectHandler(services(store), { legacyProjectId: "project_1", workspaceId: "wks_y", revision: "rev_1" }))
+    await expect(mapLegacyProjectHandler(services(store), { legacyProjectId: "project_1", scope: projectScope("proj_y"), revision: "rev_1" }))
       .rejects.toMatchObject({ code: "INVALID_INPUT" });
   });
 
   it("refuses to map before any migration journal exists", async () => {
     const store = await storeWith(null);
-    await expect(mapLegacyProjectHandler(services(store), { legacyProjectId: "project_2", workspaceId: "wks_y", revision: "" }))
+    await expect(mapLegacyProjectHandler(services(store), { legacyProjectId: "project_2", scope: projectScope("proj_y"), revision: "" }))
       .rejects.toMatchObject({ code: "INVALID_INPUT" });
   });
 });

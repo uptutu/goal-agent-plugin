@@ -8,6 +8,8 @@ import contribute from "../index.server";
 import { GoalRecordSchema, type GoalRecord } from "../shared/model";
 import { Scheduler } from "./scheduler";
 import { StateStore } from "./state/store";
+import * as projectMigration from "./projects/migration";
+import * as workspaceMigration from "./state/workspace-migration";
 
 type Hook = (input: unknown, context: { paseo: PaseoApi }) => Promise<void>;
 
@@ -40,43 +42,76 @@ const paseoWorkspace = {
   background: false,
 };
 
+/**
+ * The host's Project registry. The plugin's management boundary is the Project, so the list RPC
+ * is driven from here — not from the Workspace list.
+ */
+const paseoProject = {
+  projectId: "proj_1",
+  projectKey: "alpha",
+  projectDisplayName: "Alpha project",
+  projectCustomName: null,
+  projectCustomIconRevision: null,
+  projectIconRevision: null,
+  projectRootPath: "/repo",
+  projectKind: "git" as const,
+};
+
 const paseo = {
   workspaces: {
     list: async () => ({ entries: [paseoWorkspace], pageInfo: { nextCursor: null } }),
     ref: (id: string) => ({ refresh: async () => ({ ...paseoWorkspace, id }) }),
   },
+  projects: {
+    list: async () => ({ projects: [paseoProject] }),
+  },
 } as unknown as PaseoApi;
 
-describe("workspace API registration at boot", () => {
-  it("contributes workspace, migration, and RSI RPCs before boot", () => {
+describe("project API registration at boot", () => {
+  it("contributes project, migration, and RSI RPCs before boot", () => {
     const { handled, server } = harness({});
     contribute(server);
     expect([...handled.keys()]).toEqual(expect.arrayContaining([
-      "goal-agent.workspaces.list",
-      "goal-agent.workspace.select",
-      "goal-agent.workspace-settings.read",
+      "goal-agent.projects.list",
+      "goal-agent.project.select",
+      "goal-agent.project-settings.read",
       "goal-agent.migration.status",
       "goal-agent.rsi.scan-now",
     ]));
   });
 
-  it("selects and lists a Workspace on a fresh install with only stateDir", async () => {
+  it("selects and lists a Project on a fresh install with only stateDir", async () => {
     const root = await mkdtemp(join(tmpdir(), "boot-ws-"));
     const { handled, hooks, server } = harness({ stateDir: root, repoPath: "", defaultBranch: "main" });
     contribute(server);
     await hooks[0]({}, { paseo });
 
-    const select = handled.get("goal-agent.workspace.select") as (input: { workspaceId: string }) => Promise<{ workspace: { workspaceId: string; configured: boolean }; config: { repoPath: string; schemaVersion: number } }>;
-    const selection = await select({ workspaceId: "wks_fresh" });
-    expect(selection.workspace.workspaceId).toBe("wks_fresh");
-    expect(selection.workspace.configured).toBe(true);
+    const select = handled.get("goal-agent.project.select") as (input: { workspaceId: string }) => Promise<{ project: { scope: string; projectId: string; configured: boolean }; config: { repoPath: string; schemaVersion: number } }>;
+    const selection = await select({ workspaceId: "project:v1:proj_1" });
+    expect(selection.project.scope).toBe("project:v1:proj_1");
+    expect(selection.project.projectId).toBe("proj_1");
+    expect(selection.project.configured).toBe(true);
     expect(selection.config.repoPath).toBe("/repo");
-    expect(selection.config.schemaVersion).toBe(2);
+    expect(selection.config.schemaVersion).toBe(3);
 
-    const list = handled.get("goal-agent.workspaces.list") as (input: Record<string, never>) => Promise<{ workspaces: Array<{ workspaceId: string; configured: boolean }> }>;
-    const { workspaces } = await list({});
-    expect(workspaces).toHaveLength(1);
-    expect(workspaces[0]).toMatchObject({ workspaceId: "wks_fresh", configured: true });
+    const list = handled.get("goal-agent.projects.list") as (input: Record<string, never>) => Promise<{ projects: Array<{ scope: string; projectId: string; configured: boolean }> }>;
+    const { projects } = await list({});
+    expect(projects).toHaveLength(1);
+    expect(projects[0]).toMatchObject({ scope: "project:v1:proj_1", projectId: "proj_1", configured: true });
+  });
+
+  /**
+   * A stale client that still sends a real Paseo Workspace ID must fail fast at the contract
+   * boundary: the management scope is a Project scope, and a Workspace ID is never one.
+   */
+  it("rejects a real Workspace ID where a Project scope is required", async () => {
+    const root = await mkdtemp(join(tmpdir(), "boot-ws-"));
+    const { handled, hooks, server } = harness({ stateDir: root, defaultBranch: "main" });
+    contribute(server);
+    await hooks[0]({}, { paseo });
+
+    const select = handled.get("goal-agent.project.select") as (input: { workspaceId: string }) => Promise<unknown>;
+    await expect(select({ workspaceId: "wks_fresh" })).rejects.toMatchObject({ code: "INVALID_INPUT" });
   });
 });
 
@@ -106,7 +141,7 @@ describe("register-once guards", () => {
       values: { stateDir: root, defaultBranch: "main", workspaceDefaults: { automationMode: "observe" } },
     });
 
-    for (const name of ["goal-agent.workspaces.list", "goal-agent.workspace.select", "goal-agent.workspace-settings.read", "goal-agent.workspace-settings.save", "goal-agent.migration.status", "goal-agent.migration.map-legacy-project", "goal-agent.rsi.scan-now", "goal-agent.rsi.opportunity.decision", "goal-agent.rsi.memory.purge", "goal-agent.rsi.skill.decision", "goal-agent.rsi.policy-suggestion.decision"]) {
+    for (const name of ["goal-agent.projects.list", "goal-agent.project.select", "goal-agent.project-settings.read", "goal-agent.project-settings.save", "goal-agent.migration.status", "goal-agent.migration.map-legacy-project", "goal-agent.rsi.scan-now", "goal-agent.rsi.opportunity.decision", "goal-agent.rsi.memory.purge", "goal-agent.rsi.skill.decision", "goal-agent.rsi.policy-suggestion.decision"]) {
       expect(counts.get(name), `${name} registered ${counts.get(name)} times`).toBe(1);
     }
   });
@@ -132,8 +167,8 @@ describe("re-boot teardown", () => {
 
       contribute(server);
       await hooks[0]({}, { paseo });
-      const select = handled.get("goal-agent.workspace.select") as (input: { workspaceId: string }) => Promise<unknown>;
-      await select({ workspaceId: "wks_fresh" });
+      const select = handled.get("goal-agent.project.select") as (input: { workspaceId: string }) => Promise<unknown>;
+      await select({ workspaceId: "project:v1:proj_1" });
       expect(vi.getTimerCount(), "the first boot starts exactly one Scheduler interval").toBe(1);
 
       const read = handled.get("goal-agent.settings.read") as (input: Record<string, never>, context: { paseo: PaseoApi }) => Promise<{ revision: string }>;
@@ -157,24 +192,37 @@ describe("re-boot teardown", () => {
       const root = await mkdtemp(join(tmpdir(), "boot-reboot-"));
       const handled = new Map<string, (input: never, context: { paseo: PaseoApi }) => Promise<unknown>>();
       const hooks: Hook[] = [];
-      let deferRefresh = false;
-      let activeRefreshes = 0;
-      let maxActiveRefreshes = 0;
-      const refresh = vi.fn(async (id: string) => {
-        if (!deferRefresh || id === "wks_new") return { ...paseoWorkspace, id };
-        activeRefreshes++;
-        maxActiveRefreshes = Math.max(maxActiveRefreshes, activeRefreshes);
-        if (activeRefreshes === 1) await oldGate;
+      let deferProjects = false;
+      let deferredCalls = 0;
+      let activeResolves = 0;
+      let maxActiveResolves = 0;
+      const projectList = [
+        paseoProject,
+        { ...paseoProject, projectId: "proj_2", projectKey: "beta", projectDisplayName: "Beta project" },
+      ];
+      // The Scheduler resolves a *Project* through the host registry, so the deferred host call is
+      // `projects.list` — the Project's own registry — and no longer a Workspace refresh.
+      const listProjects = vi.fn(async () => {
+        if (!deferProjects) return { projects: projectList };
+        deferredCalls += 1;
+        // Call 1 is the in-flight Scheduler tick; call 2 is the picker, which must keep answering
+        // while the reboot is pending; every later call belongs to the reboot itself and may not
+        // overlap the old tick.
+        if (deferredCalls === 2) return { projects: projectList };
+        activeResolves++;
+        maxActiveResolves = Math.max(maxActiveResolves, activeResolves);
+        if (deferredCalls === 1) await oldGate;
         else await newGate;
-        activeRefreshes--;
-        return { ...paseoWorkspace, id };
+        activeResolves--;
+        return { projects: projectList };
       });
       const listWorkspaces = vi.fn(async () => ({ entries: [paseoWorkspace], pageInfo: { nextCursor: null } }));
       const tickingPaseo = {
         workspaces: {
           list: listWorkspaces,
-          ref: (id: string) => ({ refresh: () => refresh(id) }),
+          ref: (id: string) => ({ refresh: async () => ({ ...paseoWorkspace, id }) }),
         },
+        projects: { list: listProjects },
       } as unknown as PaseoApi;
       const server = {
         registerSettings: () => ({ read: async () => ({ status: "ready", values: { stateDir: root, defaultBranch: "main", workspaceDefaults: { automationMode: "observe", provider: "old/model" } } }) }),
@@ -184,13 +232,13 @@ describe("re-boot teardown", () => {
 
       contribute(server);
       await hooks[0]({}, { paseo: tickingPaseo });
-      const select = handled.get("goal-agent.workspace.select") as (input: { workspaceId: string }) => Promise<unknown>;
-      await select({ workspaceId: "wks_fresh" });
-      refresh.mockClear();
+      const select = handled.get("goal-agent.project.select") as (input: { workspaceId: string }) => Promise<unknown>;
+      await select({ workspaceId: "project:v1:proj_1" });
+      listProjects.mockClear();
 
-      deferRefresh = true;
+      deferProjects = true;
       await vi.advanceTimersByTimeAsync(30_000);
-      await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(listProjects).toHaveBeenCalledTimes(1));
 
       const read = handled.get("goal-agent.settings.read") as (input: Record<string, never>, context: { paseo: PaseoApi }) => Promise<{ revision: string }>;
       const save = handled.get("goal-agent.settings.save") as (input: { revision: string; values: Record<string, unknown> }, context: { paseo: PaseoApi }) => Promise<unknown>;
@@ -202,19 +250,22 @@ describe("re-boot teardown", () => {
       const { setTimeout: delay } = await import("node:timers/promises");
       await delay(50);
       expect(saveError).toBeUndefined();
-      expect(listWorkspaces, "reboot must wait for Scheduler teardown before boot migration").toHaveBeenCalledTimes(1);
-      expect(maxActiveRefreshes, "the replacement tick must not start while the old tick is live").toBe(1);
       let listed: unknown;
-      const listing = handled.get("goal-agent.workspaces.list")!({} as never, { paseo: tickingPaseo })
+      const listing = handled.get("goal-agent.projects.list")!({} as never, { paseo: tickingPaseo })
         .then((result) => { listed = result; });
       void listing.catch(() => {});
       await vi.waitFor(() => expect(listed).toMatchObject({
-        workspaces: [expect.objectContaining({ workspaceId: "wks_fresh", configured: true })],
+        projects: expect.arrayContaining([expect.objectContaining({ projectId: "proj_1", configured: true })]),
       }));
-      const selecting = select({ workspaceId: "wks_new" });
+      // A second Project proves the new Host defaults apply to a *newly* bound Project; the first
+      // one keeps the policy it was originally bound with.
+      const selecting = select({ workspaceId: "project:v1:proj_2" });
       void selecting.catch(() => {});
       releaseOld();
       await vi.advanceTimersByTimeAsync(20);
+      // The reboot only reaches the host after the old tick finished: had it started earlier, its
+      // Project-registry call would have overlapped the old tick's.
+      expect(maxActiveResolves, "the replacement tick must not start while the old tick is live").toBe(1);
       releaseNew();
       await saving;
       await expect(selecting).resolves.toMatchObject({ config: { provider: "new/model" } });
@@ -236,8 +287,8 @@ describe("re-boot teardown", () => {
     try {
       await expect(hooks[0]({}, { paseo })).rejects.toThrow("Initial tick failed");
       expect(vi.getTimerCount()).toBe(0);
-      await expect(handled.get("goal-agent.workspaces.list")!({} as never, { paseo })).resolves.toMatchObject({
-        workspaces: [expect.objectContaining({ workspaceId: "wks_fresh" })],
+      await expect(handled.get("goal-agent.projects.list")!({} as never, { paseo })).resolves.toMatchObject({
+        projects: [expect.objectContaining({ projectId: "proj_1" })],
       });
       await vi.waitFor(() => {
         expect(tick).toHaveBeenCalledTimes(2);
@@ -259,11 +310,11 @@ describe("cold-daemon first call", () => {
     const { handled, server } = harness({ stateDir: root, defaultBranch: "main" });
     const dispose = contribute(server);
     try {
-      const name = "goal-agent.workspaces.list";
+      const name = "goal-agent.projects.list";
       const list = handled.get(name);
       if (!list) throw new Error(`Plugin goal-agent does not contribute RPC ${name}`);
       await expect(list({} as never, { paseo })).resolves.toMatchObject({
-        workspaces: [expect.objectContaining({ workspaceId: "wks_fresh" })],
+        projects: [expect.objectContaining({ projectId: "proj_1" })],
       });
     } finally {
       await dispose();
@@ -279,8 +330,8 @@ describe("cold-daemon first call", () => {
     const result = await read({}, { paseo });
     expect(result.values.stateDir).toBe(root);
 
-    const list = handled.get("goal-agent.workspaces.list") as (input: Record<string, never>) => Promise<{ workspaces: Array<{ workspaceId: string }> }>;
-    await expect(list({})).resolves.toMatchObject({ workspaces: [expect.objectContaining({ workspaceId: "wks_fresh" })] });
+    const list = handled.get("goal-agent.projects.list") as (input: Record<string, never>) => Promise<{ workspaces: Array<{ workspaceId: string }> }>;
+    await expect(list({})).resolves.toMatchObject({ projects: [expect.objectContaining({ projectId: "proj_1" })] });
   });
 
   it("boots when settings.save is the first call on a fresh install", async () => {
@@ -296,8 +347,8 @@ describe("cold-daemon first call", () => {
     // the refusal must still have booted the plugin rather than wedging it.
     expect(String(saved)).toMatch(/reload before saving/);
 
-    const list = handled.get("goal-agent.workspaces.list") as (input: Record<string, never>) => Promise<{ workspaces: Array<{ workspaceId: string }> }>;
-    await expect(list({})).resolves.toMatchObject({ workspaces: [expect.objectContaining({ workspaceId: "wks_fresh" })] });
+    const list = handled.get("goal-agent.projects.list") as (input: Record<string, never>) => Promise<{ workspaces: Array<{ workspaceId: string }> }>;
+    await expect(list({})).resolves.toMatchObject({ projects: [expect.objectContaining({ projectId: "proj_1" })] });
   });
 
   it("accepts a save-first call against an existing overlay without a spurious stale revision", async () => {
@@ -339,15 +390,15 @@ describe("booting through contributed RPCs", () => {
     const dispose = contribute(server);
     let results: PromiseSettledResult<unknown>[] | undefined;
     const requests = Promise.allSettled([
-      handled.get("goal-agent.workspaces.list")!({} as never, { paseo }),
-      handled.get("goal-agent.rsi.scan-now")!({ workspaceId: "wks_unknown", trigger: "manual" } as never, { paseo }),
+      handled.get("goal-agent.projects.list")!({} as never, { paseo }),
+      handled.get("goal-agent.rsi.scan-now")!({ workspaceId: "project:v1:proj_unknown", trigger: "manual" } as never, { paseo }),
     ]).then((result) => { results = result; });
     const booting = hooks[0]({}, { paseo });
     try {
       await vi.waitFor(() => {
         expect(start).toHaveBeenCalledOnce();
         expect(results).toEqual([
-          { status: "fulfilled", value: { workspaces: [expect.objectContaining({ workspaceId: "wks_fresh" })] } },
+          { status: "fulfilled", value: { projects: [expect.objectContaining({ projectId: "proj_1" })] } },
           { status: "rejected", reason: expect.objectContaining({ code: "NOT_FOUND" }) },
         ]);
       });
@@ -366,12 +417,12 @@ describe("booting through contributed RPCs", () => {
     try {
       const context = { paseo };
       const result = await Promise.allSettled([
-        handled.get("goal-agent.workspaces.list")!({} as never, context),
+        handled.get("goal-agent.projects.list")!({} as never, context),
         handled.get("goal-agent.migration.status")!({} as never, context),
-        handled.get("goal-agent.rsi.scan-now")!({ workspaceId: "wks_unknown", trigger: "manual" } as never, context),
+        handled.get("goal-agent.rsi.scan-now")!({ workspaceId: "project:v1:proj_unknown", trigger: "manual" } as never, context),
       ]);
       expect(result).toEqual([
-        { status: "fulfilled", value: { workspaces: [expect.objectContaining({ workspaceId: "wks_fresh" })] } },
+        { status: "fulfilled", value: { projects: [expect.objectContaining({ projectId: "proj_1" })] } },
         { status: "fulfilled", value: expect.objectContaining({ unmapped: [] }) },
         { status: "rejected", reason: expect.objectContaining({ code: "NOT_FOUND" }) },
       ]);
@@ -387,10 +438,10 @@ describe("booting through contributed RPCs", () => {
     const { handled, server } = harness(values, read);
     const dispose = contribute(server);
     try {
-      const list = handled.get("goal-agent.workspaces.list")!;
+      const list = handled.get("goal-agent.projects.list")!;
       await expect(list({} as never, { paseo })).rejects.toThrow("Settings temporarily unavailable");
       await expect(list({} as never, { paseo })).resolves.toMatchObject({
-        workspaces: [expect.objectContaining({ workspaceId: "wks_fresh" })],
+        projects: [expect.objectContaining({ projectId: "proj_1" })],
       });
     } finally {
       await dispose();
@@ -400,7 +451,7 @@ describe("booting through contributed RPCs", () => {
   it("reports the missing state directory through the workspace RPC", async () => {
     const { handled, server } = harness({ stateDir: "" });
     contribute(server);
-    await expect(handled.get("goal-agent.workspaces.list")!({} as never, { paseo })).rejects.toMatchObject({
+    await expect(handled.get("goal-agent.projects.list")!({} as never, { paseo })).rejects.toMatchObject({
       code: "STATE_DIR_REQUIRED",
     });
   });
@@ -467,13 +518,50 @@ describe("Host settings RPC", () => {
       values: { stateDir: root, defaultBranch: "main", workspaceDefaults: { provider: "other/model", automationMode: "observe" } },
     });
 
-    const select = handled.get("goal-agent.workspace.select") as (input: { workspaceId: string }) => Promise<{ config: { provider: string; automationMode: string } }>;
-    const selection = await select({ workspaceId: "wks_fresh" });
+    const select = handled.get("goal-agent.project.select") as (input: { workspaceId: string }) => Promise<{ config: { provider: string; automationMode: string } }>;
+    const selection = await select({ workspaceId: "project:v1:proj_1" });
     expect(selection.config).toMatchObject({ provider: "other/model", automationMode: "observe" });
   });
 });
 
 describe("Workspace migration at boot", () => {
+  it.each(["workspace", "project-scope"] as const)("blocks work after %s migration failure while preserving reads and recovery", async (stage) => {
+    const root = await mkdtemp(join(tmpdir(), "boot-migration-failed-"));
+    const migration = stage === "workspace"
+      ? vi.spyOn(workspaceMigration, "migrateWorkspaceState")
+      : vi.spyOn(projectMigration, "migrateToProjectScope");
+    migration.mockRejectedValue(new Error("migration interrupted"));
+    const start = vi.spyOn(Scheduler.prototype, "start").mockResolvedValue();
+    const { handled, hooks, server } = harness({ stateDir: root, defaultBranch: "main", workspaceDefaults: { automationMode: "observe" } });
+    const dispose = contribute(server);
+    const context = {
+      paseo: {
+        ...paseo,
+        projects: { list: async () => ({ projects: [{ ...paseoProject, projectRootPath: tmpdir() }] }) },
+      } as unknown as PaseoApi,
+    };
+    const call = (name: string, input: unknown = {}) => handled.get(name)!(input as never, context);
+    try {
+      await hooks[0]({}, context);
+      await call("goal-agent.project.select", { workspaceId: "project:v1:proj_1" });
+      await expect(call("goal-agent.migration.status")).resolves.toMatchObject({ unmapped: [] });
+      await expect(call("goal-agent.settings.read")).resolves.toHaveProperty("revision");
+      await expect(call("goal-agent.snapshot", { workspaceId: "project:v1:proj_1" })).resolves.toMatchObject({ goals: [] });
+      expect(start).not.toHaveBeenCalled();
+      await expect(call("goal-agent.goal.create", { workspaceId: "project:v1:proj_1", rawInput: "blocked" })).rejects.toThrow(/migration/i);
+      await expect(call("goal-agent.rsi.scan-now", { workspaceId: "project:v1:proj_1", trigger: "manual" })).rejects.toThrow(/migration/i);
+      migration.mockRestore();
+      const current = await call("goal-agent.settings.read") as { revision: string };
+      await call("goal-agent.settings.save", { revision: current.revision, values: { stateDir: root, defaultBranch: "main", workspaceDefaults: { automationMode: "observe" } } });
+      expect(start).toHaveBeenCalledOnce();
+      await expect(call("goal-agent.goal.create", { workspaceId: "project:v1:proj_1", rawInput: "recovered" })).resolves.toMatchObject({ rawInput: "recovered" });
+    } finally {
+      await dispose();
+      migration.mockRestore();
+      start.mockRestore();
+    }
+  });
+
   /**
    * The migration runs inside `boot()`. It must map the one exact directory match, backfill the
    * Goal, and report the result through the status RPC — all without the operator doing anything.
@@ -488,10 +576,10 @@ describe("Workspace migration at boot", () => {
     contribute(server);
     await hooks[0]({}, { paseo });
 
-    expect(await store.read<{ workspaceId?: string; schemaVersion: number }>("goals", "goal_a")).toMatchObject({ workspaceId: "wks_fresh", schemaVersion: 2, projectId: "project_1" });
+    expect(await store.read<{ workspaceId?: string; schemaVersion: number }>("goals", "goal_a")).toMatchObject({ workspaceId: "project:v1:proj_1", schemaVersion: 2, projectId: "project_1" });
     const status = handled.get("goal-agent.migration.status") as (input: Record<string, never>) => Promise<{ revision: string; mapped: Record<string, string>; unmapped: string[] }>;
     const result = await status({});
-    expect(result.mapped).toMatchObject({ project_1: "wks_fresh" });
+    expect(result.mapped).toMatchObject({ project_1: "project:v1:proj_1" });
     expect(result.unmapped).toEqual([]);
     expect(result.revision).not.toBe("");
   });
@@ -511,17 +599,17 @@ describe("Workspace migration at boot", () => {
     expect(before.unmapped).toEqual(["project_1"]);
     expect(await store.read<{ workspaceId?: string }>("goals", "goal_a")).not.toHaveProperty("workspaceId");
 
-    const map = handled.get("goal-agent.migration.map-legacy-project") as (input: { legacyProjectId: string; workspaceId: string; revision: string }) => Promise<{ mapped: Record<string, string>; unmapped: string[] }>;
-    // Mapping requires a bound Workspace: the registry binding is the proof Paseo resolved it.
-    await expect(map({ legacyProjectId: "project_1", workspaceId: "wks_fresh", revision: before.revision })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    const map = handled.get("goal-agent.migration.map-legacy-project") as (input: { legacyProjectId: string; scope: string; revision: string }) => Promise<{ mapped: Record<string, string>; unmapped: string[] }>;
+    // Mapping requires a bound Project: the registry binding is the proof the host resolved it.
+    await expect(map({ legacyProjectId: "project_1", scope: "project:v1:proj_unbound", revision: before.revision })).rejects.toMatchObject({ code: "NOT_FOUND" });
 
-    const select = handled.get("goal-agent.workspace.select") as (input: { workspaceId: string }) => Promise<unknown>;
-    await select({ workspaceId: "wks_fresh" });
-    const mapped = await map({ legacyProjectId: "project_1", workspaceId: "wks_fresh", revision: before.revision });
+    const select = handled.get("goal-agent.project.select") as (input: { workspaceId: string }) => Promise<unknown>;
+    await select({ workspaceId: "project:v1:proj_1" });
+    const mapped = await map({ legacyProjectId: "project_1", scope: "project:v1:proj_1", revision: before.revision });
 
-    expect(mapped.mapped).toMatchObject({ project_1: "wks_fresh" });
+    expect(mapped.mapped).toMatchObject({ project_1: "project:v1:proj_1" });
     expect(mapped.unmapped).toEqual([]);
-    expect(await store.read<{ workspaceId?: string }>("goals", "goal_a")).toMatchObject({ workspaceId: "wks_fresh" });
+    expect(await store.read<{ workspaceId?: string }>("goals", "goal_a")).toMatchObject({ workspaceId: "project:v1:proj_1" });
   });
 
   it("does not wedge boot when Paseo cannot list workspaces for the migration", async () => {
@@ -534,13 +622,14 @@ describe("Workspace migration at boot", () => {
         list: async () => { throw new Error("paseo offline"); },
         ref: (id: string) => ({ refresh: async () => ({ ...paseoWorkspace, id }) }),
       },
+      projects: { list: async () => { throw new Error("paseo offline"); } },
     } as unknown as PaseoApi;
     const { handled, hooks, server } = harness({ stateDir: root, repoPath: "", defaultBranch: "main" });
     contribute(server);
     await hooks[0]({}, { paseo: offline });
 
     // Boot completed: the Workspace API answers (degraded) and the migration left an audit trail.
-    expect([...handled.keys()]).toContain("goal-agent.workspaces.list");
+    expect([...handled.keys()]).toContain("goal-agent.projects.list");
     const events = await store.list<{ action: string; result: string }>("events");
     expect(events.some((event) => event.action === "migration.workspace" && event.result === "failed")).toBe(true);
   });
@@ -581,7 +670,7 @@ describe("legacy identity is no longer a runtime input", () => {
     expect(await store.read("projects", "project_1")).toEqual(legacy);
     // And still usable as the migration's `repoPath` source — proven by the mapping it produced.
     const status = handled.get("goal-agent.migration.status") as (input: Record<string, never>) => Promise<{ mapped: Record<string, string> }>;
-    expect((await status({})).mapped).toMatchObject({ project_1: "wks_fresh" });
+    expect((await status({})).mapped).toMatchObject({ project_1: "project:v1:proj_1" });
   });
 
   /**
@@ -599,13 +688,13 @@ describe("legacy identity is no longer a runtime input", () => {
     contribute(server);
     await hooks[0]({}, { paseo });
 
-    const select = handled.get("goal-agent.workspace.select") as (input: { workspaceId: string }) => Promise<{ revision: string }>;
-    const selection = await select({ workspaceId: "wks_fresh" });
-    const wsSave = handled.get("goal-agent.workspace-settings.save") as (input: { workspaceId: string; revision: string; values: Record<string, unknown> }) => Promise<unknown>;
-    await wsSave({ workspaceId: "wks_fresh", revision: selection.revision, values: { rsiPolicy: { enabled: true, maxRisk: "medium", allowedPaths: ["src/"] } } });
+    const select = handled.get("goal-agent.project.select") as (input: { workspaceId: string }) => Promise<{ revision: string }>;
+    const selection = await select({ workspaceId: "project:v1:proj_1" });
+    const wsSave = handled.get("goal-agent.project-settings.save") as (input: { workspaceId: string; revision: string; values: Record<string, unknown> }) => Promise<unknown>;
+    await wsSave({ workspaceId: "project:v1:proj_1", revision: selection.revision, values: { rsiPolicy: { enabled: true, maxRisk: "medium", allowedPaths: ["src/"] } } });
 
     const read = handled.get("goal-agent.snapshot") as (input: { workspaceId: string }, context: { paseo: PaseoApi }) => Promise<{ rsiPolicy: { enabled: boolean; maxRisk: string; allowedPaths: string[] } }>;
-    const snapshot = await read({ workspaceId: "wks_fresh" }, { paseo });
+    const snapshot = await read({ workspaceId: "project:v1:proj_1" }, { paseo });
     expect(snapshot.rsiPolicy).toMatchObject({ enabled: true, maxRisk: "medium", allowedPaths: ["src/"] });
   });
 });
@@ -636,16 +725,16 @@ describe("Workspace-scoped runtime gates", () => {
     contribute(server);
     await hooks[0]({}, { paseo });
 
-    const select = handled.get("goal-agent.workspace.select") as (input: { workspaceId: string }) => Promise<{ revision: string }>;
-    const selection = await select({ workspaceId: "wks_fresh" });
-    const wsSave = handled.get("goal-agent.workspace-settings.save") as (input: { workspaceId: string; revision: string; values: Record<string, unknown> }) => Promise<unknown>;
-    await wsSave({ workspaceId: "wks_fresh", revision: selection.revision, values: { paused: true } });
+    const select = handled.get("goal-agent.project.select") as (input: { workspaceId: string }) => Promise<{ revision: string }>;
+    const selection = await select({ workspaceId: "project:v1:proj_1" });
+    const wsSave = handled.get("goal-agent.project-settings.save") as (input: { workspaceId: string; revision: string; values: Record<string, unknown> }) => Promise<unknown>;
+    await wsSave({ workspaceId: "project:v1:proj_1", revision: selection.revision, values: { paused: true } });
 
     const create = handled.get("goal-agent.goal.create") as (input: { workspaceId: string; rawInput: string }) => Promise<unknown>;
-    await expect(create({ workspaceId: "wks_fresh", rawInput: "Ship it" })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await expect(create({ workspaceId: "project:v1:proj_1", rawInput: "Ship it" })).rejects.toMatchObject({ code: "INVALID_INPUT" });
   });
 
-  it("rejects goal.create for an archived (non-active) workspace", async () => {
+  it("keeps a Project active while its only session is archiving", async () => {
     const root = await mkdtemp(join(tmpdir(), "boot-ws-"));
     const { handled, hooks, server } = countingHarness(hostValues(root));
     contribute(server);
@@ -654,13 +743,40 @@ describe("Workspace-scoped runtime gates", () => {
         list: async () => ({ entries: [{ ...paseoWorkspace, id: "wks_arch", archivingAt: "2026-01-01T00:00:00.000Z" }], pageInfo: { nextCursor: null } }),
         ref: (id: string) => ({ refresh: async () => ({ ...paseoWorkspace, id, archivingAt: "2026-01-01T00:00:00.000Z" }) }),
       },
+      projects: { list: async () => ({ projects: [{ ...paseoProject, projectRootPath: tmpdir() }] }) },
     } as unknown as PaseoApi;
     await hooks[0]({}, { paseo: archivedPaseo });
 
-    const select = handled.get("goal-agent.workspace.select") as (input: { workspaceId: string }) => Promise<unknown>;
-    await select({ workspaceId: "wks_arch" });
+    const select = handled.get("goal-agent.project.select") as (input: { workspaceId: string }) => Promise<unknown>;
+    const selection = await select({ workspaceId: "project:v1:proj_1" });
+    expect(selection).toMatchObject({ project: { status: "active", available: true } });
     const create = handled.get("goal-agent.goal.create") as (input: { workspaceId: string; rawInput: string }) => Promise<unknown>;
-    await expect(create({ workspaceId: "wks_arch", rawInput: "Ship it" })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await expect(create({ workspaceId: "project:v1:proj_1", rawInput: "Ship it" })).resolves.toBeDefined();
+  });
+
+  it("blocks new work when the host changes the root without a new selection", async () => {
+    const root = await mkdtemp(join(tmpdir(), "boot-root-change-"));
+    const { handled, hooks, server } = countingHarness(hostValues(root));
+    const dispose = contribute(server);
+    let projectRootPath = tmpdir();
+    const context = {
+      paseo: {
+        ...paseo,
+        projects: { list: async () => ({ projects: [{ ...paseoProject, projectRootPath }] }) },
+      } as unknown as PaseoApi,
+    };
+    const call = (name: string, input: unknown = {}) => handled.get(name)!(input as never, context);
+    try {
+      await hooks[0]({}, context);
+      await call("goal-agent.project.select", { workspaceId: "project:v1:proj_1" });
+      await expect(call("goal-agent.goal.create", { workspaceId: "project:v1:proj_1", rawInput: "before move" })).resolves.toBeDefined();
+      projectRootPath = root;
+      await expect(call("goal-agent.goal.create", { workspaceId: "project:v1:proj_1", rawInput: "after move" })).rejects.toThrow(/directory changed/i);
+      await expect(call("goal-agent.rsi.scan-now", { workspaceId: "project:v1:proj_1", trigger: "manual" })).rejects.toThrow(/directory changed/i);
+      await expect(call("goal-agent.snapshot", { workspaceId: "project:v1:proj_1" })).resolves.toMatchObject({ goals: [expect.objectContaining({ rawInput: "before move" })] });
+    } finally {
+      await dispose();
+    }
   });
 
   it("rejects approving an RSI opportunity on a paused workspace", async () => {
@@ -669,28 +785,28 @@ describe("Workspace-scoped runtime gates", () => {
     contribute(server);
     await hooks[0]({}, { paseo });
 
-    const select = handled.get("goal-agent.workspace.select") as (input: { workspaceId: string }) => Promise<{ revision: string }>;
-    const selection = await select({ workspaceId: "wks_fresh" });
+    const select = handled.get("goal-agent.project.select") as (input: { workspaceId: string }) => Promise<{ revision: string }>;
+    const selection = await select({ workspaceId: "project:v1:proj_1" });
     const store = new StateStore(root);
     await store.write("opportunities", "o1", {
-      schemaVersion: 1, id: "o1", workspaceId: "wks_fresh", dimension: "logic", type: "logic",
+      schemaVersion: 1, id: "o1", workspaceId: "project:v1:proj_1", dimension: "logic", type: "logic",
       title: "Fix", summary: "Bug", status: "proposed", evidence: [{ kind: "test", ref: "t", summary: "repro" }],
       acceptance: [], suggestedAcceptance: [], paths: ["src/x.ts"], risk: "low", confidence: 0.8, value: 0.8,
       urgency: 0.5, effort: 0.3, goalAlignment: 0.8, dependencies: [], evidenceAt: "2026-12-01T00:00:00.000Z",
       fingerprint: "fp", createdBy: "goal-agent", createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-01T00:00:00.000Z",
     });
 
-    const wsSave = handled.get("goal-agent.workspace-settings.save") as (input: { workspaceId: string; revision: string; values: Record<string, unknown> }) => Promise<unknown>;
-    await wsSave({ workspaceId: "wks_fresh", revision: selection.revision, values: { paused: true } });
+    const wsSave = handled.get("goal-agent.project-settings.save") as (input: { workspaceId: string; revision: string; values: Record<string, unknown> }) => Promise<unknown>;
+    await wsSave({ workspaceId: "project:v1:proj_1", revision: selection.revision, values: { paused: true } });
 
     const decide = handled.get("goal-agent.rsi.opportunity.decision") as (input: { workspaceId: string; opportunityId: string; decision: string; reason: string }) => Promise<unknown>;
-    await expect(decide({ workspaceId: "wks_fresh", opportunityId: "o1", decision: "approve", reason: "aligned" })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await expect(decide({ workspaceId: "project:v1:proj_1", opportunityId: "o1", decision: "approve", reason: "aligned" })).rejects.toMatchObject({ code: "INVALID_INPUT" });
     // The paused gate runs before the transition: the opportunity is untouched and no Goal exists.
     expect(await store.read<{ status: string }>("opportunities", "o1")).toMatchObject({ status: "proposed" });
     expect(await store.list("goals")).toHaveLength(0);
 
     // Reject stays available on a paused Workspace for recovery.
-    await expect(decide({ workspaceId: "wks_fresh", opportunityId: "o1", decision: "reject", reason: "not aligned" })).resolves.toMatchObject({ status: "rejected" });
+    await expect(decide({ workspaceId: "project:v1:proj_1", opportunityId: "o1", decision: "reject", reason: "not aligned" })).resolves.toMatchObject({ status: "rejected" });
   });
 
   it("does not launch clarification agents from answer, questionnaire, or risk-approval paths on a paused Workspace", async () => {
@@ -710,18 +826,18 @@ describe("Workspace-scoped runtime gates", () => {
     const cases: Array<{ name: string; goal: GoalRecord; invoke: (handled: ReturnType<typeof countingHarness>["handled"]) => Promise<unknown> }> = [
       {
         name: "answer",
-        goal: GoalRecordSchema.parse({ schemaVersion: 2, id: "goal_answer", workspaceId: "wks_fresh", status: "clarifying", rawInput: "Clarify", createdAt: "2026-12-01T00:00:00.000Z", clarificationPhase: "answering" }),
-        invoke: (handled) => (handled.get("goal-agent.goal.answer") as (input: unknown) => Promise<unknown>)({ workspaceId: "wks_fresh", goalId: "goal_answer", answer: "Keep it small" }),
+        goal: GoalRecordSchema.parse({ schemaVersion: 2, id: "goal_answer", workspaceId: "project:v1:proj_1", status: "clarifying", rawInput: "Clarify", createdAt: "2026-12-01T00:00:00.000Z", clarificationPhase: "answering" }),
+        invoke: (handled) => (handled.get("goal-agent.goal.answer") as (input: unknown) => Promise<unknown>)({ workspaceId: "project:v1:proj_1", goalId: "goal_answer", answer: "Keep it small" }),
       },
       {
         name: "questionnaire",
-        goal: GoalRecordSchema.parse({ schemaVersion: 2, id: "goal_questionnaire", workspaceId: "wks_fresh", status: "clarifying", rawInput: "Clarify", createdAt: "2026-12-01T00:00:00.000Z", questionnaire, questionnaireAnswers: answers, clarificationPhase: "answering" }),
-        invoke: (handled) => (handled.get("goal-agent.goal.questionnaire") as (input: unknown) => Promise<unknown>)({ workspaceId: "wks_fresh", goalId: "goal_questionnaire", answers }),
+        goal: GoalRecordSchema.parse({ schemaVersion: 2, id: "goal_questionnaire", workspaceId: "project:v1:proj_1", status: "clarifying", rawInput: "Clarify", createdAt: "2026-12-01T00:00:00.000Z", questionnaire, questionnaireAnswers: answers, clarificationPhase: "answering" }),
+        invoke: (handled) => (handled.get("goal-agent.goal.questionnaire") as (input: unknown) => Promise<unknown>)({ workspaceId: "project:v1:proj_1", goalId: "goal_questionnaire", answers }),
       },
       {
         name: "risk approval",
-        goal: GoalRecordSchema.parse({ schemaVersion: 2, id: "goal_risk", workspaceId: "wks_fresh", status: "blocked", resumeStatus: "clarifying", rawInput: "Clarify", createdAt: "2026-12-01T00:00:00.000Z", questionnaire, questionnaireAnswers: answers, clarificationPhase: "answering" }),
-        invoke: (handled) => (handled.get("goal-agent.goal.approve-risk") as (input: unknown) => Promise<unknown>)({ workspaceId: "wks_fresh", goalId: "goal_risk", decision: "approve", reason: "Reviewed" }),
+        goal: GoalRecordSchema.parse({ schemaVersion: 2, id: "goal_risk", workspaceId: "project:v1:proj_1", status: "blocked", resumeStatus: "clarifying", rawInput: "Clarify", createdAt: "2026-12-01T00:00:00.000Z", questionnaire, questionnaireAnswers: answers, clarificationPhase: "answering" }),
+        invoke: (handled) => (handled.get("goal-agent.goal.approve-risk") as (input: unknown) => Promise<unknown>)({ workspaceId: "project:v1:proj_1", goalId: "goal_risk", decision: "approve", reason: "Reviewed" }),
       },
     ];
 
@@ -739,10 +855,10 @@ describe("Workspace-scoped runtime gates", () => {
       });
       contribute(server);
       await hooks[0]({}, { paseo: agentPaseo });
-      const select = handled.get("goal-agent.workspace.select") as (input: { workspaceId: string }) => Promise<{ revision: string }>;
-      const selection = await select({ workspaceId: "wks_fresh" });
-      const wsSave = handled.get("goal-agent.workspace-settings.save") as (input: unknown) => Promise<unknown>;
-      await wsSave({ workspaceId: "wks_fresh", revision: selection.revision, values: { paused: true } });
+      const select = handled.get("goal-agent.project.select") as (input: { workspaceId: string }) => Promise<{ revision: string }>;
+      const selection = await select({ workspaceId: "project:v1:proj_1" });
+      const wsSave = handled.get("goal-agent.project-settings.save") as (input: unknown) => Promise<unknown>;
+      await wsSave({ workspaceId: "project:v1:proj_1", revision: selection.revision, values: { paused: true } });
       await new StateStore(root).write("goals", testCase.goal.id, testCase.goal);
 
       await expect(testCase.invoke(handled), testCase.name).rejects.toMatchObject({ code: "INVALID_INPUT" });
@@ -763,6 +879,7 @@ describe("Workspace-scoped runtime gates", () => {
         list: async () => ({ entries: [{ ...paseoWorkspace, workspaceDirectory: repo, projectRootPath: repo, projectKind: "non_git", gitRuntime: null }], pageInfo: { nextCursor: null } }),
         ref: (id: string) => ({ refresh: async () => ({ ...paseoWorkspace, id, workspaceDirectory: repo, projectRootPath: repo, projectKind: "non_git", gitRuntime: null }) }),
       },
+      projects: { list: async () => ({ projects: [{ ...paseoProject, projectRootPath: repo, projectKind: "non_git" }] }) },
       agents: { create: createAgent },
     } as unknown as PaseoApi;
     const { handled, hooks, server } = countingHarness({
@@ -770,14 +887,14 @@ describe("Workspace-scoped runtime gates", () => {
     });
     contribute(server);
     await hooks[0]({}, { paseo: nonGitPaseo });
-    const select = handled.get("goal-agent.workspace.select") as (input: { workspaceId: string }) => Promise<unknown>;
-    await select({ workspaceId: "wks_fresh" });
+    const select = handled.get("goal-agent.project.select") as (input: { workspaceId: string }) => Promise<unknown>;
+    await select({ workspaceId: "project:v1:proj_1" });
 
     const scan = handled.get("goal-agent.rsi.scan-now") as (input: { workspaceId: string; trigger: string }) => Promise<unknown>;
-    await scan({ workspaceId: "wks_fresh", trigger: "manual" });
+    await scan({ workspaceId: "project:v1:proj_1", trigger: "manual" });
 
     expect(createAgent).toHaveBeenCalled();
-    expect(await new StateStore(root).list("rsi-reports")).toContainEqual(expect.objectContaining({ workspaceId: "wks_fresh", status: "complete" }));
+    expect(await new StateStore(root).list("rsi-reports")).toContainEqual(expect.objectContaining({ workspaceId: "project:v1:proj_1", status: "complete" }));
     expect(await new StateStore(root).list("goals")).toEqual([]);
   });
 
@@ -788,6 +905,6 @@ describe("Workspace-scoped runtime gates", () => {
     await hooks[0]({}, { paseo });
 
     const scan = handled.get("goal-agent.rsi.scan-now") as (input: { workspaceId: string; trigger: string }) => Promise<unknown>;
-    await expect(scan({ workspaceId: "wks_unknown", trigger: "manual" })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(scan({ workspaceId: "project:v1:proj_unknown", trigger: "manual" })).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 });

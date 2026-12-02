@@ -3,12 +3,12 @@ import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin
 import type { LegacyRecordSummary, MigrationStatus } from "../../shared/migration-rpc";
 import { mapLegacyProjectRpc, migrationStatusRpc } from "../../shared/migration-rpc";
 import type { StateStore } from "../state/store";
-import { mapLegacyProject, readMigrationJournal, workspaceOwners, type WorkspaceMigrationReport, type WorkspaceRegistryLike } from "../state/workspace-migration";
+import { mapLegacyProject, readMigrationJournal, scopeOwners, type WorkspaceMigrationReport, type ProjectRegistryLike } from "../state/workspace-migration";
 
 export type MigrationApiServices = {
   store: StateStore;
   /** Proves the mapping target is already bound (and therefore Paseo-resolved, non-background). */
-  registry: WorkspaceRegistryLike;
+  registry: ProjectRegistryLike;
 };
 
 /** Empty mapping state for an install where the migration has never run. */
@@ -58,7 +58,7 @@ function statusOf(journal: WorkspaceMigrationReport, unowned: LegacyRecordSummar
   return {
     revision: journal.revision,
     mapped: journal.mapped,
-    owners: Object.fromEntries(workspaceOwners(journal)),
+    owners: Object.fromEntries(scopeOwners(journal)),
     unmapped: journal.unmapped,
     changedGoals: journal.changedGoals,
     unowned,
@@ -76,7 +76,7 @@ export async function migrationStatus(services: MigrationApiServices): Promise<M
  * still-unmapped legacy project — lives in `mapLegacyProject`, so the same rules hold whether the
  * call arrives through this RPC or from boot-time tooling.
  */
-export async function mapLegacyProjectHandler(services: MigrationApiServices, input: { legacyProjectId: string; workspaceId: string; revision: string }): Promise<MigrationStatus> {
+export async function mapLegacyProjectHandler(services: MigrationApiServices, input: { legacyProjectId: string; scope: string; revision: string }): Promise<MigrationStatus> {
   const report = await mapLegacyProject({ store: services.store, registry: services.registry, ...input });
   return statusOf(report, await unownedLegacyRecords(services.store));
 }

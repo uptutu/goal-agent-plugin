@@ -2,98 +2,383 @@ import { Icon } from "@getpaseo/plugin/client/ui";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import type { GoalSnapshot } from "../shared/snapshot";
-import { EmptyState, SectionHeader, StageSpine, StatusBadge } from "./components";
+import { SectionHeader, StageSpine, StatusBadge } from "./components";
 import { executionStepLabel, getGoalProgress, goalStatusLabel, isWaitingForPerson, selectCurrentGoal } from "./goal-view";
 import { formatDateTime, useMessages } from "./messages";
 import { formatRsiStatus } from "./rsi-view";
 import type { GoalAgentTheme } from "./theme";
 
-export function OverviewView({ data, theme, compact, onOpenGoal }: { data: GoalSnapshot; theme: GoalAgentTheme; compact: boolean; onOpenGoal: (goalId: string) => void }) {
+type ViewId = "overview" | "goals" | "execution" | "evidence" | "learning" | "settings";
+
+/**
+ * The cockpit page.
+ *
+ * The layout follows the UIUX prototype's overview view:
+ *
+ * - a four-cell status strip: current implementation, RSI, waiting for a person, automation mode;
+ * - a two-column dashboard grid: the current-goal hero with its six-stage spine on the left, and
+ *   the action queue, the RSI cooldown ring, and the recent lessons on the right;
+ * - the goal list below the hero.
+ *
+ * The fourth status cell reports the Project's automation mode. It replaced the old "active goals"
+ * count, and the count now lives on the goal list's section header instead.
+ *
+ * Nothing here is invented: the strip, the hero, the queue, and the lessons are all derived from
+ * the scoped snapshot. Where the prototype shows a number the plugin has no real value for, the
+ * cell shows an explicit empty state instead of a placeholder.
+ */
+export function OverviewView({ data, theme, mode, automationMode, vetoWindowMinutes, rsiCooldownMinutes, onOpenGoal, onOpenView }: {
+  data: GoalSnapshot;
+  theme: GoalAgentTheme;
+  mode: "wide" | "tablet" | "compact" | "mobile";
+  automationMode: string | null;
+  vetoWindowMinutes: number | null;
+  rsiCooldownMinutes: number | null;
+  onOpenGoal: (goalId: string) => void;
+  onOpenView: (view: ViewId) => void;
+}) {
   const { t, locale } = useMessages();
-  const styles = createStyles(theme, compact);
+  const styles = createStyles(theme, mode);
   const waiting = data.goals.filter((goal) => isWaitingForPerson(goal.status));
   const currentGoal = selectCurrentGoal(data.goals);
   const currentRun = currentGoal ? [...data.executions].filter((run) => run.goalId === currentGoal.id).sort((a, b) => b.attempt - a.attempt)[0] : undefined;
-  const activeCount = data.goals.filter((goal) => ["running", "verifying", "reviewing", "pr-open", "merging"].includes(goal.status)).length;
 
   const goalStatus = currentGoal ? goalStatusLabel(currentGoal.status, t) : null;
   const rsiStatus = data.rsiState.lastStatus ?? "idle";
   const rsiLabel = formatRsiStatus(rsiStatus, t);
   const nextScan = data.rsiState.nextScanAt ? formatDateTime(data.rsiState.nextScanAt, locale) : null;
+  const project = data.project;
+  const singleColumn = mode === "compact" || mode === "mobile";
 
   return (
     <View style={styles.content}>
       <View style={styles.pageHead}>
-        <View style={styles.pageCopy}><Text style={styles.title}>{t("overview.title")}</Text><Text style={styles.subtitle}>{t("overview.description")}</Text></View>
+        <View style={styles.pageCopy}>
+          <Text style={styles.title}>{t("pages.overview.title")}</Text>
+          <Text style={styles.subtitle}>{t("pages.overview.description")}</Text>
+        </View>
+        <View style={styles.headActions}>
+          <Pressable accessibilityRole="button" onPress={() => onOpenView("learning")} style={[styles.ghostButton, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
+            <Text style={styles.ghostButtonText}>{t("pages.overview.gotoLearning")}</Text>
+          </Pressable>
+        </View>
       </View>
-      <View style={styles.statusStrip}>
-        <StatusCell label={t("overview.implementation")} value={currentGoal?.title ?? t("overview.noActiveGoal")} note={goalStatus && currentRun ? t("overview.statusAndAttempt", { status: goalStatus, attempt: currentRun.attempt }) : goalStatus ?? t("overview.createToBegin")} theme={theme} tone="accent" styles={styles} />
-        <StatusCell label="RSI" value={rsiLabel} note={nextScan ? t("overview.nextScanShort", { time: nextScan }) : t("overview.noScan")} theme={theme} tone="success" styles={styles} />
-        <StatusCell label={t("overview.waiting")} value={t("overview.waitingItems", { count: waiting.length })} note={t(waiting.length > 0 ? "overview.actionQueue" : "overview.nothingNeedsDecision")} theme={theme} tone="warning" styles={styles} />
-        <StatusCell label={t("overview.activeGoals")} value={activeCount.toLocaleString(locale)} note={t("overview.checkCounts", { failed: data.metrics.failedRuns, notRun: data.metrics.notRunChecks })} theme={theme} tone="neutral" styles={styles} />
+
+      <View nativeID="goal-agent-status-strip" style={[styles.statusStrip, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
+        <StatusCell
+          label={t("overview.implementation")}
+          value={currentGoal?.title ?? t("overview.noActiveGoal")}
+          note={goalStatus && currentRun ? t("overview.statusAndAttempt", { status: goalStatus, attempt: currentRun.attempt }) : goalStatus ?? t("overview.createToBegin")}
+          tone="accent"
+          theme={theme}
+          styles={styles}
+        />
+        <StatusCell
+          label="RSI"
+          value={rsiLabel}
+          note={nextScan ? t("overview.nextScanShort", { time: nextScan }) : t("overview.noScan")}
+          tone="success"
+          theme={theme}
+          styles={styles}
+        />
+        <StatusCell
+          label={t("overview.waiting")}
+          value={t("overview.waitingItems", { count: waiting.length })}
+          note={waiting.length > 0 ? t("overview.actionQueue") : t("overview.nothingNeedsDecision")}
+          tone="warning"
+          theme={theme}
+          styles={styles}
+        />
+        <StatusCell
+          label={t("overview.automationMode")}
+          value={automationMode ?? t("overview.automationModeUnknown")}
+          note={project?.paused
+            ? t("overview.paused")
+            : vetoWindowMinutes === null
+              ? t("overview.automationModeUnknown")
+              : t("overview.vetoWindow", { minutes: vetoWindowMinutes })}
+          tone="neutral"
+          theme={theme}
+          styles={styles}
+        />
       </View>
-      <View style={styles.dashboard}>
+
+      <View nativeID="goal-agent-dashboard" style={[styles.dashboard, { flexDirection: singleColumn ? "column" : "row" }]}>
         <View style={styles.mainStack}>
           {currentGoal ? (
-            <View style={styles.heroCard}>
+            <View style={[styles.heroCard, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
               <View style={styles.heroTop}>
-                <View style={[styles.goalIcon, { backgroundColor: withAlpha(theme.colors.accent, 0.14) }]}><Icon name="Target" size={18} color={theme.colors.accent} /></View>
-                <View style={styles.heroCopy}><View style={styles.metaRow}><Text style={styles.meta}>{t("overview.specRevision", { id: currentGoal.id, revision: currentGoal.specRevision })}</Text><StatusBadge status={currentGoal.status} theme={theme} /></View><Text style={styles.heroTitle}>{currentGoal.title}</Text></View>
-                <Pressable accessibilityRole="button" onPress={() => onOpenGoal(currentGoal.id)} style={styles.secondaryButton}><Text style={styles.buttonText}>{t("overview.openGoal")}</Text></Pressable>
+                <View style={[styles.goalSymbol, { backgroundColor: withAlpha(theme.colors.accent, 0.14) }]}>
+                  <Icon name="Target" size={18} color={theme.colors.accent} />
+                </View>
+                <View style={styles.heroCopy}>
+                  <View style={styles.kickerRow}>
+                    <Text style={styles.meta}>{currentGoal.id}</Text>
+                    <Text style={styles.meta}>·</Text>
+                    <Text style={styles.meta}>{t(`goals.kind.${currentGoal.kind}`)}</Text>
+                    <StatusBadge status={currentGoal.status} theme={theme} />
+                  </View>
+                  <Text style={styles.heroTitle}>{currentGoal.title}</Text>
+                  {currentGoal.restatement ? <Text style={styles.heroSummary}>{currentGoal.restatement}</Text> : null}
+                </View>
+                <Pressable accessibilityRole="button" onPress={() => onOpenGoal(currentGoal.id)} style={[styles.ghostButton, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
+                  <Text style={styles.ghostButtonText}>{t("pages.goals.openGoal")}</Text>
+                </Pressable>
               </View>
-              <View style={styles.spineWrap}><StageSpine status={currentGoal.status} theme={theme} /></View>
-              <View style={styles.agentStrip}><View style={[styles.liveDot, { backgroundColor: theme.colors.accent }]} /><View style={styles.agentCopy}><Text style={styles.agentTitle}>{currentRun ? executionStepLabel(currentRun.currentStep, t) : t("overview.waitingForScheduler")}</Text><Text style={styles.meta}>{currentRun?.worktreePath ?? t("overview.noWorktree")}{currentRun?.headSha ? ` · ${currentRun.headSha.slice(0, 12)}` : ""}</Text></View></View>
+              <View style={styles.spineWrap}>
+                <StageSpine status={currentGoal.status} theme={theme} compact={mode === "mobile"} />
+              </View>
+              <View style={[styles.agentStrip, { borderColor: theme.colors.border, backgroundColor: theme.colors.control }]}>
+                <View style={[styles.pulse, { backgroundColor: theme.colors.accent }]} />
+                <View style={styles.agentCopy}>
+                  <Text style={styles.agentTitle}>{currentRun ? executionStepLabel(currentRun.currentStep, t) : t("overview.waitingForScheduler")}</Text>
+                  <Text style={styles.meta}>
+                    {currentRun?.worktreePath ?? t("overview.noWorktree")}
+                    {currentRun?.headSha ? ` · ${currentRun.headSha.slice(0, 12)}` : ""}
+                  </Text>
+                </View>
+                {currentRun?.headSha ? <Text style={styles.sha}>{currentRun.headSha.slice(0, 7)}</Text> : null}
+              </View>
             </View>
-          ) : <EmptyState title={t("overview.noGoalsYet")} detail={t("overview.createGoalDetail")} theme={theme} />}
+          ) : (
+            <View style={[styles.emptyCard, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
+              <Text style={styles.emptyTitle}>{t("overview.noGoalsYet")}</Text>
+              <Text style={styles.emptyDetail}>{t("overview.createGoalDetail")}</Text>
+            </View>
+          )}
+
           <SectionHeader title={t("nav.goals")} detail={t("overview.total", { count: data.goals.length })} theme={theme} />
-          <View style={styles.panel}>
-            {data.goals.length === 0 ? <EmptyState title={t("overview.noGoals")} detail={t("overview.goalsDetail")} theme={theme} /> : null}
-            {data.goals.map((goal) => <GoalCard key={goal.id} goal={goal} onOpen={() => onOpenGoal(goal.id)} theme={theme} styles={styles} />)}
-          </View>
-          <SectionHeader title={t("overview.recentExecution")} detail={currentRun ? `${currentRun.id} · ${t("overview.attempt", { attempt: currentRun.attempt })}` : t("overview.noActiveRun")} theme={theme} />
-          <View style={styles.panel}>
-            {data.executions.length === 0 ? <EmptyState title={t("overview.noExecution")} detail={t("overview.executionDetail")} theme={theme} /> : null}
-            {data.executions.slice(0, 3).map((run) => <View key={run.id} style={styles.executionRow}><View style={styles.executionHeading}><Icon name="GitBranch" size={16} color={theme.colors.accent} /><Text style={styles.rowTitle}>{run.goalId}</Text><Text style={styles.meta}>{t("overview.attempt", { attempt: run.attempt })}</Text></View><Text style={styles.meta}>{executionStepLabel(run.currentStep, t)} · {run.headSha?.slice(0, 12) ?? t("overview.noHead")}</Text></View>)}
+          <View style={[styles.panel, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
+            {data.goals.length === 0 ? (
+              <Text style={[styles.emptyLine, { color: theme.colors.muted }]}>{t("overview.goalsDetail")}</Text>
+            ) : null}
+            {data.goals.map((goal) => <GoalRow key={goal.id} goal={goal} onOpen={() => onOpenGoal(goal.id)} theme={theme} styles={styles} />)}
           </View>
         </View>
+
         <View style={styles.sideStack}>
-          <View style={styles.attentionCard}>
-            <View style={styles.panelHeading}><Icon name="BellRing" size={16} color={theme.colors.warning} /><Text style={styles.panelTitle}>{t("overview.needsYou")}</Text><Text style={styles.meta}>{waiting.length}</Text></View>
-            {waiting.length === 0 ? <Text style={styles.emptyLine}>{t("overview.noDecisions")}</Text> : null}
-            {waiting.map((goal) => <View key={goal.id} style={styles.attentionItem}><Text style={styles.rowTitle}>{goal.title}</Text><Text style={styles.meta}>{goal.blockedReason ?? t(goal.status === "awaiting-confirmation" ? "overview.confirmSpec" : "overview.reviewBlockedGoal")}</Text><Pressable accessibilityRole="button" onPress={() => onOpenGoal(goal.id)} style={styles.secondaryButton}><Text style={styles.buttonText}>{t("overview.reviewGoal")}</Text></Pressable></View>)}
+          <View style={[styles.attentionCard, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
+            <View style={styles.attentionHead}>
+              <View style={[styles.dot, { backgroundColor: theme.colors.warning }]} />
+              <Text style={styles.panelTitle}>{t("overview.needsYou")}</Text>
+              {waiting.length > 0 ? <Text style={[styles.countBadge, { color: theme.colors.warning }]}>{waiting.length}</Text> : null}
+            </View>
+            {waiting.length === 0 ? (
+              <Text style={[styles.emptyNote, { color: theme.colors.muted }]}>{t("overview.noDecisions")}</Text>
+            ) : waiting.map((goal) => (
+              <View key={goal.id} style={[styles.attentionItem, { borderColor: theme.colors.border }]}>
+                <Text style={styles.rowTitle}>{goal.title}</Text>
+                <Text style={styles.meta}>{goal.blockedReason ?? t(goal.status === "awaiting-confirmation" ? "overview.confirmSpec" : "overview.reviewBlockedGoal")}</Text>
+                <Pressable accessibilityRole="button" onPress={() => onOpenGoal(goal.id)} style={[styles.ghostButton, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
+                  <Text style={styles.ghostButtonText}>{t("overview.reviewGoal")}</Text>
+                </Pressable>
+              </View>
+            ))}
           </View>
-          <View style={styles.panel}><View style={styles.panelHeading}><Text style={styles.panelTitle}>{t("overview.rsiLoop")}</Text><StatusBadge status={rsiStatus} label={rsiLabel} theme={theme} /></View><View style={styles.panelBody}><Text style={styles.rowTitle}>{nextScan ? t("overview.nextScan", { time: nextScan }) : t("overview.noScan")}</Text><Text style={styles.meta}>{t("overview.rsiLoopDetail")}</Text></View></View>
-          <View style={styles.panel}><View style={styles.panelHeading}><Text style={styles.panelTitle}>{t("overview.recentLearning")}</Text></View><View style={styles.panelBody}>{data.lessons.length === 0 ? <Text style={styles.emptyLine}>{t("overview.noLessons")}</Text> : null}{data.lessons.slice(0, 3).map((lesson) => <View key={lesson.id} style={styles.learningRow}><Text style={styles.rowTitle}>{lesson.rule}</Text><Text style={styles.meta}>{t("overview.lessonSeen", { status: t(`overview.lesson.${lesson.status}`), count: new Set(lesson.seenDates).size })}</Text></View>)}</View></View>
+
+          <View style={[styles.panel, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
+            <View style={styles.panelHead}>
+              <Text style={styles.panelTitle}>{t("overview.rsiLoop")}</Text>
+              <View style={styles.spacer} />
+              <StatusBadge status={rsiStatus} label={rsiLabel} theme={theme} />
+            </View>
+            <View style={styles.rsiOrbit}>
+              <CooldownRing nextScanAt={data.rsiState.nextScanAt} theme={theme} styles={styles} />
+              <View style={styles.rsiCopyWrap}>
+                <Text style={styles.rsiTitle}>{rsiCooldownMinutes === null
+                  ? t("overview.noScan")
+                  : t("overview.rsiAfterMerge", { minutes: rsiCooldownMinutes })}</Text>
+                <Text style={styles.meta}>{t("overview.rsiAfterMergeDetail")}</Text>
+                <View style={styles.rsiFlow}>
+                  <Text style={[styles.rsiFlowActive, { color: theme.colors.accent }]}>{t("overview.rsiFlow.cooldown")}</Text>
+                  <Text style={styles.meta}>→</Text>
+                  <Text style={styles.meta}>{t("overview.rsiFlow.scan")}</Text>
+                  <Text style={styles.meta}>→</Text>
+                  <Text style={styles.meta}>{t("overview.rsiFlow.proposal")}</Text>
+                  <Text style={styles.meta}>→</Text>
+                  <Text style={styles.meta}>{t("overview.rsiFlow.execute")}</Text>
+                </View>
+              </View>
+            </View>
+          </View>
+
+          <View style={[styles.panel, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
+            <View style={styles.panelHead}>
+              <Text style={styles.panelTitle}>{t("overview.recentLearning")}</Text>
+              <View style={styles.spacer} />
+              <Pressable accessibilityRole="button" onPress={() => onOpenView("learning")} style={styles.textLink}>
+                <Text style={[styles.textLinkText, { color: theme.colors.accent }]}>{t("pages.goals.allGoals")}</Text>
+              </Pressable>
+            </View>
+            {data.lessons.length === 0 ? (
+              <Text style={[styles.emptyNote, { color: theme.colors.muted }]}>{t("overview.noLessons")}</Text>
+            ) : data.lessons.slice(0, 3).map((lesson) => (
+              <View key={lesson.id} style={[styles.learningItem, { borderColor: theme.colors.border }]}>
+                <Text style={styles.rowTitle}>{lesson.rule}</Text>
+                <Text style={styles.meta}>{t("overview.lessonSeen", { status: t(`overview.lesson.${lesson.status}`), count: new Set(lesson.seenDates).size })}</Text>
+              </View>
+            ))}
+          </View>
         </View>
       </View>
     </View>
   );
 }
 
-function StatusCell({ label, value, note, theme, tone, styles }: { label: string; value: string; note: string; theme: GoalAgentTheme; tone: "accent" | "success" | "warning" | "neutral"; styles: ReturnType<typeof createStyles> }) {
-  const color = tone === "neutral" ? theme.colors.muted : theme.colors[tone];
-  return <View style={styles.statusCell}><View style={styles.statusLabelRow}><View style={[styles.statusDot, { backgroundColor: color }]} /><Text style={styles.statusLabel}>{label}</Text></View><Text style={styles.statusValue} numberOfLines={2}>{value}</Text><Text style={styles.statusNote}>{note}</Text></View>;
+/**
+ * The RSI cooldown ring.
+ *
+ * The prototype draws a conic-gradient ring around the remaining cooldown. React Native has no
+ * conic gradient, so the ring is drawn as a bordered circle. The number is the real remaining
+ * time until the next scan, so the ring never shows a fabricated countdown.
+ */
+function CooldownRing({ nextScanAt, theme, styles }: { nextScanAt: string | null; theme: GoalAgentTheme; styles: ReturnType<typeof createStyles> }) {
+  const { t } = useMessages();
+  const remainingMinutes = nextScanAt ? Math.max(0, Math.ceil((Date.parse(nextScanAt) - Date.now()) / 60_000)) : null;
+  const label = remainingMinutes === null ? t("overview.noScan") : remainingMinutes > 0 ? t("overview.cooldownMinutes", { count: remainingMinutes }) : t("overview.cooldownDone");
+  return (
+    <View
+      accessible
+      accessibilityLabel={`${t("overview.cooldownRemaining")}: ${label}`}
+      style={[styles.ring, { borderColor: theme.colors.border }]}
+    >
+      <View style={[styles.ringInner, { backgroundColor: theme.colors.surface }]}>
+        <Text style={[styles.ringTime, { color: theme.colors.text }]}>{label}</Text>
+        <Text style={[styles.ringLabel, { color: theme.colors.muted }]}>{t("overview.cooldownRemaining")}</Text>
+      </View>
+    </View>
+  );
 }
 
-function GoalCard({ goal, onOpen, theme, styles }: { goal: GoalSnapshot["goals"][number]; onOpen: () => void; theme: GoalAgentTheme; styles: ReturnType<typeof createStyles> }) {
+function StatusCell({ label, value, note, theme, tone, styles }: {
+  label: string;
+  value: string;
+  note: string;
+  theme: GoalAgentTheme;
+  tone: "accent" | "success" | "warning" | "neutral";
+  styles: ReturnType<typeof createStyles>;
+}) {
+  const color = tone === "neutral" ? theme.colors.muted : theme.colors[tone];
+  return (
+    <View style={styles.statusCell}>
+      <View style={styles.statusLabelRow}>
+        <View style={[styles.dot, { backgroundColor: color }]} />
+        <Text style={[styles.statusLabel, { color: theme.colors.muted }]}>{label}</Text>
+      </View>
+      <Text numberOfLines={2} style={[styles.statusValue, { color: theme.colors.text }]}>{value}</Text>
+      <Text numberOfLines={2} style={[styles.statusNote, { color: theme.colors.muted }]}>{note}</Text>
+    </View>
+  );
+}
+
+function GoalRow({ goal, onOpen, theme, styles }: {
+  goal: GoalSnapshot["goals"][number];
+  onOpen: () => void;
+  theme: GoalAgentTheme;
+  styles: ReturnType<typeof createStyles>;
+}) {
   const { t } = useMessages();
   const progress = Math.round(getGoalProgress(goal.status) * 100);
-  return <Pressable accessibilityRole="button" onPress={onOpen} style={styles.goalRow}><View style={styles.goalRowMain}><Text style={styles.rowTitle}>{goal.title}</Text><Text style={styles.meta}>{t("overview.specRevision", { id: goal.id, revision: goal.specRevision })}</Text></View><StatusBadge status={goal.status} theme={theme} /><View style={styles.progressCol}><View style={styles.progressTrack}><View style={[styles.progressFill, { backgroundColor: withAlpha(theme.colors.muted, 0.35), width: `${progress}%` }]} /></View></View><Icon name="ChevronRight" size={16} color={theme.colors.muted} /></Pressable>;
+  const tone = goal.status === "merged" ? theme.colors.success : goal.status === "blocked" ? theme.colors.danger : theme.colors.muted;
+  return (
+    <Pressable accessibilityRole="button" onPress={onOpen} style={[styles.goalRow, { borderColor: theme.colors.border }]}>
+      <View style={styles.goalRowMain}>
+        <Text numberOfLines={2} style={styles.rowTitle}>{goal.title}</Text>
+        <Text numberOfLines={1} style={styles.meta}>
+          {t("overview.specRevision", { id: goal.id, revision: goal.specRevision })} · {t(`goals.kind.${goal.kind}`)}
+        </Text>
+      </View>
+      <View style={styles.goalRowBadge}><StatusBadge status={goal.status} theme={theme} /></View>
+      <View style={styles.progressCol}>
+        <View style={[styles.progressTrack, { backgroundColor: theme.colors.border }]}>
+          <View style={[styles.progressFill, { backgroundColor: tone, width: `${Math.max(progress, 4)}%` }]} />
+        </View>
+      </View>
+      <View style={styles.rowEnd}>
+        <Text style={styles.meta}>{t("overview.openGoal")}</Text>
+        <Icon name="ChevronRight" size={16} color={theme.colors.muted} />
+      </View>
+    </Pressable>
+  );
 }
 
-function withAlpha(hex: string, alpha: number): string { const n = hex.replace("#", ""); if (n.length !== 6) return hex; return `rgba(${Number.parseInt(n.slice(0, 2), 16)}, ${Number.parseInt(n.slice(2, 4), 16)}, ${Number.parseInt(n.slice(4, 6), 16)}, ${alpha})`; }
+function withAlpha(hex: string, alpha: number): string {
+  const normalized = hex.replace("#", "");
+  if (normalized.length !== 6) return hex;
+  return `rgba(${Number.parseInt(normalized.slice(0, 2), 16)}, ${Number.parseInt(normalized.slice(2, 4), 16)}, ${Number.parseInt(normalized.slice(4, 6), 16)}, ${alpha})`;
+}
 
-function createStyles(theme: GoalAgentTheme, compact: boolean) {
+function createStyles(theme: GoalAgentTheme, mode: "wide" | "tablet" | "compact" | "mobile") {
+  const mobile = mode === "mobile";
   return StyleSheet.create({
-    content: { padding: compact ? 16 : 24, gap: 20, paddingBottom: 40 },
-    pageHead: { gap: 8 }, pageCopy: { gap: 8 },
-    title: { color: theme.colors.text, fontSize: compact ? 24 : 28, fontWeight: "600" },
-    subtitle: { color: theme.colors.muted, fontSize: 13, lineHeight: 19, maxWidth: 720 },
-    statusStrip: { flexDirection: "row", flexWrap: "wrap", borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border, borderRadius: 16, overflow: "hidden", backgroundColor: theme.colors.surface },
-    statusCell: { width: compact ? "100%" : "25%", padding: 16, borderRightWidth: StyleSheet.hairlineWidth, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border, gap: 8 },
-    statusLabelRow: { flexDirection: "row", alignItems: "center", gap: 8 }, statusDot: { width: 6, height: 6, borderRadius: 3 }, statusLabel: { color: theme.colors.muted, fontSize: 12 }, statusValue: { color: theme.colors.text, fontSize: 14, fontWeight: "600" }, statusNote: { color: theme.colors.muted, fontSize: 12 },
-    dashboard: { flexDirection: compact ? "column" : "row", gap: 20, alignItems: "flex-start" }, mainStack: { flex: 1, gap: 20, width: "100%" }, sideStack: { width: compact ? "100%" : 300, gap: 20 },
-    heroCard: { borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border, borderRadius: 16, overflow: "hidden", backgroundColor: theme.colors.surface }, heroTop: { padding: 20, flexDirection: "row", alignItems: "flex-start", gap: 12 }, goalIcon: { width: 36, height: 36, borderRadius: 10, alignItems: "center", justifyContent: "center" }, heroCopy: { flex: 1, gap: 8 }, metaRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }, meta: { color: theme.colors.muted, fontSize: 12, lineHeight: 18 }, heroTitle: { color: theme.colors.text, fontSize: 18, fontWeight: "600", lineHeight: 24 }, spineWrap: { paddingHorizontal: 20, paddingBottom: 20 }, agentStrip: { borderTopWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border, backgroundColor: theme.colors.control, padding: 16, flexDirection: "row", alignItems: "center", gap: 12 }, liveDot: { width: 7, height: 7, borderRadius: 4 }, agentCopy: { flex: 1, gap: 4 }, agentTitle: { color: theme.colors.text, fontSize: 13, fontWeight: "600" },
-    panel: { borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border, borderRadius: 16, overflow: "hidden", backgroundColor: theme.colors.surface }, panelHeading: { padding: 16, flexDirection: "row", alignItems: "center", gap: 8 }, panelTitle: { color: theme.colors.text, fontSize: 16, fontWeight: "600", flex: 1 }, panelBody: { padding: 16, paddingTop: 0, gap: 8 }, attentionCard: { borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border, borderRadius: 16, overflow: "hidden", backgroundColor: theme.colors.surface }, attentionItem: { padding: 16, borderTopWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border, gap: 8 }, emptyLine: { color: theme.colors.muted, fontSize: 12, lineHeight: 18, padding: 16, paddingTop: 0 }, goalRow: { padding: 16, borderTopWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border, flexDirection: "row", alignItems: "center", gap: 12, flexWrap: "wrap" }, goalRowMain: { flex: 1, minWidth: 180, gap: 4 }, rowTitle: { color: theme.colors.text, fontSize: 14, fontWeight: "600", lineHeight: 20 }, progressCol: { width: 80 }, progressTrack: { height: 4, borderRadius: 2, backgroundColor: theme.colors.border, overflow: "hidden" }, progressFill: { height: 4, borderRadius: 2 }, executionRow: { padding: 16, borderTopWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border, gap: 6 }, executionHeading: { flexDirection: "row", alignItems: "center", gap: 8 }, learningRow: { paddingVertical: 12, borderTopWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border, gap: 4 }, secondaryButton: { minHeight: 44, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border, backgroundColor: theme.colors.surface, paddingHorizontal: 16, alignItems: "center", justifyContent: "center" }, buttonText: { color: theme.colors.text, fontSize: 13, fontWeight: "600" },
+    content: { gap: 24 },
+    pageHead: { flexDirection: mobile ? "column" : "row", alignItems: "flex-start", gap: 16 },
+    pageCopy: { flex: 1, gap: 8, minWidth: 0 },
+    title: { color: theme.colors.text, fontSize: mobile ? 24 : 28, fontWeight: "600", lineHeight: 34 },
+    subtitle: { color: theme.colors.muted, fontSize: 13, lineHeight: 21, maxWidth: 506 },
+    headActions: { flexDirection: "row", gap: 8, alignItems: "center", flexWrap: "wrap" },
+    ghostButton: { minHeight: 44, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, alignItems: "center", justifyContent: "center" },
+    ghostButtonText: { color: theme.colors.text, fontSize: 13, fontWeight: "600" },
+    // Status strip: four cells, folding to two at 1080 and one at 620 (prototype status strip).
+    statusStrip: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, overflow: "hidden", flexDirection: "row", flexWrap: "wrap" },
+    statusCell: { padding: 16, borderRightWidth: StyleSheet.hairlineWidth, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border, gap: 8, minWidth: 0, flexGrow: 1, flexBasis: mobile ? "100%" : 0 },
+    statusLabelRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+    statusLabel: { fontSize: 12 },
+    statusValue: { fontSize: 14, fontWeight: "600" },
+    statusNote: { fontSize: 12 },
+    dot: { width: 7, height: 7, borderRadius: 4 },
+    // Dashboard grid: two columns, folding to one at 820.
+    dashboard: { gap: 20, alignItems: "flex-start" },
+    mainStack: { flex: 1, gap: 20, minWidth: 0, width: "100%" },
+    sideStack: { gap: 20, width: "100%", maxWidth: 340 },
+    heroCard: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, overflow: "hidden" },
+    heroTop: { padding: mobile ? 16 : 20, flexDirection: "row", alignItems: "flex-start", gap: 16 },
+    goalSymbol: { width: 38, height: 38, borderRadius: 11, alignItems: "center", justifyContent: "center" },
+    heroCopy: { flex: 1, gap: 8, minWidth: 0 },
+    kickerRow: { flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" },
+    heroTitle: { color: theme.colors.text, fontSize: 18, fontWeight: "600", lineHeight: 25 },
+    heroSummary: { color: theme.colors.muted, fontSize: 12, lineHeight: 20 },
+    spineWrap: { paddingHorizontal: mobile ? 10 : 20, paddingTop: 4, paddingBottom: mobile ? 16 : 20 },
+    agentStrip: { borderTopWidth: StyleSheet.hairlineWidth, padding: mobile ? 12 : 16, flexDirection: "row", alignItems: "center", gap: 12 },
+    pulse: { width: 8, height: 8, borderRadius: 4 },
+    agentCopy: { flex: 1, gap: 4, minWidth: 0 },
+    agentTitle: { color: theme.colors.text, fontSize: 13, fontWeight: "600" },
+    sha: { color: theme.colors.muted, fontSize: 12 },
+    panel: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, overflow: "hidden" },
+    panelHead: { padding: 16, paddingBottom: 12, flexDirection: "row", alignItems: "center", gap: 8 },
+    panelTitle: { color: theme.colors.text, fontSize: 16, fontWeight: "600", flexShrink: 1 },
+    spacer: { flex: 1 },
+    attentionCard: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, overflow: "hidden" },
+    attentionHead: { padding: 16, paddingBottom: 12, flexDirection: "row", alignItems: "center", gap: 8 },
+    countBadge: { marginLeft: "auto", fontSize: 12, fontWeight: "600" },
+    attentionItem: { padding: 16, borderTopWidth: StyleSheet.hairlineWidth, gap: 8 },
+    emptyNote: { padding: 16, paddingTop: 0, fontSize: 12, lineHeight: 18 },
+    emptyLine: { padding: 16, fontSize: 12, lineHeight: 18 },
+    // RSI orbit: a 92px ring column plus the copy column.
+    rsiOrbit: { flexDirection: "row", gap: 15, alignItems: "center", paddingHorizontal: 16, paddingBottom: 17 },
+    ring: { width: 92, height: 92, borderRadius: 46, borderWidth: 6, alignItems: "center", justifyContent: "center" },
+    ringInner: { width: 74, height: 74, borderRadius: 37, alignItems: "center", justifyContent: "center", gap: 2 },
+    ringTime: { fontSize: 18, fontWeight: "600" },
+    ringLabel: { fontSize: 9 },
+    rsiCopyWrap: { flex: 1, gap: 8, minWidth: 0 },
+    rsiTitle: { color: theme.colors.text, fontSize: 14, fontWeight: "600" },
+    rsiFlow: { flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" },
+    rsiFlowActive: { fontSize: 12, fontWeight: "600" },
+    learningItem: { paddingHorizontal: 16, paddingVertical: 12, borderTopWidth: StyleSheet.hairlineWidth, gap: 4 },
+    rowTitle: { color: theme.colors.text, fontSize: 14, fontWeight: "600", lineHeight: 20 },
+    meta: { color: theme.colors.muted, fontSize: 12, lineHeight: 18 },
+    emptyCard: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, padding: 24, gap: 8, alignItems: "center" },
+    emptyTitle: { color: theme.colors.text, fontSize: 15, fontWeight: "600", textAlign: "center" },
+    emptyDetail: { color: theme.colors.muted, fontSize: 12, lineHeight: 18, textAlign: "center" },
+    // Goal rows: title, badge, progress, end. The progress and end columns fold away at 820.
+    goalRow: { padding: 16, borderTopWidth: StyleSheet.hairlineWidth, flexDirection: "row", alignItems: "center", gap: 16, flexWrap: "wrap" },
+    goalRowMain: { flex: 1, minWidth: 140, gap: 4 },
+    goalRowBadge: { minWidth: 84 },
+    progressCol: { width: 110 },
+    progressTrack: { height: 4, borderRadius: 2, overflow: "hidden" },
+    progressFill: { height: 4, borderRadius: 2 },
+    rowEnd: { flexDirection: "row", alignItems: "center", gap: 8 },
+    textLink: { minHeight: 44, justifyContent: "center", paddingHorizontal: 4 },
+    textLinkText: { fontSize: 12, fontWeight: "600" },
   });
 }

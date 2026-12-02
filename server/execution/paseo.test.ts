@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { PaseoExecutor } from "./paseo";
 import type { GoalRecord, WorkflowRun } from "../../shared/model";
-import { WorkspaceConfigSchema, type WorkspaceConfig } from "../../shared/workspace";
+import { ProjectConfigSchema, type ProjectConfig, projectScope } from "../../shared/project";
 
 const command = vi.fn().mockResolvedValue({ exitCode: 0, stdout: "a".repeat(40), stderr: "", timedOut: false, durationMs: 1 });
 
-const workspaceA: WorkspaceConfig = WorkspaceConfigSchema.parse({
-  schemaVersion: 2, workspaceId: "wks_a", paseoProjectId: "paseo_a", repoPath: "/repo-a", baseBranch: "main",
+const workspaceA: ProjectConfig = ProjectConfigSchema.parse({
+  schemaVersion: 3, scope: projectScope("proj_a"), projectId: "paseo_a", repoPath: "/repo-a", baseBranch: "main",
   boundAt: "2026-12-01T00:00:00.000Z", lastSeenAt: "2026-12-01T00:00:00.000Z",
 });
 const goalA = { id: "goal_1", spec: { title: "Export" }, acceptance: [], boundaries: { allowPaths: [], forbidPaths: [] } } as unknown as GoalRecord;
@@ -30,24 +30,29 @@ describe("PaseoExecutor", () => {
           baseBranch: workspaceA.baseBranch,
         }),
         metadata: expect.objectContaining({
-          ownerWorkspaceId: "wks_a",
+          ownerWorkspaceId: projectScope("proj_a"),
           goalId: goalA.id,
         }),
       }),
     );
-    expect(run.ownerWorkspaceId).toBe("wks_a");
+    expect(run.ownerWorkspaceId).toBe(projectScope("proj_a"));
+    // The management scope owns the run, but the run still executes in the real ephemeral Paseo
+    // Workspace. Rewriting `run.workspaceId` to the scope would make the run look like it ran in
+    // a directory that does not exist.
+    expect(run.workspaceId).toBe("ws1");
+    expect(run.workspaceId).not.toBe(projectScope("proj_a"));
     expect(result.status).toBe("idle");
   });
   it("creates the worktree from the Workspace base branch, never a global default", async () => {
     const paseo = fakePaseo();
-    const workspaceB = WorkspaceConfigSchema.parse({ ...workspaceA, workspaceId: "wks_b", repoPath: "/repo-b", baseBranch: "develop" });
+    const workspaceB = ProjectConfigSchema.parse({ ...workspaceA, scope: projectScope("proj_b"), repoPath: "/repo-b", baseBranch: "develop" });
     const run = makeRun();
     await new PaseoExecutor({ paseo: paseo as never, command }).startRun(workspaceB, goalA, run);
     expect(command).toHaveBeenCalledWith(["git", "rev-parse", "develop"], { cwd: "/repo-b" });
     expect(paseo.workspaces.create).toHaveBeenCalledWith(
       expect.objectContaining({ source: expect.objectContaining({ kind: "worktree", cwd: "/repo-b", baseBranch: "develop", branchName: "goal/goal_1" }) }),
     );
-    expect(run.ownerWorkspaceId).toBe("wks_b");
+    expect(run.ownerWorkspaceId).toBe(projectScope("proj_b"));
   });
   it("stops and notifies on permission without answering it", async () => {
     const paseo = fakePaseo("permission");

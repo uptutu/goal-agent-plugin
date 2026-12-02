@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { GoalRecord } from "../../shared/model";
 import { RsiDimensionSchema, RsiReportSchema, type RsiDimension, type RsiOpportunity, type RsiPolicy, type RsiReport, type RsiTrigger } from "../../shared/rsi-model";
-import type { WorkspaceConfig } from "../../shared/workspace";
+import type { ProjectConfig } from "../../shared/project";
 
 export type DimensionAnalysis = { dimension: RsiDimension; summary: string; opportunities: RsiOpportunity[]; unavailable: string[] };
 export type AnalysisMode = "git" | "directory";
-export type AnalyzeDimensionInput = { workspace: WorkspaceConfig; trigger: RsiTrigger; since?: string; goals: GoalRecord[]; dimension: RsiDimension; budget: Required<Pick<RsiPolicy, "maxAgentCallsPerScan" | "maxScanDurationMs">>; headSha?: string; analysisMode?: AnalysisMode; signal: AbortSignal };
-export type RunAnalysisInput = { workspace: WorkspaceConfig; trigger: RsiTrigger; since?: string; goals: GoalRecord[]; budget?: Partial<RsiPolicy>; headSha?: string; analysisMode?: AnalysisMode };
+export type AnalyzeDimensionInput = { workspace: ProjectConfig; trigger: RsiTrigger; since?: string; goals: GoalRecord[]; dimension: RsiDimension; budget: Required<Pick<RsiPolicy, "maxAgentCallsPerScan" | "maxScanDurationMs">>; headSha?: string; analysisMode?: AnalysisMode; signal: AbortSignal };
+export type RunAnalysisInput = { workspace: ProjectConfig; trigger: RsiTrigger; since?: string; goals: GoalRecord[]; budget?: Partial<RsiPolicy>; headSha?: string; analysisMode?: AnalysisMode };
 
 const dimensions = RsiDimensionSchema.options;
 
@@ -57,7 +57,7 @@ export class AnalysisEngine {
     }
     const finishedAt = this.now();
     return RsiReportSchema.parse({
-      schemaVersion: 1, id: `rsi_report_${randomUUID()}`, workspaceId: input.workspace.workspaceId, trigger: input.trigger,
+      schemaVersion: 1, id: `rsi_report_${randomUUID()}`, workspaceId: input.workspace.scope, trigger: input.trigger,
       status: unavailable.length ? "incomplete" : "complete", scope: [input.workspace.repoPath, ...(input.since ? [`since:${input.since}`] : [])],
       dimensions: reports, opportunityIds: opportunities.map((item) => item.id), opportunities, unavailable,
       budgetUsed: { agentCalls, durationMs: Date.now() - started },

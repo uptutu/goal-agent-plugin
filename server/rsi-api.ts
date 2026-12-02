@@ -25,7 +25,7 @@ export type RsiApiServices = {
    * Gate for new work: rejects paused and non-active Workspaces (controller ruling). Approving an
    * opportunity starts a Goal, so it passes this gate before the opportunity is transitioned.
    */
-  requireActiveWorkspace: (workspaceId: string) => Promise<unknown>;
+  requireActiveProject: (workspaceId: string) => Promise<unknown>;
 };
 
 async function audit(store: StateStore, action: string, result: string, details: Record<string, unknown> = {}) {
@@ -45,14 +45,14 @@ function requireOwned(owner: string | undefined, workspaceId: string, kind: stri
  * `requireActiveWorkspace` is mandatory: approving an opportunity starts new work, and an optional
  * gate would silently un-gate every caller that forgot to pass it.
  */
-export async function opportunityDecision(input: { store: StateStore; opportunities: OpportunityService; workspaceId: string; opportunityId: string; decision: "approve" | "reject" | "defer"; reason: string; requireActiveWorkspace: (workspaceId: string) => Promise<unknown>; executeOpportunity?: (opportunity: RsiOpportunity) => Promise<GoalRecord> }) {
+export async function opportunityDecision(input: { store: StateStore; opportunities: OpportunityService; workspaceId: string; opportunityId: string; decision: "approve" | "reject" | "defer"; reason: string; requireActiveProject: (workspaceId: string) => Promise<unknown>; executeOpportunity?: (opportunity: RsiOpportunity) => Promise<GoalRecord> }) {
   if (!input.reason.trim()) throw new DomainError("INVALID_INPUT", "A decision reason is required");
   const owned = await input.opportunities.get(input.opportunityId);
   requireOwned(rsiOwnerId(owned), input.workspaceId, "Opportunity", input.opportunityId);
   // Approval starts new work, so it passes the same paused/non-active gate as Goal creation —
   // before the transition, so a blocked Workspace never leaves a half-approved record behind.
   // Reject and defer are recovery actions and stay available on a paused Workspace.
-  if (input.decision === "approve") await input.requireActiveWorkspace(input.workspaceId);
+  if (input.decision === "approve") await input.requireActiveProject(input.workspaceId);
   const opportunity = input.decision === "approve"
     ? await input.opportunities.transition(input.opportunityId, { type: "approve", actor: "paseo-client", reason: input.reason }, "paseo-client")
     : input.decision === "reject"
@@ -120,7 +120,7 @@ export function registerRsiApi(server: PluginServerContext, services: (context: 
   });
   server.handle(rsiOpportunityDecisionRpc, async (input, context) => {
     const resolved = await services(context);
-    return opportunityDecision({ store: resolved.store, opportunities: resolved.opportunities, executeOpportunity: resolved.executeOpportunity, requireActiveWorkspace: resolved.requireActiveWorkspace, ...input });
+    return opportunityDecision({ store: resolved.store, opportunities: resolved.opportunities, executeOpportunity: resolved.executeOpportunity, requireActiveProject: resolved.requireActiveProject, ...input });
   });
   server.handle(rsiMemoryCaptureRpc, async (input, context) => {
     const resolved = await services(context);

@@ -1,15 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { RsiOpportunitySchema, RsiPolicySchema, type RsiOpportunity } from "../../shared/rsi-model";
-import type { WorkspaceConfig } from "../../shared/workspace";
+import { projectScope, type ProjectConfig } from "../../shared/project";
 import { evaluateAutoExecution } from "./policy";
 
 const now = "2026-12-01T00:00:00.000Z";
-const workspace: WorkspaceConfig = {
-  schemaVersion: 2, workspaceId: "wks_a", paseoProjectId: "proj_a", repoPath: "/repo", baseBranch: "main",
+const workspace: ProjectConfig = {
+  schemaVersion: 3, scope: projectScope("wks_a"), projectId: "proj_a", repoPath: "/repo", baseBranch: "main",
   bindingVersion: 1, boundAt: now, lastSeenAt: now,
   provider: "codex/gpt-5.4", verificationProfile: "default", automationMode: "auto-low-risk",
   nightlyTime: "03:00", timezone: "UTC", vetoWindowMinutes: 60, mergeMethod: "squash", rsiCooldownMinutes: 60,
-  rsiPolicy: RsiPolicySchema.parse({}), paused: false,
+  rsiPolicy: RsiPolicySchema.parse({}), paused: false, conflictReason: null, kind: "git",
 };
 const policy = RsiPolicySchema.parse({ enabled: true, allowedOpportunityTypes: ["logic", "maintenance", "performance"], allowedPaths: ["src/**"], allowLogicFixes: true });
 const opportunity = RsiOpportunitySchema.parse({

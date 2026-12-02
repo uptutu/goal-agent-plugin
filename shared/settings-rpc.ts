@@ -1,10 +1,10 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
-import { WorkspaceDefaultsSchema, WorkspaceIdSchema, WorkspaceSettingsPatchSchema, WorkspaceSettingsSchema } from "./workspace";
+import { ProjectDefaultsSchema, ProjectScopeSchema, ProjectSettingsPatchSchema, ProjectSettingsSchema } from "./project";
 
 /**
  * Host runtime settings: the state directory, global memory, maintenance cadence, and the
- * canonical `workspaceDefaults` applied when a Workspace is bound for the first time. These RPCs
+ * canonical `workspaceDefaults` applied when a Project is bound for the first time. These RPCs
  * intentionally stay Host-level — they are not a Workspace settings surface, and they never edit
  * per-Workspace policy or pause state.
  *
@@ -18,8 +18,8 @@ export const settingsSaveRpc = defineRpc({
   name: "goal-agent.settings.save",
   input: z.object({ revision: z.string(), values: z.object({
     stateDir: z.string(), defaultBranch: z.string().min(1),
-    /** Canonical Host-level policy for newly bound Workspaces; replaces the deprecated top-level fields. */
-    workspaceDefaults: WorkspaceDefaultsSchema,
+    /** Canonical Host-level policy for newly bound Projects; replaces the deprecated top-level fields. */
+    workspaceDefaults: ProjectDefaultsSchema,
     globalMemoryDir: z.string().optional(), globalMemoryMode: z.enum(["off", "read-only", "propose"]).optional(),
     deepReviewIntervalDays: z.number().int().positive().optional(), weeklyMaintenanceDay: z.number().int().min(0).max(6).optional(), monthlyMaintenanceDay: z.number().int().min(1).max(28).optional(), dailySecurityScan: z.boolean().optional(), trustedVerificationCommands: z.array(z.array(z.string())).optional(),
   }).strict() }),
@@ -27,18 +27,21 @@ export const settingsSaveRpc = defineRpc({
 });
 
 /**
- * Workspace settings: the editable per-Workspace policy with optimistic revisions. Identity and
- * binding fields (`repoPath`, `paseoProjectId`, `baseBranch`, …) come from Paseo and are never
+ * Project settings: the editable per-Project policy with optimistic revisions. Identity and
+ * binding fields (`repoPath`, `projectId`, `baseBranch`, …) come from the host and are never
  * client-writable, so the values schema is strict — a client that smuggles binding fields is
  * rejected at the contract boundary.
+ *
+ * The input field keeps the historical name `workspaceId` for wire compatibility; the value is a
+ * **Project scope** (`project:v1:<project id>`).
  */
-export const workspaceSettingsReadRpc = defineRpc({
-  name: "goal-agent.workspace-settings.read",
-  input: z.object({ workspaceId: WorkspaceIdSchema }),
-  output: z.object({ revision: z.string(), values: WorkspaceSettingsSchema }),
+export const projectSettingsReadRpc = defineRpc({
+  name: "goal-agent.project-settings.read",
+  input: z.object({ workspaceId: ProjectScopeSchema }),
+  output: z.object({ revision: z.string(), values: ProjectSettingsSchema }),
 });
-export const workspaceSettingsSaveRpc = defineRpc({
-  name: "goal-agent.workspace-settings.save",
-  input: z.object({ workspaceId: WorkspaceIdSchema, revision: z.string().min(1), values: WorkspaceSettingsPatchSchema }),
-  output: z.object({ revision: z.string(), values: WorkspaceSettingsSchema }),
+export const projectSettingsSaveRpc = defineRpc({
+  name: "goal-agent.project-settings.save",
+  input: z.object({ workspaceId: ProjectScopeSchema, revision: z.string().min(1), values: ProjectSettingsPatchSchema }),
+  output: z.object({ revision: z.string(), values: ProjectSettingsSchema }),
 });

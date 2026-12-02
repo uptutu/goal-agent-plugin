@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { GoalRecordSchema } from "../../shared/model";
 import { MaintenanceRunSchema, PolicySuggestionSchema, SkillProposalSchema, type MaintenanceRun, type MemoryRecord, type SkillProposal } from "../../shared/rsi-model";
-import type { WorkspaceConfig } from "../../shared/workspace";
+import type { ProjectConfig } from "../../shared/project";
 import { StateStore } from "../state/store";
 import { workspaceStateKey } from "../workspaces/key";
 import type { MemoryStore } from "./store";
@@ -14,10 +14,10 @@ function maintenanceRunId(workspaceId: string, kind: "weekly" | "monthly", dateK
   return `maintenance_${workspaceStateKey(workspaceId)}_${kind}_${dateKey}`;
 }
 
-export function createSkillProposal(input: { store: StateStore; memory: MemoryRecord; workspace: WorkspaceConfig }): SkillProposal {
+export function createSkillProposal(input: { store: StateStore; memory: MemoryRecord; workspace: ProjectConfig }): SkillProposal {
   const existing = input.memory.sourceMemoryIds.length ? input.memory.sourceMemoryIds[0] : input.memory.id;
   return SkillProposalSchema.parse({
-    schemaVersion: 1, id: `skill_${randomUUID()}`, workspaceId: input.workspace.workspaceId, sourceMemoryIds: [existing],
+    schemaVersion: 1, id: `skill_${randomUUID()}`, workspaceId: input.workspace.scope, sourceMemoryIds: [existing],
     title: `Skill: ${input.memory.rule}`, rationale: input.memory.reason,
     content: `# ${input.memory.rule}\n\n${input.memory.reason}\n\nEvidence: ${input.memory.evidenceRefs.join(", ")}\n\nUse when the task matches: ${input.memory.tags.join(", ")}`,
     status: "awaiting-approval", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
@@ -32,11 +32,11 @@ export class MaintenanceRunner {
     this.id = options.id ?? (() => randomUUID());
   }
 
-  async runWeekly(workspace: WorkspaceConfig, dateKey: string): Promise<MaintenanceRun> {
-    const id = maintenanceRunId(workspace.workspaceId, "weekly", dateKey);
+  async runWeekly(workspace: ProjectConfig, dateKey: string): Promise<MaintenanceRun> {
+    const id = maintenanceRunId(workspace.scope, "weekly", dateKey);
     const existing = await this.options.store.read<MaintenanceRun>("maintenance-runs", id);
     if (existing) return existing;
-    const memories = await this.options.memoryStore.listProject(workspace.workspaceId);
+    const memories = await this.options.memoryStore.listProject(workspace.scope);
     const cleanupCandidates = memories.filter((memory) => memory.confidence < 0.4 || (memory.usageCount === 0 && Date.parse(this.now()) - Date.parse(memory.updatedAt) > 30 * 86_400_000)).map((memory) => memory.id);
     const seenRules = new Set<string>();
     for (const memory of memories) {
@@ -46,7 +46,7 @@ export class MaintenanceRunner {
       if (await findGlobalConflict(this.options.memoryStore, memory)) cleanupCandidates.push(memory.id);
     }
     const run = MaintenanceRunSchema.parse({
-      schemaVersion: 1, id, workspaceId: workspace.workspaceId, kind: "weekly", dateKey, status: "complete",
+      schemaVersion: 1, id, workspaceId: workspace.scope, kind: "weekly", dateKey, status: "complete",
       cleanupCandidates: [...new Set(cleanupCandidates)], purgedMemoryIds: [], skillProposalIds: [], policySuggestionIds: [],
       summary: `Reviewed ${memories.length} project memories; ${new Set(cleanupCandidates).size} cleanup/conflict candidates; no permanent deletion performed`, createdAt: this.now(),
     });
@@ -54,11 +54,11 @@ export class MaintenanceRunner {
     return run;
   }
 
-  async runMonthly(workspace: WorkspaceConfig, dateKey: string): Promise<MaintenanceRun> {
-    const id = maintenanceRunId(workspace.workspaceId, "monthly", dateKey);
+  async runMonthly(workspace: ProjectConfig, dateKey: string): Promise<MaintenanceRun> {
+    const id = maintenanceRunId(workspace.scope, "monthly", dateKey);
     const existing = await this.options.store.read<MaintenanceRun>("maintenance-runs", id);
     if (existing) return existing;
-    const memories = await this.options.memoryStore.listProject(workspace.workspaceId);
+    const memories = await this.options.memoryStore.listProject(workspace.scope);
     const proposals = await this.options.store.list<SkillProposal>("skill-proposals");
     const skillProposalIds: string[] = [];
     const ruleUpgradeGoalIds: string[] = [];
@@ -84,7 +84,7 @@ export class MaintenanceRunner {
       const goalId = `rule_upgrade_${memory.id}`;
       if (await this.options.store.read("goals", goalId)) continue;
       const goal = GoalRecordSchema.parse({
-        schemaVersion: 2, id: goalId, workspaceId: workspace.workspaceId, parentGoalId: workspace.workspaceId, kind: "maintenance", status: "awaiting-confirmation",
+        schemaVersion: 2, id: goalId, workspaceId: workspace.scope, parentGoalId: workspace.scope, kind: "maintenance", status: "awaiting-confirmation",
         rawInput: `Propose a reviewed rule update for: ${memory.rule}`, specRevision: 0, acceptance: [],
         boundaries: { allowPaths: ["docs/", "LESSONS.md"], forbidPaths: [] }, riskLevel: "low", createdBy: "goal-agent", createdAt: this.now(),
       });
@@ -94,7 +94,7 @@ export class MaintenanceRunner {
     const lowConfidence = memories.filter((item) => item.confidence < 0.6);
     if (lowConfidence.length) {
       const suggestion = PolicySuggestionSchema.parse({
-        schemaVersion: 1, id: `policy_${randomUUID()}`, workspaceId: workspace.workspaceId,
+        schemaVersion: 1, id: `policy_${randomUUID()}`, workspaceId: workspace.scope,
         metricEvidence: lowConfidence.map((item) => `memory:${item.id}:confidence=${item.confidence}`),
         proposedChange: { minimumMemoryConfidenceForInjection: 0.6 }, expectedImpact: "Reduce irrelevant or low-confidence memory injection",
         risk: "low", status: "proposed", createdAt: this.now(), updatedAt: this.now(),
@@ -109,7 +109,7 @@ export class MaintenanceRunner {
       skillProposalIds.push(proposal.id);
     }
     const run = MaintenanceRunSchema.parse({
-      schemaVersion: 1, id, workspaceId: workspace.workspaceId, kind: "monthly", dateKey, status: "complete",
+      schemaVersion: 1, id, workspaceId: workspace.scope, kind: "monthly", dateKey, status: "complete",
       cleanupCandidates: [], purgedMemoryIds: [], skillProposalIds, ruleUpgradeGoalIds, policySuggestionIds,
       summary: `Distilled ${skillProposalIds.length} skill proposals, ${ruleUpgradeGoalIds.length} rule-upgrade goals, ${policySuggestionIds.length} policy suggestions, and reviewed ${memories.length} memories for global quality`, createdAt: this.now(),
     });

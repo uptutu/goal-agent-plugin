@@ -12,25 +12,29 @@ describe("Workspace migration RPC contracts", () => {
     expect(migrationStatusRpc.input.safeParse({}).success).toBe(true);
   });
 
-  it("requires the legacy project, the workspace, and the journal revision to map", () => {
-    expect(mapLegacyProjectRpc.input.safeParse({ legacyProjectId: "project_1", workspaceId: "wks_a", revision: "rev" }).success).toBe(true);
+  it("requires the legacy project, the Project scope, and the journal revision to map", () => {
+    expect(mapLegacyProjectRpc.input.safeParse({ legacyProjectId: "project_1", scope: "project:v1:proj_1", revision: "rev" }).success).toBe(true);
     for (const partial of [
-      { workspaceId: "wks_a", revision: "rev" },
+      { scope: "project:v1:proj_1", revision: "rev" },
       { legacyProjectId: "project_1", revision: "rev" },
-      { legacyProjectId: "project_1", workspaceId: "wks_a" },
+      { legacyProjectId: "project_1", scope: "project:v1:proj_1" },
     ]) {
       expect(mapLegacyProjectRpc.input.safeParse(partial).success, JSON.stringify(partial)).toBe(false);
     }
   });
 
   it("rejects empty identifiers so a blank picker selection can never map", () => {
-    expect(mapLegacyProjectRpc.input.safeParse({ legacyProjectId: "", workspaceId: "wks_a", revision: "rev" }).success).toBe(false);
-    expect(mapLegacyProjectRpc.input.safeParse({ legacyProjectId: "project_1", workspaceId: "", revision: "rev" }).success).toBe(false);
-    expect(mapLegacyProjectRpc.input.safeParse({ legacyProjectId: "project_1", workspaceId: "wks_a", revision: "" }).success).toBe(false);
+    expect(mapLegacyProjectRpc.input.safeParse({ legacyProjectId: "", scope: "project:v1:proj_1", revision: "rev" }).success).toBe(false);
+    expect(mapLegacyProjectRpc.input.safeParse({ legacyProjectId: "project_1", scope: "", revision: "rev" }).success).toBe(false);
+    expect(mapLegacyProjectRpc.input.safeParse({ legacyProjectId: "project_1", scope: "project:v1:proj_1", revision: "" }).success).toBe(false);
+  });
+
+  it("rejects a real Workspace ID where a Project scope is required", () => {
+    expect(mapLegacyProjectRpc.input.safeParse({ legacyProjectId: "project_1", scope: "wks_a", revision: "rev" }).success).toBe(false);
   });
 
   it("returns the same status shape from both RPCs", () => {
-    const value = { revision: "rev", mapped: { project_1: "wks_a" }, unmapped: ["project_2"], changedGoals: 3 };
+    const value = { revision: "rev", mapped: { project_1: "project:v1:proj_1" }, unmapped: ["project_2"], changedGoals: 3 };
     for (const rpc of [migrationStatusRpc, mapLegacyProjectRpc]) {
       const parsed = rpc.output.safeParse(value);
       expect(parsed.success, rpc.name).toBe(true);
@@ -39,10 +43,10 @@ describe("Workspace migration RPC contracts", () => {
 
   it("exposes manual-only ghost owners for mapping-target availability", () => {
     const parsed = migrationStatusRpc.output.safeParse({
-      revision: "rev", mapped: {}, unmapped: ["project_2"], owners: { wks_ghost: "ghost" },
+      revision: "rev", mapped: {}, unmapped: ["project_2"], owners: { "project:v1:proj_ghost": "ghost" },
     });
     expect(parsed.success).toBe(true);
-    if (parsed.success) expect(parsed.data.owners).toEqual({ wks_ghost: "ghost" });
+    if (parsed.success) expect(parsed.data.owners).toEqual({ "project:v1:proj_ghost": "ghost" });
   });
 
   it("carries read-only summaries for unowned legacy proposals and approvals", () => {

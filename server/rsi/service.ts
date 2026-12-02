@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { goalOwnerId, type GoalRecord, type GoalSpec } from "../../shared/model";
 import { RsiReportSchema, rsiOwnerId, type RsiOpportunity, type RsiPolicy, type RsiReport, type RsiTrigger } from "../../shared/rsi-model";
-import type { WorkspaceConfig } from "../../shared/workspace";
+import type { ProjectConfig } from "../../shared/project";
 import { DomainError } from "../errors";
 import { GoalService } from "../goals/service";
 import { StateStore } from "../state/store";
@@ -59,12 +59,12 @@ export class ProjectRsiService {
     }
   }
 
-  async scan(workspace: WorkspaceConfig, trigger: RsiTrigger, goals: GoalRecord[]): Promise<RsiReport> {
+  async scan(workspace: ProjectConfig, trigger: RsiTrigger, goals: GoalRecord[]): Promise<RsiReport> {
     const startedAt = this.now();
     const fallbackId = `rsi_report_${randomUUID()}`;
     // Goals are filtered before analysis and before auto-execution handoff: only the selected
     // Workspace's Goals are scanned, and auto-implementation inherits the same Workspace.
-    const scopedGoals = goals.filter((goal) => goalOwnerId(goal) === workspace.workspaceId);
+    const scopedGoals = goals.filter((goal) => goalOwnerId(goal) === workspace.scope);
     try {
       const policy = typeof this.options.policy === "function" ? this.options.policy() : this.options.policy;
       const analysisMode = this.options.analysisMode ?? "git";
@@ -74,12 +74,12 @@ export class ProjectRsiService {
       const persisted: RsiOpportunity[] = [];
       for (const candidate of analyzed.opportunities) {
         // Defensive scope guard: cross-Workspace candidates are never persisted or executed.
-        if (rsiOwnerId(candidate) !== workspace.workspaceId) continue;
-        const result = await this.options.opportunities.create({ ...candidate, workspaceId: workspace.workspaceId });
+        if (rsiOwnerId(candidate) !== workspace.scope) continue;
+        const result = await this.options.opportunities.create({ ...candidate, workspaceId: workspace.scope });
         persisted.push(result.opportunity);
       }
       let report = RsiReportSchema.parse({
-        ...analyzed, id: analyzed.id || fallbackId, workspaceId: workspace.workspaceId, opportunityIds: persisted.map((item) => item.id), opportunities: persisted,
+        ...analyzed, id: analyzed.id || fallbackId, workspaceId: workspace.scope, opportunityIds: persisted.map((item) => item.id), opportunities: persisted,
         finishedAt: this.now(), nextScanAt: new Date(Date.parse(this.now()) + workspace.rsiCooldownMinutes * 60_000).toISOString(),
       });
       await this.options.store.write("rsi-reports", report.id, report);
@@ -108,7 +108,7 @@ export class ProjectRsiService {
       return report;
     } catch (error) {
       const report = RsiReportSchema.parse({
-        schemaVersion: 1, id: fallbackId, workspaceId: workspace.workspaceId, trigger, status: "failed", scope: [workspace.repoPath],
+        schemaVersion: 1, id: fallbackId, workspaceId: workspace.scope, trigger, status: "failed", scope: [workspace.repoPath],
         dimensions: [], opportunityIds: [], opportunities: [], unavailable: [String(error)], exclusions: [], unresolvedQuestions: [],
         nextScanAt: new Date(Date.parse(this.now()) + workspace.rsiCooldownMinutes * 60_000).toISOString(), startedAt, finishedAt: this.now(),
       });

@@ -7,14 +7,23 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import contribute from "../index.server";
 import { StateStore } from "./state/store";
 import { HOST_SETTINGS_COLLECTION, HOST_SETTINGS_ID, normalizeOverlay } from "./host-settings";
+import { projectScope } from "../shared/project";
+
+const SCOPE_FRESH = projectScope("proj_fresh");
 
 type Hook = (input: unknown, context: { paseo: PaseoApi }) => Promise<void>;
 type SettingsListener = (state: { status: "ready"; values: Record<string, unknown> }) => void | Promise<void>;
 
 const paseoWorkspace = {
-  id: "wks_fresh", title: "Alpha", name: "alpha", projectId: "proj_1", projectDisplayName: "Alpha project",
+  id: "wks_fresh", title: "Alpha", name: "alpha", projectId: "proj_fresh", projectDisplayName: "Alpha project",
   workspaceDirectory: "/repo", projectRootPath: "/repo", projectKind: "git",
   gitRuntime: { currentBranch: "main" }, background: false,
+};
+
+const paseoProject = {
+  projectId: "proj_fresh", projectKey: "alpha", projectDisplayName: "Alpha project",
+  projectCustomName: null, projectCustomIconRevision: null, projectIconRevision: null,
+  projectRootPath: "/repo", projectKind: "git" as const,
 };
 
 const paseo = {
@@ -22,6 +31,7 @@ const paseo = {
     list: async () => ({ entries: [paseoWorkspace], pageInfo: { nextCursor: null } }),
     ref: (id: string) => ({ refresh: async () => ({ ...paseoWorkspace, id }) }),
   },
+  projects: { list: async () => ({ projects: [paseoProject] }) },
 } as unknown as PaseoApi;
 
 /**
@@ -190,7 +200,7 @@ describe("Host settings overlay reconciliation", () => {
     await h.changeNative({ globalMemoryDir: "/moved" });
 
     expect(h.listenerCount, "the native settings subscription must be attached exactly once").toBe(1);
-    for (const name of ["goal-agent.settings.read", "goal-agent.settings.save", "goal-agent.workspaces.list", "goal-agent.workspace.select", "goal-agent.workspace-settings.read", "goal-agent.workspace-settings.save", "goal-agent.rsi.scan-now", "goal-agent.rsi.opportunity.decision"]) {
+    for (const name of ["goal-agent.settings.read", "goal-agent.settings.save", "goal-agent.projects.list", "goal-agent.project.select", "goal-agent.project-settings.read", "goal-agent.project-settings.save", "goal-agent.rsi.scan-now", "goal-agent.rsi.opportunity.decision"]) {
       expect(h.counts.get(name), `${name} registered ${h.counts.get(name)} times`).toBe(1);
     }
   });
@@ -204,7 +214,7 @@ describe("Host settings overlay reconciliation", () => {
       values: { stateDir: root, defaultBranch: "main", workspaceDefaults: { provider: "other/model", automationMode: "observe" } },
     });
 
-    const select = h.handled.get("goal-agent.workspace.select") as (input: { workspaceId: string }) => Promise<{ config: { provider: string; automationMode: string } }>;
-    expect((await select({ workspaceId: "wks_fresh" })).config).toMatchObject({ provider: "other/model", automationMode: "observe" });
+    const select = h.handled.get("goal-agent.project.select") as (input: { workspaceId: string }) => Promise<{ config: { provider: string; automationMode: string } }>;
+    expect((await select({ workspaceId: SCOPE_FRESH })).config).toMatchObject({ provider: "other/model", automationMode: "observe" });
   });
 });

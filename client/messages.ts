@@ -2,12 +2,12 @@ import { defineTranslations, useTranslation } from "@getpaseo/plugin/client";
 
 import { en as consoleEn, zhCN as consoleZh } from "./locales/console";
 import { en as goalsEn, zhCN as goalsZh } from "./locales/goals";
-import { en as workspacesEn, zhCN as workspacesZh } from "./locales/workspaces";
+import { en as projectEn, zhCN as projectZh } from "./locales/project";
 
 export const messages = defineTranslations({
   resources: {
-    en: { ...consoleEn, goals: goalsEn, workspaces: workspacesEn },
-    "zh-CN": { ...consoleZh, goals: goalsZh, workspaces: workspacesZh },
+    en: { ...consoleEn, goals: goalsEn, project: projectEn },
+    "zh-CN": { ...consoleZh, goals: goalsZh, project: projectZh },
   },
 });
 

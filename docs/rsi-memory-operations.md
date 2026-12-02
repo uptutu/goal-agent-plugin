@@ -2,12 +2,12 @@
 
 ## Configuration
 
-RSI is scoped to one Paseo Workspace: reports, opportunities, cooldowns, and project memory all belong to the
-Workspace selected in the console, and never mix with another's.
+RSI is scoped to one Paseo Project: reports, opportunities, cooldowns, and project memory belong to the
+Project selected in the console. Multiple sessions of that Project share the same history.
 
-RSI is disabled by default. `rsiPolicy` is **per-Workspace** — edit it in the Workspace section of the settings
-screen. Host settings carry only the `workspaceDefaults.rsiPolicy` a newly bound Workspace starts from;
-changing those defaults never alters an already-bound Workspace.
+Automatic implementation is disabled by default. `rsiPolicy` is **per-Project** — edit it in the Project section
+of settings. Host settings retain the compatibility key `workspaceDefaults.rsiPolicy` for new-Project defaults;
+changing those defaults never alters an already-bound Project.
 
 - `enabled`: master switch for automatic implementation.
 - `allowedOpportunityTypes`: opportunity types that may auto-execute.
@@ -18,19 +18,19 @@ changing those defaults never alters an already-bound Workspace.
 - `maxAgentCallsPerScan` and `maxScanDurationMs`: analysis budget.
 - `requireRegressionTestForLogicFix`: require Red/Break evidence for logic fixes.
 
-`trustedVerificationCommands` is Host-level (an exact argv allowlist shared by every Workspace). Model-authored
+`trustedVerificationCommands` is Host-level (an exact argv allowlist shared by every Project). Model-authored
 commands outside this list are never executed.
 
-RSI analysis runs in a temporary read-only Git snapshot of the Workspace's repository, prefers a
+RSI analysis runs in a temporary read-only Git snapshot of the Project's repository, prefers a
 read-only/plan provider mode when available, and verifies that the live checkout's HEAD and status are
-unchanged. A non-Git Workspace uses a sealed temporary directory copy instead: it needs no Git baseline or
+unchanged. A non-Git Project uses a sealed temporary directory copy instead: it needs no Git baseline or
 clone, supports scheduled/manual read-only analysis, and cannot auto-execute opportunities. All scan triggers
-for a Workspace share one persistent per-Workspace coordinator with mutex, cooldown, backoff, and an absolute
-deadline. Coordinator state is keyed by a SHA-256 digest of the Workspace ID, because Workspace IDs are opaque
-and may be path-like.
+for a Project share one persistent per-Project coordinator with mutex, cooldown, backoff, and an absolute
+deadline. Coordinator state is keyed by a SHA-256 digest of the Project scope; raw host identifiers never
+become filename segments.
 
-A paused, archived, missing, or unreachable Workspace cannot scan or approve: a scan may auto-execute a
-low-risk opportunity, so both are blocked while the Workspace cannot be verified. Deferring, rejecting, and
+A paused, missing, inaccessible, or unreachable Project cannot scan or approve: a scan may auto-execute a
+low-risk opportunity, so both are blocked while the Project cannot be verified. Deferring, rejecting, and
 purging stay available as recovery actions, and history stays readable.
 
 Global memory is Host-level and uses `globalMemoryDir`. Empty means global memory is disabled.
@@ -38,7 +38,7 @@ Global memory is Host-level and uses `globalMemoryDir`. Empty means global memor
 
 Deep Review defaults to every 7 days. Weekly maintenance defaults to day 0, monthly maintenance to day 1,
 and daily security/dependency scanning is enabled by default (all Host-level cadences). Each schedule runs in
-each Workspace's own timezone and persists its last-run key per Workspace.
+each Project's own timezone and persists its last-run key per Project.
 
 ## Analysis and opportunities
 
@@ -47,12 +47,12 @@ security/dependency scan, or a manual scan. Every run writes a report, including
 
 Opportunities move through `discovered → triaged → proposed → approved → executing → verifying → merged`.
 Deferred, rejected, duplicate, and invalid states are retained. Creation fingerprints and de-duplicates within
-the Workspace, so the same finding in two Workspaces is two opportunities. Implementation rechecks baseline SHA
-and goal revision, and the Goal it creates inherits the opportunity's own Workspace owner.
+the Project, so the same finding in two Projects is two opportunities. Implementation rechecks baseline SHA
+and goal revision, and the Goal it creates inherits the opportunity's own Project scope.
 
-The RSI screen shows the selected Workspace's reports, scores, evidence, decisions, memory, skill proposals,
+The RSI screen shows the selected Project's reports, scores, evidence, decisions, memory, skill proposals,
 and policy suggestions. All manual decisions require a reason and are audited as `paseo-client`. A decision on
-an object owned by another Workspace fails as `NOT_FOUND`.
+an object owned by another Project fails as `NOT_FOUND`.
 
 ## Automatic implementation
 
@@ -66,20 +66,20 @@ block the pipeline. RSI never lowers acceptance to pass.
 
 ## Project and global memory
 
-Project memory stores lessons, corrections, and validated practices **per Workspace**. Agents propose
+Project memory stores lessons, corrections, and validated practices **per Project**. Agents propose
 candidates; they do not directly rewrite active memory. Retrieval is deterministic, scope-aware,
-confidence-weighted, and token-capped: a run sees only its own Workspace's project memory plus Host-level
+confidence-weighted, and token-capped: a run sees only its own Project's memory plus Host-level
 global memory. Prompts include memory IDs, versions, and evidence references.
 
 Global promotion requires:
 
-- At least 2 distinct Workspaces.
+- At least 2 distinct Projects. Multiple sessions of one Project count as one source.
 - At least 3 distinct dates.
 - Evidence and fix references.
 - No conflict with active global rules.
 - No credential, email, private-path, or private-key patterns.
 
-Conflicts are reviewed, never silently overwritten. Project memory takes precedence within its Workspace, but
+Conflicts are reviewed, never silently overwritten. Project memory takes precedence within its Project, but
 hard safety boundaries always win.
 
 ## Maintenance and deletion
@@ -94,16 +94,16 @@ removes only copies authorized for that root: a project purge cannot delete a pr
 Host-level global purge may remove the project copies it was promoted from. Audit keeps only a content-free
 event identifier plus the actual purged scope.
 
-Project memory can be purged only by the Workspace that owns it. Global memory is Host-level and may be purged
-from any Workspace, since it belongs to none — such a purge is audited as `memoryScope: "global"` with the
-requesting Workspace recorded as `requestedFromWorkspaceId`, which is attribution and deliberately **not** an
-ownership claim: it must not file a Host-level deletion into one Workspace's history.
+Project memory can be purged only by its owning Project. Global memory is Host-level and may be purged from any
+Project. Such a purge is audited as `memoryScope: "global"` with the requesting Project scope recorded in the
+compatibility field `requestedFromWorkspaceId`. This records attribution, without making the global memory
+belong to that Project.
 
 ## Verification
 
-Run `npm run verify`. On a configured Paseo host with at least two Workspaces, also verify: manual scan,
-report persistence, per-Workspace opportunity dedup, low-risk auto implementation, permission blocking,
+Run `npm run verify`. On a configured Paseo host with at least two Projects, also verify: manual scan,
+report persistence, per-Project opportunity dedup, low-risk auto implementation, permission blocking,
 global-memory opt-out, permanent deletion, weekly idempotency, and skill approval — plus that reports,
-opportunities, and project memory in Workspace A never appear under B, and that a paused or archived
-Workspace blocks scan and approve while leaving reject, defer, and purge available. Record unavailable live
+opportunities, and project memory in Project A never appear under B, and that a paused or unavailable
+Project blocks scan and approve while leaving reject, defer, and purge available. Record unavailable live
 checks as `Not run`.

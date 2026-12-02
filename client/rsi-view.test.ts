@@ -3,17 +3,19 @@ import { describe, expect, it } from "vitest";
 import { formatDateTime, messages, type Translate } from "./messages";
 import {
   canDecideOpportunity,
-  canStartWorkspaceWork,
+  canStartProjectWork,
   formatMaintenancePeriod,
   formatMemoryScope,
   formatOpportunityStatus,
   formatRsiStatus,
-  freshestWorkspace,
-  workspaceBlockedReason,
-  type GatingWorkspace,
+  freshestProject,
+  projectBlockedReason,
+  type GatingProject,
 } from "./rsi-view";
 
-const ws = (overrides: Partial<GatingWorkspace> = {}): GatingWorkspace => ({ status: "active", paused: false, available: true, ...overrides });
+const project = (overrides: Partial<GatingProject> = {}): GatingProject => ({ status: "active", paused: false, available: true, ...overrides });
+
+const SCOPE = "project:v1:proj_a";
 
 describe("RSI view helpers", () => {
   it("shows duplicate and invalid states explicitly", () => {
@@ -43,7 +45,7 @@ describe("RSI view helpers", () => {
       expect(formatRsiStatus("legacy-status", t)).toBe("legacy-status");
       expect(formatOpportunityStatus("duplicate", t)).toBe("重复");
       expect(formatMemoryScope("global-candidate", t)).toBe("全局候选");
-      expect(workspaceBlockedReason(ws({ paused: true }), t)).toBe("工作区已暂停，无法发起扫描或批准机会");
+      expect(projectBlockedReason(project({ paused: true }), t)).toBe("项目已暂停，无法发起扫描或批准机会");
       expect(formatMaintenancePeriod("2026-W01", locale, t)).toBe("2026 年第 1 周");
       expect(formatMaintenancePeriod("2026-12", locale, t)).toBe("2026年12月");
       expect(formatMaintenancePeriod("legacy-date-key", locale, t)).toBe("legacy-date-key");
@@ -57,67 +59,67 @@ describe("RSI view helpers", () => {
 });
 
 describe("new-work gating", () => {
-  it("requires a selected Workspace", () => {
-    expect(canStartWorkspaceWork(null, ws())).toBe(false);
-    expect(canStartWorkspaceWork("wks_a", ws())).toBe(true);
+  it("requires a selected Project", () => {
+    expect(canStartProjectWork(null, project())).toBe(false);
+    expect(canStartProjectWork(SCOPE, project())).toBe(true);
   });
 
-  it("blocks paused and non-available Workspaces", () => {
-    expect(canStartWorkspaceWork("wks_a", ws({ paused: true }))).toBe(false);
-    expect(canStartWorkspaceWork("wks_a", ws({ status: "archived", available: false }))).toBe(false);
-    expect(canStartWorkspaceWork("wks_a", ws({ status: "inaccessible", available: false }))).toBe(false);
+  it("blocks paused and non-available Projects", () => {
+    expect(canStartProjectWork(SCOPE, project({ paused: true }))).toBe(false);
+    expect(canStartProjectWork(SCOPE, project({ status: "archived", available: false }))).toBe(false);
+    expect(canStartProjectWork(SCOPE, project({ status: "inaccessible", available: false }))).toBe(false);
   });
 
   it("allows work while the summary has not loaded yet; the server stays authoritative", () => {
-    expect(canStartWorkspaceWork("wks_a", null)).toBe(true);
+    expect(canStartProjectWork(SCOPE, null)).toBe(true);
   });
 });
 
 describe("blocked-reason copy", () => {
-  it("names the pause for a paused Workspace", () => {
-    expect(workspaceBlockedReason(ws({ paused: true }))).toMatch(/paused/i);
+  it("names the pause for a paused Project", () => {
+    expect(projectBlockedReason(project({ paused: true }))).toMatch(/paused/i);
   });
 
   it("asks for an active Paseo connection on an outage or inaccessible directory", () => {
-    const reason = workspaceBlockedReason(ws({ status: "inaccessible", available: false }));
+    const reason = projectBlockedReason(project({ status: "inaccessible", available: false }));
     expect(reason).toMatch(/active Paseo connection/i);
   });
 
-  it("names the Workspace state for archived and missing instead of implying a connection problem", () => {
-    const archived = workspaceBlockedReason(ws({ status: "archived", available: false }));
+  it("names the Project state for archived and missing instead of implying a connection problem", () => {
+    const archived = projectBlockedReason(project({ status: "archived", available: false }));
     expect(archived).toMatch(/archived/i);
     expect(archived).not.toMatch(/connection/i);
-    const missing = workspaceBlockedReason(ws({ status: "missing", available: false }));
+    const missing = projectBlockedReason(project({ status: "missing", available: false }));
     expect(missing).toMatch(/no longer in Paseo/i);
     expect(missing).not.toMatch(/connection/i);
   });
 
-  it("has no reason for an active Workspace or an unknown summary", () => {
-    expect(workspaceBlockedReason(ws())).toBeNull();
-    expect(workspaceBlockedReason(null)).toBeNull();
+  it("has no reason for an active Project or an unknown summary", () => {
+    expect(projectBlockedReason(project())).toBeNull();
+    expect(projectBlockedReason(null)).toBeNull();
   });
 
   it("prefers the pause over an availability reason", () => {
-    expect(workspaceBlockedReason(ws({ paused: true, status: "archived", available: false }))).toMatch(/paused/i);
+    expect(projectBlockedReason(project({ paused: true, status: "archived", available: false }))).toMatch(/paused/i);
   });
 });
 
-describe("freshest Workspace summary", () => {
+describe("freshest Project summary", () => {
   it("prefers the scoped snapshot summary over the select-time one", () => {
-    const snapshot = ws({ paused: true });
-    const selection = ws();
-    expect(freshestWorkspace(snapshot, selection)).toBe(snapshot);
+    const snapshot = project({ paused: true });
+    const selection = project();
+    expect(freshestProject(snapshot, selection)).toBe(snapshot);
     // A pause that happened after selection must gate immediately.
-    expect(canStartWorkspaceWork("wks_a", freshestWorkspace(snapshot, selection))).toBe(false);
+    expect(canStartProjectWork(SCOPE, freshestProject(snapshot, selection))).toBe(false);
   });
 
   it("falls back to the select-time summary before the first scoped snapshot lands", () => {
-    const selection = ws({ status: "archived", available: false });
-    expect(freshestWorkspace(null, selection)).toBe(selection);
-    expect(freshestWorkspace(undefined, selection)).toBe(selection);
+    const selection = project({ status: "archived", available: false });
+    expect(freshestProject(null, selection)).toBe(selection);
+    expect(freshestProject(undefined, selection)).toBe(selection);
   });
 
   it("is null when neither source has a summary", () => {
-    expect(freshestWorkspace(null, null)).toBeNull();
+    expect(freshestProject(null, null)).toBeNull();
   });
 });

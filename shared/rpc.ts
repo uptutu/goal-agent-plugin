@@ -1,10 +1,17 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 import { ClarificationAnswerSchema, GoalSpecSchema } from "./model";
+import { ProjectScopeSchema } from "./project";
 
 const id = z.string().min(1);
-/** Every Goal RPC is Workspace-scoped: the server proves ownership before any mutation. */
-const scoped = { workspaceId: id };
+/**
+ * Every Goal RPC is Project-scoped: the server proves ownership before any mutation.
+ *
+ * The field name stays `workspaceId` for wire compatibility, but the value is a **Project scope**
+ * (`project:v1:<project id>`). The schema enforces the prefix, so a client that still sends a
+ * Paseo Workspace ID fails at the contract boundary instead of reaching the ownership check.
+ */
+const scoped = { workspaceId: ProjectScopeSchema };
 export const goalCreateRpc = defineRpc({
   name: "goal-agent.goal.create", input: z.object({ ...scoped, rawInput: z.string().min(1), source: z.object({ kind: z.enum(["manual", "issue", "document"]), url: z.string().optional() }).optional() }), output: z.unknown(),
 });

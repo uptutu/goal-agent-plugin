@@ -1,6 +1,6 @@
 import type { PaseoApi, PaseoAgentHandle } from "../paseo-types";
 import type { GoalRecord, WorkflowRun } from "../../shared/model";
-import type { WorkspaceConfig } from "../../shared/workspace";
+import type { ProjectConfig } from "../../shared/project";
 import { DomainError } from "../errors";
 import { runCommand, type CommandOptions, type CommandResult } from "../security/command";
 type CommandRunner = (argv: string[], options?: CommandOptions) => Promise<CommandResult>;
@@ -16,17 +16,17 @@ export type ExecutionResult =
 export class PaseoExecutor {
   constructor(private options: { paseo: PaseoApi; notifier?: Notifier; command?: CommandRunner; isStopped?: (goalId: string) => Promise<boolean>; memoryContext?: (workspaceId: string) => Promise<string> }) {}
 
-  async startRun(workspace: WorkspaceConfig, goal: GoalRecord, run: WorkflowRun): Promise<ExecutionResult> {
+  async startRun(workspace: ProjectConfig, goal: GoalRecord, run: WorkflowRun): Promise<ExecutionResult> {
     if (!goal.spec) throw new DomainError("INVALID_SPEC", "Cannot execute an unconfirmed goal");
     const command = this.options.command ?? runCommand;
     const gitBase = await command(["git", "rev-parse", workspace.baseBranch], { cwd: workspace.repoPath });
     if (gitBase.exitCode === 0) run.baseSha = gitBase.stdout.trim();
-    run.ownerWorkspaceId = workspace.workspaceId;
+    run.ownerWorkspaceId = workspace.scope;
     const workspaceHandle = await this.options.paseo.workspaces.create({
       source: { kind: "worktree", cwd: workspace.repoPath, action: "branch-off", baseBranch: workspace.baseBranch, branchName: `goal/${goal.id}`, worktreeSlug: `goal-${goal.id}` },
-      metadata: { goalId: goal.id, runId: run.id, specHash: goal.specHash ?? "", ownerWorkspaceId: workspace.workspaceId },
+      metadata: { goalId: goal.id, runId: run.id, specHash: goal.specHash ?? "", ownerWorkspaceId: workspace.scope },
     });
-    const memoryContext = await this.options.memoryContext?.(workspace.workspaceId) ?? "";
+    const memoryContext = await this.options.memoryContext?.(workspace.scope) ?? "";
     const planner = await workspaceHandle.agents.create({ title: `Plan ${goal.id}`, background: true, config: { provider: workspace.provider }, prompt: `Create an implementation plan for confirmed goal ${goal.id}. Spec: ${JSON.stringify(goal.spec)}. ${memoryContext} Return only JSON {steps:[{id,title,outcome,dependsOn,acceptanceIds,stopCondition}]}. Do not edit code.` });
     const planned = await waitForAgentFinish(planner);
     if (planned.status !== "idle") return { status: planned.status === "permission" ? "permission" : "error", workspaceId: workspaceHandle.id, agentId: planner.id, pendingPermissions: [], error: planned.error ?? `Planning ${planned.status}` };

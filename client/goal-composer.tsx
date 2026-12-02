@@ -1,35 +1,41 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, Modal, useToast } from "@getpaseo/plugin/client/ui";
+import type { ReactNode } from "react";
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
 import type { GoalSpec } from "../shared/model";
+import type { ProjectSummary } from "../shared/project";
 import { goalActionRpc, goalConfirmRpc, goalCreateRpc, riskApprovalRpc } from "../shared/rpc";
 import type { GoalRow } from "../shared/snapshot";
-import type { WorkspaceSummary } from "../shared/workspace";
-import { StatusBadge } from "./components";
 import { formatEvidenceStatus } from "./goal-view";
 import { useMessages } from "./messages";
-import { canStartWorkspaceWork, workspaceBlockedReason } from "./rsi-view";
+import { canStartProjectWork, projectBlockedReason } from "./rsi-view";
 import type { GoalAgentTheme } from "./theme";
 
-export function GoalComposer({ workspaceId, workspace, onGoalChanged, theme }: { workspaceId: string | null; workspace: WorkspaceSummary | null; onGoalChanged: () => void; theme: GoalAgentTheme }) {
+/**
+ * The primary "create goal" action and the Goal detail panel.
+ *
+ * `scope` is a **Project scope** (`project:v1:<project id>`); the server resolves it to the
+ * Project's root and trusted base branch. The `project` summary is the freshest one the screen
+ * has (scoped snapshot first, select-time second), so a pause or a host outage after selection
+ * blocks creation immediately. The server enforces the same gate.
+ */
+export function GoalComposer({ scope, project, onGoalChanged, theme, compact = false }: { scope: string | null; project: ProjectSummary | null; onGoalChanged: () => void; theme: GoalAgentTheme; compact?: boolean }) {
   const { t } = useMessages();
   const create = useRpc(goalCreateRpc);
   const client = useQueryClient();
   const toast = useToast();
   const [open, setOpen] = useState(false);
   const [rawInput, setRawInput] = useState("");
-  // No new Goal starts on a paused or non-active Workspace (controller ruling); the server
-  // enforces it too — the button mirrors it so the blocked action is visible before the click.
-  // `workspace` is the freshest summary the screen has (scoped snapshot first, select-time second),
-  // so a pause or outage after selection blocks creation immediately.
-  const canCreate = canStartWorkspaceWork(workspaceId, workspace);
-  const blockedReason = workspaceBlockedReason(workspace, t);
+  // No new Goal starts on a paused or non-active Project (controller ruling); the server enforces
+  // it too, so the button mirrors it and the blocked action is visible before the click.
+  const canCreate = canStartProjectWork(scope, project);
+  const blockedReason = projectBlockedReason(project, t);
   const mutation = useMutation({
-    // Goal creation is Workspace-scoped; without a selected Workspace there is no valid target.
-    mutationFn: () => workspaceId ? create({ workspaceId, rawInput }) : Promise.reject(new Error(t("goals.selectWorkspace"))),
+    // Goal creation is Project-scoped; without a selected Project there is no valid target.
+    mutationFn: () => scope ? create({ workspaceId: scope, rawInput }) : Promise.reject(new Error(t("goals.selectProject"))),
     onSuccess: () => {
       setRawInput("");
       setOpen(false);
@@ -48,10 +54,10 @@ export function GoalComposer({ workspaceId, workspace, onGoalChanged, theme }: {
         accessibilityHint={blockedReason ?? undefined}
         disabled={!canCreate}
         onPress={() => setOpen(true)}
-        style={[styles.primaryButton, { backgroundColor: theme.colors.accent, opacity: canCreate ? 1 : 0.5 }]}
+        style={[styles.primaryButton, compact ? styles.compactButton : null, { backgroundColor: theme.colors.accent, opacity: canCreate ? 1 : 0.5 }]}
       >
         <Icon name="Plus" size={16} color={theme.colors.onAccent} />
-        <Text style={[styles.primaryButtonText, { color: theme.colors.onAccent }]}>{t("goals.createGoal")}</Text>
+        {compact ? null : <Text style={[styles.primaryButtonText, { color: theme.colors.onAccent }]}>{t("goals.createGoal")}</Text>}
       </Pressable>
       <Modal open={open} onOpenChange={setOpen} title={t("goals.createGoal")} icon={<Icon name="Target" size={18} color={theme.colors.accent} />}>
         <Modal.Content>
@@ -88,7 +94,7 @@ export function GoalComposer({ workspaceId, workspace, onGoalChanged, theme }: {
   );
 }
 
-export function GoalDetail({ goal, onChanged, theme }: { goal: GoalRow; onChanged: () => void; theme: GoalAgentTheme }) {
+export function GoalDetail({ goal, onChanged, theme, mode }: { goal: GoalRow; onChanged: () => void; theme: GoalAgentTheme; mode: "wide" | "tablet" | "compact" | "mobile" }) {
   const { t } = useMessages();
   const actionRpc = useRpc(goalActionRpc);
   const confirmRpc = useRpc(goalConfirmRpc);
@@ -96,12 +102,12 @@ export function GoalDetail({ goal, onChanged, theme }: { goal: GoalRow; onChange
   const toast = useToast();
   const client = useQueryClient();
   const [reason, setReason] = useState("");
-  // Every Goal mutation is scoped to the Goal's owning Workspace; an unowned legacy Goal cannot
+  // Every Goal mutation is scoped to the Goal's owning Project; an unowned legacy Goal cannot
   // be mutated (the server rejects it as NOT_FOUND), so surface that instead of a wrong call.
   const owner = goal.workspaceId;
   const action = useMutation({
     mutationFn: (input: { goalId: string; action: "pause" | "resume" | "cancel" | "reject" | "request-changes" }) => {
-      if (!owner) return Promise.reject(new Error(t("goals.noWorkspaceOwner")));
+      if (!owner) return Promise.reject(new Error(t("goals.noProjectOwner")));
       return actionRpc({ ...input, workspaceId: owner });
     },
     onSuccess: () => {
@@ -113,7 +119,7 @@ export function GoalDetail({ goal, onChanged, theme }: { goal: GoalRow; onChange
   });
   const confirm = useMutation({
     mutationFn: (input: { goalId: string; spec: GoalSpec }) => {
-      if (!owner) return Promise.reject(new Error(t("goals.noWorkspaceOwner")));
+      if (!owner) return Promise.reject(new Error(t("goals.noProjectOwner")));
       return confirmRpc({ ...input, workspaceId: owner });
     },
     onSuccess: () => {
@@ -125,7 +131,7 @@ export function GoalDetail({ goal, onChanged, theme }: { goal: GoalRow; onChange
   });
   const risk = useMutation({
     mutationFn: (input: { goalId: string; decision: "approve" | "reject"; reason: string }) => {
-      if (!owner) return Promise.reject(new Error(t("goals.noWorkspaceOwner")));
+      if (!owner) return Promise.reject(new Error(t("goals.noProjectOwner")));
       return riskRpc({ ...input, workspaceId: owner });
     },
     onSuccess: () => {
@@ -137,36 +143,42 @@ export function GoalDetail({ goal, onChanged, theme }: { goal: GoalRow; onChange
   });
 
   const spec = (goal.spec ?? goal.pendingSpec) as GoalSpec | undefined;
-  const canPause = ["approved", "ready", "running", "verifying", "reviewing", "pr-open", "paused"].includes(goal.status);
-  const isPaused = goal.status === "paused";
 
   return (
     <View style={styles.detail}>
-      <View style={styles.metaRow}>
-        <Text style={[styles.meta, { color: theme.colors.muted }]}>{t("goals.specRevision", { revision: goal.specRevision || 1 })} · {goal.specHash?.slice(0, 12) ?? t("goals.unconfirmed")}</Text>
-        <StatusBadge status={goal.status} theme={theme} />
-      </View>
       {goal.blockedReason ? <Text style={[styles.blocked, { color: theme.colors.danger }]}>{goal.blockedReason}</Text> : null}
       {spec ? (
-        <View style={[styles.specCard, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
-          <Text style={[styles.specTitle, { color: theme.colors.text }]}>{spec.title}</Text>
-          <Text style={[styles.specText, { color: theme.colors.muted }]}>{spec.problem}</Text>
-          <Text style={[styles.specText, { color: theme.colors.text }]}>{spec.desiredOutcome}</Text>
-          <View style={styles.divider} />
-          <Text style={[styles.label, { color: theme.colors.muted }]}>{t("goals.acceptanceCriteria")}</Text>
+        <View nativeID="goal-agent-spec-grid" style={styles.specGrid}>
+          <SpecBlock label={t("goals.problem")} full mode={mode} theme={theme}>
+            <Text style={[styles.specText, { color: theme.colors.muted }]}>{spec.problem}</Text>
+          </SpecBlock>
+          <SpecBlock label={t("goals.desiredOutcome")} mode={mode} theme={theme}>
+            <Text style={[styles.specText, { color: theme.colors.text }]}>{spec.desiredOutcome}</Text>
+          </SpecBlock>
+          <SpecBlock label={t("goals.nonGoals")} mode={mode} theme={theme}>
+            {spec.nonGoals?.length
+              ? spec.nonGoals.map((item) => <Text key={item} style={[styles.specText, { color: theme.colors.text }]}>• {item}</Text>)
+              : <Text style={[styles.specText, { color: theme.colors.muted }]}>{t("goals.noneSpecified")}</Text>}
+          </SpecBlock>
+          <SpecBlock label={t("goals.acceptanceCriteria")} full mode={mode} theme={theme}>
           {spec.acceptanceCriteria?.map((criterion) => (
             <View key={criterion.id} style={styles.criterion}>
               <Icon name="CircleCheck" size={16} color={theme.colors.success} />
               <Text style={[styles.specText, { color: theme.colors.text }]}>{criterion.description}</Text>
             </View>
           ))}
-          {spec.nonGoals?.length > 0 ? <><View style={styles.divider} /><Text style={[styles.label, { color: theme.colors.muted }]}>{t("goals.nonGoals")}</Text>{spec.nonGoals.map((item) => <Text key={item} style={[styles.specText, { color: theme.colors.muted }]}>• {item}</Text>)}</> : null}
-          {spec.constraints?.length > 0 ? <><View style={styles.divider} /><Text style={[styles.label, { color: theme.colors.muted }]}>{t("goals.constraints")}</Text>{spec.constraints.map((item) => <Text key={item} style={[styles.specText, { color: theme.colors.muted }]}>• {item}</Text>)}</> : null}
-          <View style={styles.divider} />
-          <Text style={[styles.label, { color: theme.colors.muted }]}>{t("goals.allowedPaths")}</Text>
-          <Text style={[styles.specText, { color: theme.colors.muted }]}>{spec.allowedPaths?.join(", ") || t("goals.noneSpecified")}</Text>
-          <Text style={[styles.label, { color: theme.colors.muted }]}>{t("goals.forbiddenPaths")}</Text>
-          <Text style={[styles.specText, { color: theme.colors.muted }]}>{spec.forbiddenPaths?.join(", ") || t("goals.noneSpecified")}</Text>
+          </SpecBlock>
+          {spec.constraints?.length ? (
+            <SpecBlock label={t("goals.constraints")} full mode={mode} theme={theme}>
+              {spec.constraints.map((item) => <Text key={item} style={[styles.specText, { color: theme.colors.text }]}>• {item}</Text>)}
+            </SpecBlock>
+          ) : null}
+          <SpecBlock label={t("goals.allowedPaths")} mode={mode} theme={theme}>
+            <Text style={[styles.specText, styles.specPath, { color: theme.colors.muted }]}>{spec.allowedPaths?.join(", ") || t("goals.noneSpecified")}</Text>
+          </SpecBlock>
+          <SpecBlock label={t("goals.forbiddenPaths")} mode={mode} theme={theme}>
+            <Text style={[styles.specText, styles.specPath, { color: theme.colors.muted }]}>{spec.forbiddenPaths?.join(", ") || t("goals.noneSpecified")}</Text>
+          </SpecBlock>
         </View>
       ) : null}
       <View style={styles.actions}>
@@ -179,11 +191,6 @@ export function GoalDetail({ goal, onChanged, theme }: { goal: GoalRow; onChange
               <Text style={[styles.secondaryButtonText, { color: theme.colors.text }]}>{t("goals.requestChanges")}</Text>
             </Pressable>
           </>
-        ) : null}
-        {canPause ? (
-          <Pressable accessibilityRole="button" onPress={() => action.mutate({ goalId: goal.id, action: isPaused ? "resume" : "pause" })} style={[styles.secondaryButton, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
-            <Text style={[styles.secondaryButtonText, { color: theme.colors.text }]}>{t(isPaused ? "goals.resume" : "goals.pause")}</Text>
-          </Pressable>
         ) : null}
         {goal.status === "blocked" ? (
           <View style={styles.riskForm}>
@@ -241,8 +248,24 @@ export function GoalEvidence({ items, theme }: { items: Array<{ id: string; labe
   );
 }
 
+function SpecBlock({ label, children, full = false, mode, theme }: {
+  label: string;
+  children: ReactNode;
+  full?: boolean;
+  mode: "wide" | "tablet" | "compact" | "mobile";
+  theme: GoalAgentTheme;
+}) {
+  return (
+    <View style={[styles.specBlock, full || mode === "compact" || mode === "mobile" ? styles.specBlockFull : null, { borderColor: theme.colors.border }]}>
+      <Text style={[styles.label, { color: theme.colors.muted }]}>{label}</Text>
+      {children}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   primaryButton: { minHeight: 44, borderRadius: 10, paddingHorizontal: 16, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 7 },
+  compactButton: { width: 44, paddingHorizontal: 0 },
   primaryButtonText: { fontSize: 13, fontWeight: "600" },
   secondaryButton: { minHeight: 44, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 16, alignItems: "center", justifyContent: "center" },
   secondaryButtonText: { fontSize: 13, fontWeight: "600" },
@@ -255,12 +278,14 @@ const styles = StyleSheet.create({
   help: { fontSize: 12, lineHeight: 18 },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" },
   flexButton: { flex: 1 },
-  detail: { gap: 12, marginTop: 12, width: "100%" },
+  detail: { gap: 12, width: "100%" },
   metaRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" },
   meta: { fontSize: 12 },
   blocked: { fontSize: 13, lineHeight: 19 },
-  specCard: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, padding: 16, gap: 12 },
-  specTitle: { fontSize: 16, fontWeight: "600" },
+  specGrid: { flexDirection: "row", flexWrap: "wrap", gap: 16 },
+  specBlock: { flexBasis: "47%", flexGrow: 1, minWidth: 0, borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 13, gap: 7 },
+  specBlockFull: { flexBasis: "100%", width: "100%" },
+  specPath: { flexShrink: 1 },
   specText: { fontSize: 13, lineHeight: 19 },
   divider: { height: StyleSheet.hairlineWidth, backgroundColor: "transparent", marginVertical: 4 },
   criterion: { flexDirection: "row", alignItems: "flex-start", gap: 7 },

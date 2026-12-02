@@ -1,11 +1,11 @@
 import type { EvidenceRecord, GoalRecord } from "../../shared/model";
-import type { WorkspaceConfig } from "../../shared/workspace";
+import type { ProjectConfig } from "../../shared/project";
 import { DomainError } from "../errors";
 import { pathMatches } from "../delivery/github";
 
 export type RiskAssessment = { level: "low" | "medium" | "high"; reasons: string[] };
 export type MergeGateInput = {
-  workspace: WorkspaceConfig; goal: GoalRecord; changedPaths: string[]; evidence: EvidenceRecord[];
+  workspace: ProjectConfig; goal: GoalRecord; changedPaths: string[]; evidence: EvidenceRecord[];
   reviewedSha: string; remoteHeadSha: string; vetoWindowEnded: boolean; humanStopped: boolean;
 };
 export type MergeDecision = { allowed: true; reason: string } | { allowed: false; reason: string; requiresHuman: boolean };

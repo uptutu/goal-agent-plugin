@@ -1,5 +1,5 @@
 import type { EvidenceRecord, GoalRecord, WorkflowRun } from "../../shared/model";
-import type { WorkspaceConfig } from "../../shared/workspace";
+import type { ProjectConfig } from "../../shared/project";
 import { DomainError } from "../errors";
 import { runCommand, type CommandOptions, type CommandResult } from "../security/command";
 
@@ -56,8 +56,8 @@ export function pathMatches(path: string, rule: string): boolean {
   return path === rule || path.startsWith(`${rule}/`);
 }
 
-export type CreatePrInput = { workspace: WorkspaceConfig; goal: GoalRecord; run: WorkflowRun; evidence: EvidenceRecord[]; branch: string; headSha: string };
-export type MergeInput = { workspace: WorkspaceConfig; prNumber: number; reviewedSha: string; remoteHeadSha: string; mergeMethod?: WorkspaceConfig["mergeMethod"] };
+export type CreatePrInput = { workspace: ProjectConfig; goal: GoalRecord; run: WorkflowRun; evidence: EvidenceRecord[]; branch: string; headSha: string };
+export type MergeInput = { workspace: ProjectConfig; prNumber: number; reviewedSha: string; remoteHeadSha: string; mergeMethod?: ProjectConfig["mergeMethod"] };
 
 export class GitHubDelivery {
   constructor(private options: { command?: CommandRunner } = {}) {}
@@ -74,7 +74,7 @@ export class GitHubDelivery {
     return { number, url, headSha: input.headSha };
   }
 
-  async waitForChecks(input: { workspace: WorkspaceConfig; prNumber: number; headSha: string }): Promise<{ passed: boolean; checks: Array<{ name: string; status: string }> }> {
+  async waitForChecks(input: { workspace: ProjectConfig; prNumber: number; headSha: string }): Promise<{ passed: boolean; checks: Array<{ name: string; status: string }> }> {
     const result = await this.command(["pr", "checks", String(input.prNumber), "--repo", input.workspace.repoPath, "--json", "name,state"]);
     if (result.exitCode !== 0) return { passed: false, checks: [{ name: "gh", status: result.stderr || "unavailable" }] };
     const checks = JSON.parse(result.stdout) as Array<{ name: string; state: string }>;

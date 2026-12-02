@@ -2,7 +2,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 import type { EventRow, EvidenceRow, ExecutionRow, GoalSnapshot, LessonRow, NightlyReportRow, ProposalRow, RunSummary } from "../shared/snapshot";
-import type { WorkspaceSummary } from "../shared/workspace";
+import type { ProjectSummary } from "../shared/project";
 import type { ClarificationMessage, ClarificationQuestionnaire, ClarificationAnswer, GoalUnderstanding } from "../shared/model";
 import { RsiPolicySchema, type MaintenanceRun, type MemoryRecord, type PolicySuggestion, type RsiOpportunity, type RsiPolicy, type RsiReport, type SkillProposal } from "../shared/rsi-model";
 import { DomainError } from "./errors";
@@ -126,14 +126,14 @@ export type SnapshotOptions = {
    * operator maps them.
    */
   workspaceId: string;
-  /** Workspace summary echoed into the snapshot for display context; null during a Paseo outage. */
-  workspace?: WorkspaceSummary | null;
+  /** Project summary echoed into the snapshot for display context; null during a host outage. */
+  project?: ProjectSummary | null;
 };
 
 export function readSnapshot(options: SnapshotOptions): GoalSnapshot {
   const home = goalHome(options.stateDir);
   if (!home) return {
-    home: "", workspace: options.workspace ?? null, goals: [], proposals: [], runs: [], evidence: [], executions: [], lessons: [], nightlyReports: [], approvals: [], events: [],
+    home: "", project: options.project ?? null, goals: [], proposals: [], runs: [], evidence: [], executions: [], lessons: [], nightlyReports: [], approvals: [], events: [],
     rsiReports: [], opportunities: [], projectMemories: [], globalMemories: [], skillProposals: [], policySuggestions: [], maintenanceRuns: [], rsiPolicy: options.rsiPolicy ?? RsiPolicySchema.parse({}),
     rsiState: { nextScanAt: null, lastStatus: null, lastMergedAt: null },
     metrics: { builds: 0, merges: 0, proposals: 0, failedRuns: 0, averageMergeDurationMs: null, notRunChecks: 0 },
@@ -250,7 +250,7 @@ export function readSnapshot(options: SnapshotOptions): GoalSnapshot {
 
   return {
     home,
-    workspace: options.workspace ?? null,
+    project: options.project ?? null,
     goals: visibleGoals,
     proposals,
     runs,

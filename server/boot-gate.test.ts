@@ -37,3 +37,26 @@ describe("boot gate", () => {
     expect(boot).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("boot gate readiness", () => {
+  it("retries a boot that finished without becoming ready", async () => {
+    const boot = vi.fn().mockResolvedValue(undefined);
+    const gate = createBootGate(boot, { isReady: (result) => result !== undefined });
+    gate.attach();
+    await gate.done();
+    // A cached "finished" boot would leave a fresh install broken until the plugin is reloaded.
+    gate.attach();
+    await gate.done();
+    expect(boot).toHaveBeenCalledTimes(2);
+  });
+
+  it("caches a boot that became ready", async () => {
+    const boot = vi.fn().mockResolvedValue({ ready: true });
+    const gate = createBootGate(boot, { isReady: (result) => result !== undefined });
+    gate.attach();
+    await gate.done();
+    gate.attach();
+    await gate.done();
+    expect(boot).toHaveBeenCalledTimes(1);
+  });
+});

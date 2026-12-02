@@ -1,4 +1,4 @@
-import type { WorkspaceConfig } from "../../shared/workspace";
+import type { ProjectConfig } from "../../shared/project";
 import { StateStore } from "../state/store";
 import { workspaceStateKey } from "../workspaces/key";
 
@@ -43,18 +43,18 @@ export class RsiScanCoordinator {
     await this.options.store.write("rsi-cycles", key, { ...state, running: false, nextScanAt: new Date(Date.parse(mergedAt) + Math.max(60, cooldownMinutes) * 60_000).toISOString(), failures: 0, lastStatus: "merged" });
   }
 
-  async run<T extends { status: string }>(workspace: WorkspaceConfig, scan: () => Promise<T>): Promise<CoordinatorResult<T>> {
+  async run<T extends { status: string }>(workspace: ProjectConfig, scan: () => Promise<T>): Promise<CoordinatorResult<T>> {
     const now = this.now();
-    const key = workspaceStateKey(workspace.workspaceId);
+    const key = workspaceStateKey(workspace.scope);
     const stored = await this.options.store.read<StoredRsiCycleState>("rsi-cycles", key);
-    const state = this.normalize(stored, workspace.workspaceId);
-    if (stored && state.workspaceId !== workspace.workspaceId) return { status: "ownerless" };
+    const state = this.normalize(stored, workspace.scope);
+    if (stored && state.workspaceId !== workspace.scope) return { status: "ownerless" };
     if (state.running && state.leaseExpiresAt && Date.parse(state.leaseExpiresAt) > Date.parse(now)) return { status: "busy" };
     if (state.nextScanAt && Date.parse(state.nextScanAt) > Date.parse(now)) return { status: state.lastStatus === "failed" ? "backoff" : "cooling-down", nextScanAt: state.nextScanAt };
     const claimed: RsiCycleState = { ...state, running: true, leaseExpiresAt: new Date(Date.parse(now) + (this.options.leaseMs ?? 600_000)).toISOString(), lastStartedAt: now };
     const won = await this.options.store.compareAndSwap<RsiCycleState>("rsi-cycles", key, (current) => {
-      const normalized = this.normalize(current, workspace.workspaceId);
-      return normalized.workspaceId === workspace.workspaceId && JSON.stringify(normalized) === JSON.stringify(state);
+      const normalized = this.normalize(current, workspace.scope);
+      return normalized.workspaceId === workspace.scope && JSON.stringify(normalized) === JSON.stringify(state);
     }, claimed);
     if (!won) return { status: "busy" };
     try {

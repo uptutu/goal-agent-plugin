@@ -1,22 +1,31 @@
 import { z } from "zod";
 import { RsiPolicyPatchSchema, RsiPolicySchema } from "./rsi-model";
+import { projectPolicyPatchShape, projectPolicyShape } from "./project";
 
 const iso = z.iso.datetime();
 
 /**
- * A Paseo Workspace ID is an opaque, stable string. Compare exact values only and never use it
- * as a filesystem path; persisted records use `workspaceStateKey` instead.
+ * A management scope is an opaque, stable string. Compare exact values only and never use it as a
+ * filesystem path; persisted records use `workspaceStateKey` instead.
+ *
+ * Since 2026-12-02 the management scope is a **Project scope** (`project:v1:<project id>`) — see
+ * `shared/project.ts`. The field name `workspaceId` is retained on stored records and RPC inputs
+ * for storage and wire compatibility; the *value* is a Project scope, never a Paseo Workspace ID.
  */
 export const WorkspaceIdSchema = z.string().min(1);
 export type WorkspaceId = z.infer<typeof WorkspaceIdSchema>;
 
 /**
- * Plugin-level availability derived from Paseo. Non-active Workspaces stay readable but can never
+ * Plugin-level availability derived from Paseo. Non-active scopes stay readable but can never
  * start new work.
  */
 export const WorkspaceStatusSchema = z.enum(["active", "archived", "missing", "inaccessible"]);
 export type WorkspaceStatus = z.infer<typeof WorkspaceStatusSchema>;
 
+/**
+ * @deprecated Superseded by `ProjectSummary` in `shared/project.ts`. Kept parseable so
+ * Workspace-era records stay readable during the Project-scope migration.
+ */
 export const WorkspaceSummarySchema = z.object({
   workspaceId: WorkspaceIdSchema,
   title: z.string(),
@@ -32,45 +41,16 @@ export const WorkspaceSummarySchema = z.object({
 });
 export type WorkspaceSummary = z.infer<typeof WorkspaceSummarySchema>;
 
-/** Editable Workspace policy, shared by defaults, persisted config, and Workspace settings. */
-const provider = z.string().min(1);
-const verificationProfile = z.string();
-const automationMode = z.enum(["observe", "propose", "auto-low-risk"]);
-const nightlyTime = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
-const timezone = z.string();
-const vetoWindowMinutes = z.number().int().nonnegative().max(10080);
-const mergeMethod = z.enum(["squash", "merge", "rebase"]);
-const rsiCooldownMinutes = z.number().int().positive().max(1440);
-const workspacePolicyShape = {
-  provider: provider.default("codex/gpt-5.4"),
-  verificationProfile: verificationProfile.default("default"),
-  automationMode: automationMode.default("auto-low-risk"),
-  nightlyTime: nightlyTime.default("03:00"),
-  timezone: timezone.default("UTC"),
-  vetoWindowMinutes: vetoWindowMinutes.default(60),
-  mergeMethod: mergeMethod.default("squash"),
-  rsiCooldownMinutes: rsiCooldownMinutes.default(60),
-  rsiPolicy: RsiPolicySchema.default(RsiPolicySchema.parse({})),
-};
-const workspacePolicyPatchShape = {
-  provider: provider.optional(),
-  verificationProfile: verificationProfile.optional(),
-  automationMode: automationMode.optional(),
-  nightlyTime: nightlyTime.optional(),
-  timezone: timezone.optional(),
-  vetoWindowMinutes: vetoWindowMinutes.optional(),
-  mergeMethod: mergeMethod.optional(),
-  rsiCooldownMinutes: rsiCooldownMinutes.optional(),
-  rsiPolicy: RsiPolicyPatchSchema.optional(),
-};
-
 /** Host-level defaults applied when a Workspace is bound for the first time. */
-export const WorkspaceDefaultsSchema = z.object(workspacePolicyShape);
+export const WorkspaceDefaultsSchema = z.object(projectPolicyShape);
 export type WorkspaceDefaults = z.infer<typeof WorkspaceDefaultsSchema>;
 
 /**
- * Persisted Workspace configuration. Identity and binding fields mirror Paseo and must never be
- * supplied by the client; `repoPath` is the Paseo-resolved Workspace directory.
+ * Persisted Workspace-era configuration (schema version 2).
+ *
+ * @deprecated Superseded by `ProjectConfig` in `shared/project.ts`. **Read-only**: the
+ * Project-scope migration reads these records to recover each Workspace's host Project ID, and
+ * nothing writes them any more.
  */
 export const WorkspaceConfigSchema = z.object({
   schemaVersion: z.literal(2),
@@ -81,13 +61,13 @@ export const WorkspaceConfigSchema = z.object({
   bindingVersion: z.number().int().positive().default(1),
   boundAt: iso,
   lastSeenAt: iso,
-  ...workspacePolicyShape,
+  ...projectPolicyShape,
   paused: z.boolean().default(false),
 });
 export type WorkspaceConfig = z.infer<typeof WorkspaceConfigSchema>;
 
 /** Editable Workspace policy; intentionally omits all identity and binding fields. */
-export const WorkspaceSettingsSchema = WorkspaceDefaultsSchema.extend({
+export const WorkspaceSettingsSchema = z.object(projectPolicyShape).extend({
   paused: z.boolean().default(false),
 });
 export type WorkspaceSettings = z.infer<typeof WorkspaceSettingsSchema>;
@@ -99,7 +79,7 @@ export type WorkspaceSettings = z.infer<typeof WorkspaceSettingsSchema>;
  * operator's other policy fields.
  */
 export const WorkspaceSettingsPatchSchema = z.object({
-  ...workspacePolicyPatchShape,
+  ...projectPolicyPatchShape,
   paused: z.boolean().optional(),
 }).strict();
 export type WorkspaceSettingsPatch = z.infer<typeof WorkspaceSettingsPatchSchema>;

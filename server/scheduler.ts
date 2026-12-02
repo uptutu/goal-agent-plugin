@@ -26,7 +26,8 @@ export type SchedulerOptions = {
 };
 
 type LockRecord = { executionId: string; goalId: string; step: string; leaseExpiresAt: string; status: string };
-type WorkspaceEntry = { workspaceId: string; paused?: boolean };
+/** A bound Project scope and its pause state, read from the persisted configuration. */
+type ProjectEntry = { scope: string; paused?: boolean };
 const ACTIVE_GOAL_STATUSES = new Set(["approved", "ready", "rsi-cooldown", "pr-open", "running", "reviewing"]);
 
 export class Scheduler {
@@ -70,8 +71,8 @@ export class Scheduler {
     this.running = true;
     try {
       const goals = await this.store.list<GoalRecord>("goals");
-      const configs = await this.store.list<WorkspaceEntry>("workspace-configs");
-      const configById = new Map(configs.map((config) => [config.workspaceId, config]));
+      const configs = await this.store.list<ProjectEntry>("project-configs");
+      const configById = new Map(configs.map((config) => [config.scope, config]));
       const locks = await this.store.list<LockRecord>("locks");
       const workspaceByGoal = new Map<string, string>();
       const activeGoalIds = new Set<string>();
@@ -133,10 +134,10 @@ export class Scheduler {
       }
       for (const config of configs) {
         if (config.paused) continue;
-        if (!(await available(config.workspaceId))) continue;
-        this.schedule(this.services.scan ? () => this.services.scan!(config.workspaceId) : undefined);
-        this.schedule(this.services.nightly ? () => this.services.nightly!(config.workspaceId) : undefined);
-        this.schedule(this.services.maintenance ? () => this.services.maintenance!(config.workspaceId) : undefined);
+        if (!(await available(config.scope))) continue;
+        this.schedule(this.services.scan ? () => this.services.scan!(config.scope) : undefined);
+        this.schedule(this.services.nightly ? () => this.services.nightly!(config.scope) : undefined);
+        this.schedule(this.services.maintenance ? () => this.services.maintenance!(config.scope) : undefined);
       }
     } finally { this.running = false; }
   }

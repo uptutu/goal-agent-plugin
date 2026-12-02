@@ -5,7 +5,8 @@ import { useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
 import type { ExecutionRow, EventRow, EvidenceRow, GoalRow } from "../shared/snapshot";
-import { goalAnswerRpc } from "../shared/rpc";
+import type { GoalSpec } from "../shared/model";
+import { goalActionRpc, goalAnswerRpc } from "../shared/rpc";
 import { GoalDetail, GoalEvidence } from "./goal-composer";
 import { executionStepLabel } from "./goal-view";
 import { StatusBadge } from "./components";
@@ -15,21 +16,54 @@ import { formatDateTime, useMessages } from "./messages";
 
 type Tab = "spec" | "conversation" | "activity";
 
-export function GoalWorkspace({ goal, executions, evidence, events, onChanged, theme }: { goal: GoalRow; executions: ExecutionRow[]; evidence: EvidenceRow[]; events: EventRow[]; onChanged: () => void; theme: GoalAgentTheme }) {
+export function GoalWorkspace({ goal, executions, evidence, events, onChanged, theme, mode }: { goal: GoalRow; executions: ExecutionRow[]; evidence: EvidenceRow[]; events: EventRow[]; onChanged: () => void; theme: GoalAgentTheme; mode: "wide" | "tablet" | "compact" | "mobile" }) {
   const { t, locale } = useMessages();
   const [tab, setTab] = useState<Tab>("spec");
+  const actionRpc = useRpc(goalActionRpc);
+  const client = useQueryClient();
+  const toast = useToast();
+  const canPause = ["approved", "ready", "running", "verifying", "reviewing", "pr-open", "paused"].includes(goal.status);
+  const pauseAction = useMutation({
+    mutationFn: () => goal.workspaceId
+      ? actionRpc({ workspaceId: goal.workspaceId, goalId: goal.id, action: goal.status === "paused" ? "resume" : "pause" })
+      : Promise.reject(new Error(t("goals.noProjectOwner"))),
+    onSuccess: () => {
+      onChanged();
+      void client.invalidateQueries({ queryKey: ["goal-agent"] });
+      toast.show(t("goals.updated"), { variant: "success" });
+    },
+    onError: (error) => toast.error(String(error)),
+  });
   const goalRuns = executions.filter((run) => run.goalId === goal.id);
   const goalEvidence = evidence.filter((item) => item.goalId === goal.id);
   const goalEvents = events.filter((event) => event.goalId === goal.id).sort((a, b) => b.at.localeCompare(a.at));
+  const spec = (goal.spec ?? goal.pendingSpec) as GoalSpec | undefined;
 
   return (
-    <View style={styles.workspace}>
-      <View style={styles.header}>
+    <View style={[styles.workspace, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
+      <View style={[styles.header, { borderColor: theme.colors.border }]}>
+        {mode !== "mobile" ? <View style={[styles.goalSymbol, { backgroundColor: theme.colors.control }]}><Icon name="Target" size={18} color={theme.colors.accent} /></View> : null}
         <View style={styles.headerCopy}>
-          <Text style={[styles.kicker, { color: theme.colors.muted }]}>{goal.id} · {t(`goals.kind.${goal.kind}`)} · {t("goals.specRevision", { revision: goal.specRevision })}</Text>
+          <View style={styles.kickerRow}>
+            <Text style={[styles.kicker, { color: theme.colors.muted }]}>{goal.id} · {t(`goals.kind.${goal.kind}`)}</Text>
+            <StatusBadge status={goal.status} theme={theme} />
+            <View style={[styles.riskBadge, { borderColor: theme.colors.border, backgroundColor: theme.colors.control }]}><Text style={[styles.kicker, { color: theme.colors.muted }]}>{t(`project.risk.${goal.riskLevel}`)}</Text></View>
+          </View>
           <Text style={[styles.title, { color: theme.colors.text }]}>{goal.title}</Text>
+          {spec?.desiredOutcome ? <Text style={[styles.meta, { color: theme.colors.muted }]}>{spec.desiredOutcome}</Text> : null}
         </View>
-        <StatusBadge status={goal.status} theme={theme} />
+        <View style={styles.headerActions}>
+          {canPause ? (
+            <Pressable
+              accessibilityRole="button"
+              disabled={pauseAction.isPending}
+              onPress={() => pauseAction.mutate()}
+              style={[styles.headerButton, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}
+            >
+              <Text style={[styles.tabText, { color: theme.colors.text }]}>{t(goal.status === "paused" ? "goals.resume" : "goals.pause")}</Text>
+            </Pressable>
+          ) : null}
+        </View>
       </View>
       <View style={[styles.tabs, { borderColor: theme.colors.border }]}>
         {(["spec", "conversation", "activity"] as const).map((item) => (
@@ -38,7 +72,22 @@ export function GoalWorkspace({ goal, executions, evidence, events, onChanged, t
           </Pressable>
         ))}
       </View>
-      {tab === "spec" ? goal.status === "awaiting-confirmation" ? <GoalUnderstandingEditor goal={goal} onChanged={onChanged} theme={theme} /> : <GoalDetail goal={goal} onChanged={onChanged} theme={theme} /> : null}
+      {tab === "spec" ? goal.status === "awaiting-confirmation" ? <GoalUnderstandingEditor goal={goal} onChanged={onChanged} theme={theme} /> : (
+        <View style={styles.specPane}>
+          <View style={[styles.contractBanner, { borderColor: theme.colors.border, backgroundColor: theme.colors.control }]}>
+            <Icon name="ShieldCheck" size={18} color={theme.colors.accent} />
+            <View style={styles.contractBannerCopy}>
+              <Text style={[styles.contractTitle, { color: theme.colors.accent }]}>{t(goal.specHash ? "goals.contractTitle" : "goals.contractUnconfirmed", { revision: goal.specRevision || 1 })}</Text>
+              <Text style={[styles.meta, { color: theme.colors.muted }]}>
+                {goal.specHash
+                  ? t("goals.contractDetail", { hash: goal.specHash.slice(0, 12), time: goal.createdAt ? formatDateTime(goal.createdAt, locale) : t("goals.unknown") })
+                  : t("goals.contractUnconfirmedDetail")}
+              </Text>
+            </View>
+          </View>
+          <GoalDetail goal={goal} onChanged={onChanged} theme={theme} mode={mode} />
+        </View>
+      ) : null}
       {tab === "conversation" ? goal.status === "clarifying" && goal.questionnaire ? <GoalAlignment goal={goal} onChanged={onChanged} theme={theme} /> : <ClarificationThread goal={goal} onChanged={onChanged} theme={theme} /> : null}
       {tab === "activity" ? (
         <View style={styles.pane}>
@@ -75,7 +124,7 @@ function ClarificationThread({ goal, onChanged, theme }: { goal: GoalRow; onChan
   const [answer, setAnswer] = useState("");
   const mutation = useMutation({
     // Scoped to the Goal's owning Workspace; unowned legacy Goals are rejected server-side.
-    mutationFn: () => goal.workspaceId ? answerRpc({ workspaceId: goal.workspaceId, goalId: goal.id, answer }) : Promise.reject(new Error(t("goals.noWorkspaceOwner"))),
+    mutationFn: () => goal.workspaceId ? answerRpc({ workspaceId: goal.workspaceId, goalId: goal.id, answer }) : Promise.reject(new Error(t("goals.noProjectOwner"))),
     onSuccess: () => {
       setAnswer("");
       onChanged();
@@ -117,15 +166,24 @@ function withAlpha(hex: string, alpha: number): string {
 }
 
 const styles = StyleSheet.create({
-  workspace: { gap: 16 },
-  header: { flexDirection: "row", alignItems: "flex-start", gap: 16 },
-  headerCopy: { flex: 1, gap: 6 },
+  workspace: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, minWidth: 0, overflow: "hidden" },
+  header: { flexDirection: "row", alignItems: "flex-start", gap: 16, padding: 20, borderBottomWidth: StyleSheet.hairlineWidth },
+  headerCopy: { flex: 1, gap: 6, minWidth: 0 },
+  goalSymbol: { width: 38, height: 38, borderRadius: 10, alignItems: "center", justifyContent: "center" },
+  kickerRow: { flexDirection: "row", gap: 8, alignItems: "center", flexWrap: "wrap" },
+  riskBadge: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 2 },
+  headerActions: { flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" },
+  headerButton: { minHeight: 44, borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, paddingHorizontal: 12, justifyContent: "center" },
+  specPane: { padding: 20, gap: 20 },
+  contractBanner: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 11, paddingVertical: 16, paddingHorizontal: 14, flexDirection: "row", alignItems: "center", gap: 11 },
+  contractBannerCopy: { gap: 4, minWidth: 0, flex: 1 },
+  contractTitle: { fontSize: 12, fontWeight: "600" },
   kicker: { fontSize: 12 },
   title: { fontSize: 18, fontWeight: "600", lineHeight: 24 },
-  tabs: { flexDirection: "row", borderBottomWidth: StyleSheet.hairlineWidth, gap: 4 },
+  tabs: { flexDirection: "row", borderBottomWidth: StyleSheet.hairlineWidth, gap: 4, paddingHorizontal: 16 },
   tab: { minHeight: 44, paddingHorizontal: 12, justifyContent: "center", borderBottomWidth: 2 },
   tabText: { fontSize: 13, fontWeight: "500" },
-  pane: { gap: 12 },
+  pane: { gap: 12, padding: 20 },
   sectionTitle: { fontSize: 16, fontWeight: "600", marginTop: 4 },
   body: { fontSize: 13, lineHeight: 20 },
   meta: { fontSize: 12, lineHeight: 18 },

@@ -24,17 +24,17 @@ export function GoalAlignment({ goal, theme, onChanged }: Props) {
     setAnswers(initialAnswers(questionnaire?.questions ?? [], goal.questionnaireAnswers));
     setSavedAnswers(goal.questionnaireAnswers);
   }
-  // Scoped to the Goal's owning Workspace; unowned legacy Goals are rejected server-side.
+  // Scoped to the Goal's owning Project; unowned legacy Goals are rejected server-side.
   const owner = goal.workspaceId;
   const submit = useMutation({
-    mutationFn: () => owner ? questionnaireRpc({ workspaceId: owner, goalId: goal.id, answers }) : Promise.reject(new Error(t("goals.noWorkspaceOwner"))),
+    mutationFn: () => owner ? questionnaireRpc({ workspaceId: owner, goalId: goal.id, answers }) : Promise.reject(new Error(t("goals.noProjectOwner"))),
     onSuccess: () => { setSavedAnswers(answers); onChanged(); }, onError: (error) => toast.error(String(error)),
   });
   const questionnaireRpc = useRpc(goalQuestionnaireRpc);
   const draftRpc = useRpc(goalQuestionnaireDraftRpc);
   const toast = useToast();
   const client = useQueryClient();
-  const saveDraft = useMutation({ mutationFn: () => owner ? draftRpc({ workspaceId: owner, goalId: goal.id, answers }) : Promise.reject(new Error(t("goals.noWorkspaceOwner"))), onError: () => undefined });
+  const saveDraft = useMutation({ mutationFn: () => owner ? draftRpc({ workspaceId: owner, goalId: goal.id, answers }) : Promise.reject(new Error(t("goals.noProjectOwner"))), onError: () => undefined });
   const [draftSavedAt, setDraftSavedAt] = useState<Date | null>(null);
   const [submittedKey, setSubmittedKey] = useState<string | null>(null);
   const submitKey = `${goal.id}:${JSON.stringify(answers)}`;
@@ -108,10 +108,10 @@ export function GoalUnderstandingEditor({ goal, theme, onChanged }: Props) {
   // Scoped to the Goal's owning Workspace; unowned legacy Goals are rejected server-side.
   const owner = goal.workspaceId;
   const save = useMutation({
-    mutationFn: () => owner ? confirm({ workspaceId: owner, goalId: goal.id, spec: draft, restatement: restatement.trim(), assumptions: lines(assumptions) }) : Promise.reject(new Error(t("goals.noWorkspaceOwner"))),
+    mutationFn: () => owner ? confirm({ workspaceId: owner, goalId: goal.id, spec: draft, restatement: restatement.trim(), assumptions: lines(assumptions) }) : Promise.reject(new Error(t("goals.noProjectOwner"))),
     onSuccess: () => { changed(); toast.show(t("goals.understandingConfirmed"), { variant: "success" }); }, onError: (error) => toast.error(String(error)),
   });
-  const rework = useMutation({ mutationFn: () => owner ? action({ workspaceId: owner, goalId: goal.id, action: "request-changes" }) : Promise.reject(new Error(t("goals.noWorkspaceOwner"))), onSuccess: () => { onChanged(); toast.show(t("goals.returnedToQuestionnaire"), { variant: "success" }); }, onError: (error) => toast.error(String(error)) });
+  const rework = useMutation({ mutationFn: () => owner ? action({ workspaceId: owner, goalId: goal.id, action: "request-changes" }) : Promise.reject(new Error(t("goals.noProjectOwner"))), onSuccess: () => { onChanged(); toast.show(t("goals.returnedToQuestionnaire"), { variant: "success" }); }, onError: (error) => toast.error(String(error)) });
   const patch = <K extends keyof GoalSpec>(key: K, value: GoalSpec[K]) => setDraft((current) => ({ ...current, [key]: value }));
   const arrayField = (key: "nonGoals" | "constraints" | "allowedPaths" | "forbiddenPaths" | "requiredEvidence" | "manualApprovalTriggers") => {
     const label = t("goals.onePerLine", { label: t(`goals.${key}`) });

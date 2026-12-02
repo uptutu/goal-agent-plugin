@@ -25,6 +25,8 @@ import { NightlyRunner, localDateKey } from "./server/learning/nightly";
 import { recoverState, type RecoveryDeliveries } from "./server/recovery";
 import { readSource } from "./server/intake/source";
 import { createBootGate } from "./server/boot-gate";
+import { setupSuggestRpc } from "./shared/setup-rpc";
+import { suggestStateDir } from "./server/setup";
 import { runAgentPrompt } from "./server/execution/wait";
 import { DomainError } from "./server/errors";
 import { RsiPolicySchema, RsiOpportunitySchema, rsiOwnerId } from "./shared/rsi-model";
@@ -38,13 +40,14 @@ import { formatMemoryContext, retrieveMemories } from "./server/memory/retrieval
 import { registerRsiApi, type RsiApiServices } from "./server/rsi-api";
 import { createReadOnlyDirectorySnapshot, createReadOnlySnapshot } from "./server/rsi/workspace";
 import { MemoryIngestionService } from "./server/memory/ingestion";
-import { PaseoWorkspaceResolver } from "./server/workspaces/resolver";
-import { WorkspaceRegistry } from "./server/workspaces/registry";
-import { degradedWorkspaceSummary, registerWorkspaceApi, WORKSPACE_RESOLVE_OUTAGE_REASON, type WorkspaceApiServices } from "./server/workspaces/api";
 import { registerMigrationApi, type MigrationApiServices } from "./server/workspaces/migration-api";
 import { requireWorkspaceRecord } from "./server/workspaces/ownership";
 import { workspaceStateKey } from "./server/workspaces/key";
-import { WorkspaceDefaultsSchema, type WorkspaceConfig, type WorkspaceDefaults, type WorkspaceSummary } from "./shared/workspace";
+import { ProjectDefaultsSchema, type ProjectConfig, type ProjectDefaults, type ProjectSummary } from "./shared/project";
+import { PaseoProjectResolver } from "./server/projects/resolver";
+import { ProjectRegistry } from "./server/projects/registry";
+import { degradedProjectSummary, registerProjectApi, PROJECT_RESOLVE_OUTAGE_REASON, type ProjectApiServices } from "./server/projects/api";
+import { migrateToProjectScope } from "./server/projects/migration";
 import { composeHostSettings, hostSettingsRevision, HOST_SETTINGS_COLLECTION, HOST_SETTINGS_ID, mergeOverlay, normalizeOverlay, reconcileOverlay, stableStringify, type HostSettingsOverlay } from "./server/host-settings";
 
 async function runPrompt(paseo: PaseoApi, input: { cwd: string; provider: string; title: string; prompt: string; modeId?: string; signal?: AbortSignal }): Promise<string> {
@@ -66,7 +69,7 @@ async function analyzeWithAgent(paseo: PaseoApi, input: AnalyzeDimensionInput): 
   try {
     text = await runPrompt(paseo, {
       cwd: snapshot.cwd, provider: input.workspace.provider, title: `RSI ${input.dimension} review`, modeId, signal: input.signal,
-      prompt: `Perform a read-only ${input.dimension} review for workspace ${input.workspace.workspaceId}. Read AGENTS.md, LESSONS.md, goals, runs, evidence, ${analysisMode === "git" ? "Git history, " : ""}CI/issues/docs and available metrics. Do not modify files. Return only JSON {summary,opportunities,unavailable}. Each opportunity must include title,summary,evidence:[{kind,ref,summary}],acceptance:[{id,description,kind,command}],paths,risk,confidence,value,urgency,effort,goalAlignment,dependencies. Return [] when evidence is insufficient. Baseline SHA: ${input.headSha ?? "not applicable"}. Goals: ${JSON.stringify(input.goals.map((goal) => ({ id: goal.id, title: goal.spec?.title, status: goal.status, revision: goal.revision })))}`,
+      prompt: `Perform a read-only ${input.dimension} review for workspace ${input.workspace.scope}. Read AGENTS.md, LESSONS.md, goals, runs, evidence, ${analysisMode === "git" ? "Git history, " : ""}CI/issues/docs and available metrics. Do not modify files. Return only JSON {summary,opportunities,unavailable}. Each opportunity must include title,summary,evidence:[{kind,ref,summary}],acceptance:[{id,description,kind,command}],paths,risk,confidence,value,urgency,effort,goalAlignment,dependencies. Return [] when evidence is insufficient. Baseline SHA: ${input.headSha ?? "not applicable"}. Goals: ${JSON.stringify(input.goals.map((goal) => ({ id: goal.id, title: goal.spec?.title, status: goal.status, revision: goal.revision })))}`,
     });
     await snapshot.assertOriginalUnchanged();
   } finally {
@@ -80,9 +83,9 @@ async function analyzeWithAgent(paseo: PaseoApi, input: AnalyzeDimensionInput): 
   for (const raw of Array.isArray(parsed.opportunities) ? parsed.opportunities : []) {
     if (!raw || typeof raw !== "object") continue;
     const value = raw as Record<string, unknown>;
-    const fingerprint = createHash("sha256").update(JSON.stringify([input.workspace.workspaceId, input.dimension, String(value.title ?? ""), value.paths ?? []])).digest("hex");
+    const fingerprint = createHash("sha256").update(JSON.stringify([input.workspace.scope, input.dimension, String(value.title ?? ""), value.paths ?? []])).digest("hex");
     const candidate = RsiOpportunitySchema.safeParse({
-      schemaVersion: 1, id: `opportunity_${randomUUID()}`, workspaceId: input.workspace.workspaceId, dimension: input.dimension, type,
+      schemaVersion: 1, id: `opportunity_${randomUUID()}`, workspaceId: input.workspace.scope, dimension: input.dimension, type,
       title: value.title, summary: value.summary, evidence: value.evidence, acceptance: value.acceptance ?? [], suggestedAcceptance: value.suggestedAcceptance ?? [],
       paths: value.paths ?? [], risk: value.risk ?? "medium", confidence: value.confidence ?? 0.5, value: value.value ?? 0.5,
       urgency: value.urgency ?? 0.5, effort: value.effort ?? 0.5, goalAlignment: value.goalAlignment ?? 0.5,
@@ -106,8 +109,11 @@ export default function contribute(server: PluginServerContext) {
   let store: StateStore | null = null;
   let goals: GoalService | null = null;
   let paseo: PaseoApi | null = null;
-  let workspaceResolver: PaseoWorkspaceResolver | null = null;
-  let workspaceRegistry: WorkspaceRegistry | null = null;
+  let projectResolver: PaseoProjectResolver | null = null;
+  let projectRegistry: ProjectRegistry | null = null;
+  let globalStore: StateStore | undefined;
+  let migrationsReady = false;
+  let migrationFailure: string | null = null;
 
   /**
    * Host settings overlay written by the Host settings form; see `server/host-settings.ts` for the
@@ -120,6 +126,7 @@ export default function contribute(server: PluginServerContext) {
    * subscription reconciles eagerly so a native edit takes effect without waiting for the next read.
    */
   let lastNativeValues: Record<string, unknown> = {};
+
 
   const readOverlay = async (native: Record<string, unknown>): Promise<HostSettingsOverlay> =>
     normalizeOverlay(store ? await store.read(HOST_SETTINGS_COLLECTION, HOST_SETTINGS_ID) : null, native);
@@ -139,7 +146,7 @@ export default function contribute(server: PluginServerContext) {
     const { overlay, changed } = reconcileOverlay(stored, native);
     if (changed && store) await store.write(HOST_SETTINGS_COLLECTION, HOST_SETTINGS_ID, overlay);
     const values = composeHostSettings(native, overlay);
-    values.workspaceDefaults = WorkspaceDefaultsSchema.parse(values.workspaceDefaults ?? {});
+    values.workspaceDefaults = ProjectDefaultsSchema.parse(values.workspaceDefaults ?? {});
     return { native, overlay, values };
   };
 
@@ -149,10 +156,10 @@ export default function contribute(server: PluginServerContext) {
    */
   const requireHostSettings = async (): Promise<Record<string, unknown>> => (await loadHostSettings()).values;
 
-  /** Host defaults for newly bound Workspaces, read through the reconciled Host settings. */
-  const hostWorkspaceDefaults = async (fallback: unknown): Promise<WorkspaceDefaults> => {
+  /** Host defaults for newly bound Projects, read through the reconciled Host settings. */
+  const hostProjectDefaults = async (fallback: unknown): Promise<ProjectDefaults> => {
     const { overlay } = await loadHostSettings();
-    return WorkspaceDefaultsSchema.parse(overlay.values.workspaceDefaults ?? fallback ?? {});
+    return ProjectDefaultsSchema.parse(overlay.values.workspaceDefaults ?? fallback ?? {});
   };
 
   let settingsSubscribed = false;
@@ -161,61 +168,87 @@ export default function contribute(server: PluginServerContext) {
     // Reconciliation also runs on every Host settings read, so a host that does not deliver
     // settings events still converges — the subscription only makes it immediate.
     if (typeof settings.subscribe !== "function") return;
-    const unsubscribe = settings.subscribe(async (state) => {
-      if (state.status !== "ready") return;
-      const native = state.values as Record<string, unknown>;
-      const previous = lastNativeValues;
-      lastNativeValues = native;
-      if (!store || stableStringify(previous) === stableStringify(native)) return;
-      const stored = await readOverlay(native);
-      const { overlay, changed } = reconcileOverlay(stored, native);
-      if (changed) await store.write(HOST_SETTINGS_COLLECTION, HOST_SETTINGS_ID, overlay);
+    const unsubscribe = settings.subscribe((state) => {
+      // The listener runs on the daemon's event, not on a request. Returning the promise lets a
+      // host that awaits its listeners observe the reconciliation; the trailing catch keeps a
+      // rejected write from becoming an unhandled rejection when the host does not await.
+      return (async () => {
+        if (state.status !== "ready") return;
+        const native = state.values as Record<string, unknown>;
+        const previous = lastNativeValues;
+        lastNativeValues = native;
+        if (!store || stableStringify(previous) === stableStringify(native)) return;
+        const stored = await readOverlay(native);
+        const { overlay, changed } = reconcileOverlay(stored, native);
+        if (changed) await store.write(HOST_SETTINGS_COLLECTION, HOST_SETTINGS_ID, overlay);
+      })().catch((error) => {
+        console.error("Failed to reconcile the Host settings overlay", error);
+      });
     });
     settingsSubscribed = true;
     settingsUnsubscribe = unsubscribe;
   };
 
   const requireState = (): { store: StateStore; goals: GoalService } => {
-    // `stateDir` is the only required Host setting: project identity is the Paseo Workspace, so
+    // `stateDir` is the only required Host setting: project identity is the Paseo Project, so
     // there is no repository path to configure here.
     if (!store || !goals) throw new DomainError("STATE_DIR_REQUIRED", "Configure stateDir in plugin settings");
     return { store, goals };
   };
 
   /**
-   * Loads the persisted Workspace binding for a scoped Goal RPC. Unknown (never-bound) Workspace
-   * IDs fail as NOT_FOUND; resolution through Paseo is not required here because binding already
-   * validated the Workspace through `WorkspaceRegistry.select`.
+   * Loads the persisted Project binding for a scoped Goal RPC. An unknown (never-bound) scope
+   * fails as NOT_FOUND; resolution through the host is not required here because binding already
+   * validated the Project through `ProjectRegistry.select`.
    */
-  const requireWorkspaceConfig = async (workspaceId: string): Promise<WorkspaceConfig> => {
-    const config = workspaceRegistry ? await workspaceRegistry.get(workspaceId) : null;
-    if (!config) throw new DomainError("NOT_FOUND", `Unknown workspace: ${workspaceId}`);
+  const requireProjectConfig = async (scope: string): Promise<ProjectConfig> => {
+    const config = projectRegistry ? await projectRegistry.get(scope) : null;
+    if (!config) throw new DomainError("NOT_FOUND", `Unknown project: ${scope}`);
     return config;
   };
 
   /**
    * Gate for new work (controller ruling): no new Goals, scans, or execution start on a paused
-   * Workspace, on a non-active (archived/missing/inaccessible) Workspace, or while Paseo is
-   * unreachable — those Workspaces stay read-only for history. Existing Goal mutations on paused
-   * Workspaces remain available for stop/recovery and do not go through this gate.
+   * Project, on a Project whose configuration is in conflict, on a non-active
+   * (archived/missing/inaccessible) Project, or while the host is unreachable — those Projects stay
+   * read-only for history. Existing Goal mutations on paused Projects remain available for
+   * stop/recovery and do not go through this gate.
    */
-  const requireActiveWorkspace = async (workspaceId: string): Promise<WorkspaceConfig> => {
-    const config = await requireWorkspaceConfig(workspaceId);
-    if (config.paused) throw new DomainError("INVALID_INPUT", `Workspace is paused and cannot start new work: ${workspaceId}`);
-    const resolved = workspaceResolver ? await workspaceResolver.resolve(workspaceId).catch(() => null) : null;
+  const requireActiveProject = async (scope: string): Promise<ProjectConfig> => {
+    requireMigrationsReady();
+    const config = await requireProjectConfig(scope);
+    if (config.paused) throw new DomainError("INVALID_INPUT", `Project is paused and cannot start new work: ${scope}`);
+    if (config.conflictReason) throw new DomainError("INVALID_INPUT", `Project configuration conflict blocks new work: ${config.conflictReason}`);
+    const resolved = projectResolver ? await projectResolver.resolve(scope).catch(() => null) : null;
     if (!resolved || resolved.summary.status !== "active") {
-      throw new DomainError("INVALID_INPUT", `Workspace is not active (${resolved?.summary.status ?? "unreachable"}): ${workspaceId}`);
+      throw new DomainError("INVALID_INPUT", `Project is not active (${resolved?.summary.status ?? "unreachable"}): ${scope}`);
     }
-    return config;
+    if (resolved.repoPath !== config.repoPath) {
+      throw new DomainError("INVALID_INPUT", `Project directory changed since it was bound: ${scope}`);
+    }
+    return { ...config, kind: resolved.projectKind };
   };
 
-  let workspaceApiServices: WorkspaceApiServices | null = null;
+  function requireMigrationsReady(): void {
+    if (!migrationsReady) throw new DomainError("INVALID_INPUT", `Project migration must finish before starting new work: ${migrationFailure ?? "initialization pending"}`);
+  }
+
+  let projectApiServices: ProjectApiServices | null = null;
   let rsiApiServices: RsiApiServices | null = null;
   let migrationApiServices: MigrationApiServices | null = null;
   let disposed = false;
-  const workspaceBoot = createBootGate(prepareWorkspaceRuntime);
-  const runtimeBoot = createBootGate(prepareRuntime);
-  const schedulerBoot = createBootGate(startScheduler);
+  // A boot that ends without its services — a fresh install without a state directory — is not an
+  // initialization. The next call has to boot again, so the plugin recovers on its own once the
+  // operator sets the state directory, instead of staying broken until a reload.
+  const workspaceBoot = createBootGate(prepareWorkspaceRuntime, { isReady: (result) => result !== undefined });
+  const runtimeBoot = createBootGate(prepareRuntime, { isReady: (result) => result !== undefined });
+  const schedulerBoot = createBootGate(startScheduler, { isReady: (result) => result !== undefined });
+  // Overlapping gate generations can both reach "ready": a stale attempt awaited a not-yet-ready
+  // dependency, was dropped, and a newer attempt raced it. Building or starting twice would leak
+  // the first scheduler's interval, so the build and the start are keyed to what produced them.
+  let runtimeBuiltFor: { host: Record<string, unknown>; store: StateStore; globalStore?: StateStore } | null = null;
+  let liveScheduler: Scheduler | null = null;
+  let startedScheduler: Scheduler | null = null;
   const prepareWorkspace = async (context: PluginHandlerContext): Promise<void> => {
     paseo ??= context.paseo;
     workspaceBoot.attach();
@@ -224,11 +257,13 @@ export default function contribute(server: PluginServerContext) {
   };
   const prepareRsi = async (context: PluginHandlerContext): Promise<void> => {
     await prepareWorkspace(context);
+    if (store) requireMigrationsReady();
     runtimeBoot.attach();
     await runtimeBoot.done();
   };
   const gated = async (context: PluginHandlerContext): Promise<void> => {
     await prepareWorkspace(context);
+    schedulerBoot.attach();
     await schedulerBoot.done();
   };
 
@@ -241,10 +276,10 @@ export default function contribute(server: PluginServerContext) {
 
   // Paseo discovers RPCs when the plugin contributes. The first call supplies the SDK context.
   // Workspace and migration RPCs can run as soon as their store is ready.
-  const workspaceServices = resolveServices(() => workspaceApiServices, prepareWorkspace);
-  registerWorkspaceApi(server, workspaceServices, async (context) => {
-    const current = workspaceApiServices;
-    if (!current) return workspaceServices(context);
+  const projectServices = resolveServices(() => projectApiServices, prepareWorkspace);
+  registerProjectApi(server, projectServices, async (context) => {
+    const current = projectApiServices;
+    if (!current) return projectServices(context);
     // The picker can read the existing registry during a reboot and still trigger a startup retry.
     void prepareWorkspace(context).catch(() => {});
     return current;
@@ -252,24 +287,28 @@ export default function contribute(server: PluginServerContext) {
   registerMigrationApi(server, resolveServices(() => migrationApiServices, prepareWorkspace));
   registerRsiApi(server, resolveServices(() => rsiApiServices, prepareRsi));
 
+  // The first-run form needs a concrete, writable state directory. The plugin never uses it until
+  // the operator confirms it.
+  server.handle(setupSuggestRpc, async () => ({ stateDir: suggestStateDir() }));
+
   server.handle(goalSnapshotRpc, async (input, context) => {
     await gated(context);
     const state = await settings.read();
     const dir = state.status === "ready" ? resolveStateDir(String(state.values.stateDir)) : resolveStateDir();
-    // Phase 4: every snapshot is Workspace-scoped. The summary is display metadata only — a Paseo
-    // outage must never block reading locally stored Workspace history, so a failed resolve
-    // degrades to the persisted binding (or null) rather than failing the read.
-    const workspace = await workspaceSummaryFor(input.workspaceId);
-    // RSI policy is Workspace-owned (the deprecated Host-level `rsiPolicy` is no longer read), so
-    // the snapshot echoes the selected Workspace's own policy. An unbound Workspace has none yet,
-    // and `readSnapshot` falls back to the schema default.
-    const config = workspaceRegistry ? await workspaceRegistry.get(input.workspaceId) : null;
+    // Every snapshot is Project-scoped. The summary is display metadata only — a host outage must
+    // never block reading locally stored history, so a failed resolve degrades to the persisted
+    // binding (or null) rather than failing the read.
+    const project = await projectSummaryFor(input.workspaceId);
+    // RSI policy is Project-owned (the deprecated Host-level `rsiPolicy` is no longer read), so the
+    // snapshot echoes the selected Project's own policy. An unbound Project has none yet, and
+    // `readSnapshot` falls back to the schema default.
+    const config = projectRegistry ? await projectRegistry.get(input.workspaceId) : null;
     return readSnapshot({
       stateDir: dir,
       globalMemoryDir: state.status === "ready" ? String(state.values.globalMemoryDir ?? "") || undefined : undefined,
       rsiPolicy: config?.rsiPolicy,
       workspaceId: input.workspaceId,
-      workspace,
+      project,
     });
   });
 
@@ -279,18 +318,25 @@ export default function contribute(server: PluginServerContext) {
   });
 
   /**
-   * Read-only Workspace summary for the snapshot echo: resolver summary with the persisted
-   * config's `configured`/`paused` overlay, degraded to the persisted binding when Paseo is
-   * unreachable so scoped history stays readable during an outage.
+   * Read-only Project summary for the snapshot echo: resolver summary with the persisted config's
+   * `configured`/`paused` overlay, degraded to the persisted binding when the host is unreachable so
+   * scoped history stays readable during an outage.
    */
-  const workspaceSummaryFor = async (workspaceId: string): Promise<WorkspaceSummary | null> => {
-    if (!workspaceResolver || !workspaceRegistry) return null;
-    const config = await workspaceRegistry.get(workspaceId);
+  const projectSummaryFor = async (scope: string): Promise<ProjectSummary | null> => {
+    if (!projectResolver || !projectRegistry) return null;
+    const config = await projectRegistry.get(scope);
     try {
-      const resolved = await workspaceResolver.resolve(workspaceId);
-      return config ? { ...resolved.summary, configured: true, paused: config.paused } : resolved.summary;
+      const resolved = await projectResolver.resolve(scope);
+      if (!config) return resolved.summary;
+      return {
+        ...resolved.summary,
+        configured: true,
+        paused: config.paused || config.conflictReason !== null,
+        available: migrationsReady && resolved.summary.available && config.conflictReason === null,
+        unavailableReason: migrationFailure ?? config.conflictReason ?? resolved.summary.unavailableReason,
+      };
     } catch {
-      return config ? degradedWorkspaceSummary(config, WORKSPACE_RESOLVE_OUTAGE_REASON) : null;
+      return config ? degradedProjectSummary(config, PROJECT_RESOLVE_OUTAGE_REASON) : null;
     }
   };
 
@@ -338,8 +384,8 @@ export default function contribute(server: PluginServerContext) {
     // Creation targets a bound, active, unpaused Workspace (controller ruling); the config also
     // supplies the resolved directory for source intake. Paused/non-active Workspaces are
     // read-only for history and can never start new Goals.
-    const workspace = await requireActiveWorkspace(input.workspaceId);
-    const source = input.source && input.source.kind !== "manual" ? await readSource(input.source, (argv) => runGitHub(argv, workspace.repoPath).then((result) => { if (result.exitCode !== 0) throw new Error(result.stderr); return result.stdout; })) : null;
+    const project = await requireActiveProject(input.workspaceId);
+    const source = input.source && input.source.kind !== "manual" ? await readSource(input.source, (argv) => runGitHub(argv, project.repoPath).then((result) => { if (result.exitCode !== 0) throw new Error(result.stderr); return result.stdout; })) : null;
     const goal = await service.create({ workspaceId: input.workspaceId, source: input.source, rawInput: source ? `${input.rawInput}\n\nSource: ${source.title}\n${source.url ?? ""}\n${source.text}`.trim() : input.rawInput });
     void clarify(goal);
     return goal;
@@ -347,7 +393,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(goalAnswerRpc, async (input) => {
     const { store: state, goals: service } = requireState();
     await requireWorkspaceRecord(state, "goals", input.goalId, input.workspaceId);
-    await requireActiveWorkspace(input.workspaceId);
+    await requireActiveProject(input.workspaceId);
     const goal = await service.answerClarification(input.goalId, input.answer);
     await clarify(goal);
     return goal;
@@ -355,7 +401,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(goalQuestionnaireRpc, async (input) => {
     const { store: state, goals: service } = requireState();
     await requireWorkspaceRecord(state, "goals", input.goalId, input.workspaceId);
-    await requireActiveWorkspace(input.workspaceId);
+    await requireActiveProject(input.workspaceId);
     const goal = await service.get(input.goalId);
     if (!goal.questionnaire) throw new DomainError("INVALID_TRANSITION", "Questionnaire is not ready");
     validateQuestionnaireAnswers(goal.questionnaire, input.answers);
@@ -391,7 +437,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(riskApprovalRpc, async (input) => {
     const { store: state, goals: service } = requireState();
     await requireWorkspaceRecord(state, "goals", input.goalId, input.workspaceId);
-    if (input.decision === "approve") await requireActiveWorkspace(input.workspaceId);
+    if (input.decision === "approve") await requireActiveProject(input.workspaceId);
     const goal = await service.approveRisk(input.goalId, input.decision, input.reason);
     if (goal.status === "clarifying" && goal.questionnaire && goal.questionnaireAnswers.length) await clarify(goal, goal.questionnaireAnswers);
     else if (goal.status === "clarifying") void clarify(goal);
@@ -401,7 +447,7 @@ export default function contribute(server: PluginServerContext) {
   async function clarify(initial: GoalRecord, answers?: GoalRecord["questionnaireAnswers"]): Promise<boolean> {
     if (!store) return false;
     // Legacy ownerless Goals and observe-mode Workspaces never launch clarification Agents.
-    const bound = initial.workspaceId && workspaceRegistry ? await workspaceRegistry.get(initial.workspaceId) : null;
+    const bound = initial.workspaceId && projectRegistry ? await projectRegistry.get(initial.workspaceId) : null;
     if (!bound || bound.automationMode === "observe") return false;
     const requestId = randomUUID();
     const phase = answers ? "understanding" as const : "generating" as const;
@@ -409,7 +455,7 @@ export default function contribute(server: PluginServerContext) {
     if (!claimed) return false;
     // Clarification launches an Agent, so prove the Workspace is still active/unpaused immediately
     // before creation. This second check covers a pause/archive that raced the handler's gate.
-    const config = await requireActiveWorkspace(initial.workspaceId!).catch(() => null);
+    const config = await requireActiveProject(initial.workspaceId!).catch(() => null);
     if (!config || config.automationMode === "observe") {
       const current = await store.read<GoalRecord>("goals", initial.id);
       if (current?.clarificationRequestId === requestId) {
@@ -465,6 +511,8 @@ export default function contribute(server: PluginServerContext) {
 
   async function prepareWorkspaceRuntime() {
     if (!paseo || disposed) return;
+    migrationsReady = false;
+    migrationFailure = null;
     const state = await settings.read();
     if (state.status !== "ready") return;
     // A settings save re-runs boot(): tear down the previous boot's Scheduler first, or it keeps
@@ -482,34 +530,41 @@ export default function contribute(server: PluginServerContext) {
     // overlay applied, so a Host save takes effect on the next boot without rewriting the
     // deprecated top-level single-project policy.
     const host = await requireHostSettings();
-    workspaceResolver = new PaseoWorkspaceResolver({ paseo: paseo!, defaultBranch: String(host.defaultBranch || "main") });
-    workspaceRegistry = new WorkspaceRegistry({ store, resolver: workspaceResolver, defaults: await hostWorkspaceDefaults(state.values.workspaceDefaults) });
-    // Workspace migration runs on every boot: it is idempotent, backs the state directory up only
-    // when something actually changes, and never guesses an ambiguous owner. A failure (most often
-    // an unreachable Paseo) must not wedge boot — the records stay legacy and read-only, and the
-    // migration status RPC still reports the last journal.
+    const globalMemoryDir = String(host.globalMemoryDir ?? "").trim();
+    globalStore = globalMemoryDir ? new StateStore(globalMemoryDir) : undefined;
+    projectResolver = new PaseoProjectResolver({ paseo: paseo!, defaultBranch: String(host.defaultBranch || "main") });
+    projectRegistry = new ProjectRegistry({ store, resolver: projectResolver, defaults: await hostProjectDefaults(state.values.workspaceDefaults) });
+    // Legacy records are first mapped to their host Project. The Project-scope pass then re-owns
+    // Workspace-era records, including any owner fields materialized by legacy backfill.
+    let migrationAction = "migration.workspace";
     try {
       await migrateWorkspaceState({ store, paseo: paseo!, root });
+      migrationAction = "migration.project-scope";
+      await migrateToProjectScope({ store, globalStore, paseo: paseo!, root, defaultBranch: String(host.defaultBranch || "main") });
+      migrationsReady = true;
     } catch (error) {
-      await store.appendEvent({ schemaVersion: 1, id: randomUUID(), at: new Date().toISOString(), actor: "system", action: "migration.workspace", result: "failed", details: { reason: String(error) } });
+      migrationFailure = `Project migration failed: ${String(error)}`;
+      await store.appendEvent({ schemaVersion: 1, id: randomUUID(), at: new Date().toISOString(), actor: "system", action: migrationAction, result: "failed", details: { reason: String(error) } }).catch((auditError) => {
+        console.error("Failed to audit Project migration failure", auditError);
+      });
     }
-    workspaceApiServices = { registry: workspaceRegistry, resolver: workspaceResolver };
-    migrationApiServices = { store, registry: workspaceRegistry };
-    return { host, store };
+    projectApiServices = { registry: projectRegistry, resolver: projectResolver };
+    migrationApiServices = { store, registry: projectRegistry };
+    return { host, store, globalStore };
   }
 
   async function prepareRuntime(): Promise<Scheduler | undefined> {
     const runtime = await workspaceBoot.done();
-    if (!runtime || disposed) return;
-    const { host, store } = runtime;
+    if (!runtime || disposed || !migrationsReady) return;
+    const { host, store, globalStore } = runtime;
     // Phase 4: the legacy single-project runtime is gone. Host-level `projectId`/`repoPath` are no
     // longer identity inputs and the `projects` collection is never written — it is read *only* by
     // the Workspace migration above, which needs each legacy owner's `repoPath` to match it against
     // a Paseo Workspace. Existing records therefore stay on disk untouched.
-    const workspaceDefaults = WorkspaceDefaultsSchema.parse(host.workspaceDefaults ?? {});
+    const workspaceDefaults = ProjectDefaultsSchema.parse(host.workspaceDefaults ?? {});
     const hostTrustedCommands = (host.trustedVerificationCommands as string[][] | undefined) ?? [];
-    const globalMemoryDir = String(host.globalMemoryDir ?? "");
-    const memoryStore = new MemoryStore({ projectStore: store, globalStore: globalMemoryDir ? new StateStore(globalMemoryDir) : undefined });
+    if (runtimeBuiltFor === runtime && liveScheduler) return liveScheduler;
+    const memoryStore = new MemoryStore({ projectStore: store, globalStore });
     const memoryIngestion = new MemoryIngestionService({ store, memoryStore });
     const executor = new PaseoExecutor({ paseo: paseo!, memoryContext: async (workspaceId) => {
       // Memory retrieval is Workspace-scoped: a run only sees its own Workspace's project
@@ -524,10 +579,10 @@ export default function contribute(server: PluginServerContext) {
     } });
     const verifier = new Verifier({ isCommandAllowed: (argv) => (hostTrustedCommands).some((allowed) => JSON.stringify(allowed) === JSON.stringify(argv)) });
     const reviewer = async ({ cwd, run }: { goal: GoalRecord; run: WorkflowRun; cwd: string }) => {
-      const workspace = run.ownerWorkspaceId && workspaceRegistry ? await workspaceRegistry.get(run.ownerWorkspaceId) : null;
+      const project = run.ownerWorkspaceId && projectRegistry ? await projectRegistry.get(run.ownerWorkspaceId) : null;
       // The run's own Workspace decides the provider; Host defaults cover a pre-migration run whose
       // owner was never recorded. The legacy single-project provider is no longer consulted.
-      const provider = workspace?.provider ?? workspaceDefaults.provider;
+      const provider = project?.provider ?? workspaceDefaults.provider;
       return runPrompt(paseo!, { cwd, provider, title: "Independent goal review", prompt: `Independently review the current diff against the confirmed goal and acceptance. Read project rules. Do not modify code. Return PASS, FAIL or BLOCKED followed by evidence.` });
     };
     // Delivery clients are built per Workspace so git/gh commands run in the Workspace's own
@@ -536,23 +591,23 @@ export default function contribute(server: PluginServerContext) {
     // wrong repository.
     const gitFor = (repo: string) => new GitDelivery({ cwd: repo });
     const githubFor = (repo: string) => new GitHubDelivery({ command: (argv, options) => runGitHub(argv, repo, options) });
-    const pipelineFor = (workspace: WorkspaceConfig) => new WorkflowPipeline({ store: store!, executor, verifier, git: gitFor(workspace.repoPath), github: githubFor(workspace.repoPath), reviewer });
+    const pipelineFor = (workspace: ProjectConfig) => new WorkflowPipeline({ store: store!, executor, verifier, git: gitFor(workspace.repoPath), github: githubFor(workspace.repoPath), reviewer });
     const deliveriesFor = async (goalId: string): Promise<RecoveryDeliveries> => {
       const goal = await store!.read<GoalRecord>("goals", goalId);
       const ownerId = goal?.workspaceId;
-      const workspace = ownerId && workspaceRegistry ? await workspaceRegistry.get(ownerId) : null;
-      if (!workspace) throw new DomainError("NOT_FOUND", `No workspace binding for goal ${goalId}`);
-      return { git: gitFor(workspace.repoPath), github: githubFor(workspace.repoPath) };
+      const project = ownerId && projectRegistry ? await projectRegistry.get(ownerId) : null;
+      if (!project) throw new DomainError("NOT_FOUND", `No project binding for goal ${goalId}`);
+      return { git: gitFor(project.repoPath), github: githubFor(project.repoPath) };
     };
     await recoverState({ store, deliveries: deliveriesFor, now: () => new Date().toISOString() });
     const opportunities = new OpportunityService({ store });
     const analysis = new AnalysisEngine({ analyzeDimension: (input) => analyzeWithAgent(paseo!, input) });
-    const headShaFor = (workspace: WorkspaceConfig) => async () => {
+    const headShaFor = (workspace: ProjectConfig) => async () => {
       const result = await runCommand(["git", "rev-parse", workspace.baseBranch], { cwd: workspace.repoPath });
       if (result.exitCode !== 0) throw new DomainError("EFFECT_UNKNOWN", result.stderr || "Could not read baseline SHA");
       return result.stdout.trim();
     };
-    const rsiServiceFor = (workspace: WorkspaceConfig, analysisMode: "git" | "directory") => new ProjectRsiService({
+    const rsiServiceFor = (workspace: ProjectConfig, analysisMode: "git" | "directory") => new ProjectRsiService({
       store: store!, goals: goals!, analysis, opportunities,
       policy: () => workspace.rsiPolicy,
       trustedCommands: hostTrustedCommands,
@@ -572,8 +627,8 @@ export default function contribute(server: PluginServerContext) {
       headSha: async () => scanOnly("Baseline SHA"),
     });
     const coordinator = new RsiScanCoordinator({ store });
-    const runScan = async (workspace: WorkspaceConfig, trigger: "incremental" | "weekly" | "daily-security" | "manual") => {
-      const resolved = await workspaceResolver!.resolve(workspace.workspaceId);
+    const runScan = async (workspace: ProjectConfig, trigger: "incremental" | "weekly" | "daily-security" | "manual") => {
+      const resolved = await projectResolver!.resolve(workspace.scope);
       const analysisMode = resolved.projectKind === "non_git" ? "directory" : "git";
       return coordinator.run(workspace, async () => rsiServiceFor(workspace, analysisMode).scan(workspace, trigger, await goals!.list()));
     };
@@ -584,20 +639,20 @@ export default function contribute(server: PluginServerContext) {
       // Manual scan-now runs against the selected Workspace's own binding; the legacy
       // single-project adapter is gone. Paused/non-active Workspaces are rejected by the same
       // gate as Goal creation (scans can auto-execute low-risk opportunities).
-      scanNow: async (workspaceId, trigger) => runScan(await requireActiveWorkspace(workspaceId), trigger),
-      requireActiveWorkspace,
+      scanNow: async (scope, trigger) => runScan(await requireActiveProject(scope), trigger),
+      requireActiveProject,
       // Approving an opportunity creates and confirms a Goal, so it passes the same gate as
       // `goal.create` — keyed on the opportunity's own Workspace owner, not the request scope, so
       // an owner-less legacy record can never start work either.
       executeOpportunity: async (opportunity) => {
         const owner = rsiOwnerId(opportunity);
         if (!owner) throw new DomainError("INVALID_INPUT", `Opportunity ${opportunity.id} has no workspace owner`);
-        await requireActiveWorkspace(owner);
+        await requireActiveProject(owner);
         return rsiOps.executeOpportunity(opportunity, "paseo-client");
       },
       captureCorrection: async (input) => {
-        const workspace = await requireWorkspaceConfig(input.workspaceId);
-        return memoryIngestion.captureCorrection({ workspace, text: input.text, goalId: input.goalId });
+        const project = await requireProjectConfig(input.workspaceId);
+        return memoryIngestion.captureCorrection({ workspace: project, text: input.text, goalId: input.goalId });
       },
     };
     const nightly = new NightlyRunner(store, async ({ dateKey, events }) => ({
@@ -605,9 +660,9 @@ export default function contribute(server: PluginServerContext) {
       dream: "Review failures and repeated corrections before adding more automation.",
       candidates: [], doneRight: events.filter((event) => event.result === "ok").slice(-5).map((event) => `${event.action}: ${event.goalId ?? "project"}`),
     }));
-    return new Scheduler({ store, services: {
+    const scheduler = new Scheduler({ store, services: {
       run: async (workspaceId, goal) => {
-        const workspace = await requireWorkspaceConfig(workspaceId);
+        const workspace = await requireProjectConfig(workspaceId);
         const pipeline = pipelineFor(workspace);
         const result = goal.status === "pr-open" || goal.status === "reviewing" ? await pipeline.resumePr(workspace, goal) : goal.status === "running" ? await pipeline.resumeExisting(workspace, goal) : await pipeline.run(workspace, goal);
         if (result.runId) await memoryIngestion.captureRun({ workspace, goal, runId: result.runId });
@@ -615,31 +670,31 @@ export default function contribute(server: PluginServerContext) {
         if (currentGoal) await rsiOps.reconcileGoal(goal.id, currentGoal.status);
         if (result.status === "merged") {
           const merged = await store!.read<GoalRecord>("goals", goal.id);
-          if (merged?.mergedAt) await coordinator.onMerged(workspace.workspaceId, merged.mergedAt, workspace.rsiCooldownMinutes);
+          if (merged?.mergedAt) await coordinator.onMerged(workspace.scope, merged.mergedAt, workspace.rsiCooldownMinutes);
         }
       },
       scan: async (workspaceId) => {
-        const workspace = await requireWorkspaceConfig(workspaceId);
+        const workspace = await requireProjectConfig(workspaceId);
         const instant = new Date().toISOString();
         // Filename keys derived from Workspace IDs are always `workspaceStateKey` digests;
         // raw IDs stay inside record fields for domain identity and exact matching.
-        const key = workspaceStateKey(workspace.workspaceId);
+        const key = workspaceStateKey(workspace.scope);
         const schedule = (await store!.read<{ lastDeepReviewAt?: string }>("rsi-schedule", key)) ?? {};
         const deepDue = !schedule.lastDeepReviewAt || Date.parse(instant) - Date.parse(schedule.lastDeepReviewAt) >= Number(host.deepReviewIntervalDays ?? 7) * 86_400_000;
         const result = await runScan(workspace, deepDue ? "weekly" : "incremental");
         if (deepDue && result.status === "completed") await store!.write("rsi-schedule", key, { ...schedule, lastDeepReviewAt: instant });
       },
       nightly: async (workspaceId) => {
-        const workspace = await requireWorkspaceConfig(workspaceId);
+        const workspace = await requireProjectConfig(workspaceId);
         const now = new Date();
         const key = localDateKey(now.toISOString(), workspace.timezone);
         const time = new Intl.DateTimeFormat("en-GB", { timeZone: workspace.timezone, hour: "2-digit", minute: "2-digit", hour12: false }).format(now);
         if (time >= workspace.nightlyTime) await nightly.run(workspace, key);
       },
       maintenance: async (workspaceId) => {
-        const workspace = await requireWorkspaceConfig(workspaceId);
+        const workspace = await requireProjectConfig(workspaceId);
         const instant = new Date().toISOString();
-        const key = workspaceStateKey(workspace.workspaceId);
+        const key = workspaceStateKey(workspace.scope);
         const schedule = (await store!.read<{ lastSecurityScan?: string }>("rsi-schedule", key)) ?? {};
         const dateKey = localDateKey(instant, workspace.timezone);
         if (host.dailySecurityScan && schedule.lastSecurityScan !== dateKey) {
@@ -648,37 +703,43 @@ export default function contribute(server: PluginServerContext) {
         }
         await maintenanceScheduler.tick(workspace, instant);
       },
-    }, isWorkspaceAvailable: async (workspaceId) => {
-      if (!workspaceResolver) return false;
+    }, isWorkspaceAvailable: async (scope) => {
       try {
-        return (await workspaceResolver.resolve(workspaceId)).summary.available;
+        await requireActiveProject(scope);
+        return true;
       } catch {
         return false;
       }
-    }, isWorkspaceExecutable: async (workspaceId) => {
-      if (!workspaceResolver) return false;
+    }, isWorkspaceExecutable: async (scope) => {
       try {
-        const resolved = await workspaceResolver.resolve(workspaceId);
-        // Non-Git Workspaces still allow read-only analysis, but can never create an execution
-        // Worktree. Archived/missing/inaccessible Workspaces are unavailable to both paths.
-        return resolved.summary.available && resolved.projectKind === "git";
+        const project = await requireActiveProject(scope);
+        // Non-Git Projects still allow read-only analysis, but can never create an execution
+        // Worktree. Archived/missing/inaccessible Projects are unavailable to both paths.
+        return project.kind === "git";
       } catch {
         return false;
       }
     } });
+    runtimeBuiltFor = runtime;
+    liveScheduler = scheduler;
+    return scheduler;
   }
 
-  async function startScheduler(): Promise<void> {
+  async function startScheduler(): Promise<Scheduler | undefined> {
     runtimeBoot.attach();
     const scheduler = await runtimeBoot.done();
     if (!scheduler || disposed) return;
+    if (startedScheduler === scheduler) return scheduler;
+    startedScheduler = scheduler;
     cleanup = () => scheduler.stop();
     try {
       await scheduler.start();
     } catch (error) {
       await scheduler.stop();
+      if (startedScheduler === scheduler) startedScheduler = null;
       throw error;
     }
+    return scheduler;
   }
 
   server.addHook("agent.turn.before", async (_input, context) => {

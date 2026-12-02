@@ -2,20 +2,22 @@ import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 import { ClarificationAnswerSchema, ClarificationMessageSchema, ClarificationQuestionnaireSchema, GoalUnderstandingSchema } from "./model";
 import { MaintenanceRunSchema, MemoryRecordSchema, PolicySuggestionSchema, RsiOpportunitySchema, RsiPolicySchema, RsiReportSchema, SkillProposalSchema } from "./rsi-model";
-import { WorkspaceIdSchema, WorkspaceSummarySchema } from "./workspace";
+import { ProjectScopeSchema, ProjectSummarySchema } from "./project";
+import { WorkspaceIdSchema } from "./workspace";
 
 // Read-only snapshot of the goal-agent state that lives beside the daemon home.
 // U1 keeps the surface deliberately small: list, inspect, and loop health.
 // Approve/build RPCs come later, because they need the session principal (D5).
 //
-// Phase 4 final contract: every snapshot is Workspace-scoped. `workspaceId` is required on the
-// input and the Phase 1 unscoped "legacy global read" is gone — reading every Workspace's records
-// at once was the dual-read transition, not a supported mode.
+// Every snapshot is Project-scoped. `workspaceId` is required on the input and carries a **Project
+// scope** (`project:v1:<project id>`): the management boundary is a Paseo Project, so one snapshot
+// covers every Workspace and session that belongs to it. The unscoped "legacy global read" is
+// gone — reading every scope's records at once was the dual-read transition, not a supported mode.
 
 /**
- * Workspace ownership on a snapshot row. Still optional on the *rows*: a pre-migration record the
- * Workspace migration has not mapped carries no owner, and such a record must stay parseable so it
- * remains readable through the migration journal.
+ * Scope ownership on a snapshot row. Still optional on the *rows*: a pre-migration record the
+ * migration has not mapped carries no owner, and such a record must stay parseable so it remains
+ * readable through the migration journal.
  */
 const workspaceIdField = WorkspaceIdSchema.optional();
 
@@ -157,15 +159,15 @@ export const NightlyReportRowSchema = z.object({
 
 export const goalSnapshotRpc = defineRpc({
   name: "goal-agent.snapshot",
-  // Phase 4: `workspaceId` is required. There is no unscoped snapshot.
-  input: z.object({ workspaceId: WorkspaceIdSchema }),
+  // `workspaceId` is required and carries a Project scope. There is no unscoped snapshot.
+  input: z.object({ workspaceId: ProjectScopeSchema }),
   output: z.object({
     home: z.string(),
     /**
-     * Display metadata for the scoped Workspace. Null when Paseo could not resolve it *and* no
+     * Display metadata for the scoped Project. Null when the host could not resolve it *and* no
      * local binding exists — an outage must never block reading locally stored history.
      */
-    workspace: WorkspaceSummarySchema.nullable().default(null),
+    project: ProjectSummarySchema.nullable().default(null),
     goals: z.array(GoalRowSchema),
     proposals: z.array(ProposalRowSchema),
     runs: z.array(RunSummarySchema),

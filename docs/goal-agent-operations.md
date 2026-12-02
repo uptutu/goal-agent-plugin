@@ -5,18 +5,32 @@
 This plugin is trusted, non-sandboxed code. It starts Paseo agents, creates worktrees, runs argv commands,
 and invokes Git/GitHub CLI. Review the source before installation.
 
-### Workspace selection
+### First run: set the state directory
 
-A **Paseo Workspace** is the project boundary. Goals, RSI, project memory, nightly reports, lessons, and
-automation policy belong to the Workspace selected in the console's picker and never mix between Workspaces.
+The plugin has no default state directory, so a fresh install starts with nothing to show. The console shows a
+first-run card with a suggested path (`<Paseo home>/goal-agent-state`) and a field to confirm it. Saving it writes
+the native settings document, and the plugin boots with the new value on the next call: no reload, no daemon
+restart. The same value can be set in Paseo's own settings (Settings → Plugins → goal-agent).
 
-Do not configure a repository path. Workspace identity, directory, and base branch are resolved from Paseo
-through `paseo.workspaces`; the client cannot inject a repository path. Two Paseo Worktrees over the same
-repository are two independent Workspaces with their own Goals and RSI.
+Until the state directory exists, every Project-scoped read fails with `STATE_DIR_REQUIRED`. That failure is
+returned to the client, not written to the plugin log, so an empty console is the symptom rather than a log line.
 
-Selecting a Workspace validates it through Paseo and creates its configuration from the Host defaults on first
-bind. Background Workspaces are rejected. Until a Workspace is selected the scoped screens have no history to
-show; the sidebar badge remains a separate Host-level aggregate.
+A first run recovers on its own: the next RPC boots again, reads the new native value, and serves Projects
+without a reload. Moving the state directory later is not automatic — the plugin keeps serving the directory it
+booted with until it is reloaded, and the old files stay where they are.
+
+### Project selection
+
+A **Paseo Project** is the management boundary. Goals, RSI, project memory, nightly reports, lessons, and
+automation policy belong to the selected Project and are shared by its sessions. The temporary Paseo Workspace
+created for an execution remains run context only; its `workspaceId` is preserved on the run record.
+
+The Project ID, display name, root directory, and kind come from `paseo.projects.list`. The client sends only the
+opaque Project scope. A Project stays selectable when all its sessions are archiving or when session counting
+fails; an inaccessible Project root or missing Project blocks new work while preserving local history.
+
+The first Project binding uses Host defaults, the Project root from Paseo, and the Host default branch. Session
+directories and current session branches never become a Project's repository path or execution baseline.
 
 ### Host settings
 
@@ -24,18 +38,18 @@ Host settings are Host-wide and apply to the plugin, not to one project:
 
 - `stateDir`: absolute directory for versioned JSON state. There is no hard-coded fallback and it is the only
   setting required before first use. This value is native-authoritative: set it through Paseo's native settings
-  or `paseo plugin settings`. The Goal agent Host form displays it read-only and cannot persist a move; changes
-  require a daemon restart/plugin reload.
-- `defaultBranch`: fallback base branch when Paseo reports none for a Workspace.
-- `globalMemoryDir` and `globalMemoryMode`: Host-level cross-Workspace memory; empty directory disables it.
+  (Settings → Plugins → goal-agent). Paseo 0.17.6 has no `paseo plugin settings` command. The Goal agent Host
+  form displays it read-only and cannot persist a move; a move takes effect after a plugin reload.
+- `defaultBranch`: trusted baseline branch for new Project bindings.
+- `globalMemoryDir` and `globalMemoryMode`: Host-level cross-Project memory; empty directory disables it.
 - `deepReviewIntervalDays`, `weeklyMaintenanceDay`, `monthlyMaintenanceDay`, `dailySecurityScan`: cadences.
 - `trustedVerificationCommands`: exact argv allowlist. Model-authored commands outside it are never executed.
-- `workspaceDefaults`: the policy a newly bound Workspace starts from — the Workspace fields below. Editing it
-  never changes an already-bound Workspace.
+- `workspaceDefaults`: the policy a newly bound Project starts from — the Project fields below. Editing it
+  never changes an already-bound Project.
 
-### Workspace settings
+### Project settings
 
-Per-Workspace policy, edited in the Workspace section of the settings screen:
+Per-Project policy, edited in the Project section of the settings screen:
 
 - `provider`: an installed Paseo `provider/model` value.
 - `verificationProfile`: verification profile name.
@@ -45,34 +59,34 @@ Per-Workspace policy, edited in the Workspace section of the settings screen:
 - `mergeMethod`: `squash` (default), `merge`, or `rebase`.
 - `rsiCooldownMinutes`: default 60; successful merges always wait at least one hour.
 - `rsiPolicy`: automatic-implementation policy (see [rsi-memory-operations.md](rsi-memory-operations.md)).
-- `paused`: pause this Workspace. Paused Workspaces start no new work; history stays readable.
+- `paused`: pause this Project. Paused Projects start no new work; history stays readable.
 
-The repository path, Paseo project, and base branch are shown read-only: they are Paseo's, not yours to set.
+The repository path, Paseo Project ID, and base branch are shown read-only and come from trusted Host/Project
+state. Saving Project settings with automation unpaused resolves a migrated policy conflict after reviewing
+and selecting the intended settings.
 
-Workspace configurations are stored under `stateDir/workspace-configs/`, keyed by a SHA-256 digest of the
-Workspace ID, because Workspace IDs are opaque and may be path-like. Both settings surfaces use an optimistic
-revision and reject stale edits.
+Project configurations are stored under `stateDir/project-configs/`, keyed by a SHA-256 digest of the Project
+scope. Both settings surfaces use an optimistic revision and reject stale edits.
 
 ### Archive, directory loss, and Paseo outage
 
-A Workspace that is paused, archived, removed from Paseo, has lost its directory, or cannot be reached starts
+A Project that is paused, removed from Paseo, has lost its directory, or cannot be reached starts
 no new Goal, scan, or execution. Its stored history stays readable, and the console shows why work is blocked.
-Runs already in flight keep their execution Worktree for recovery and audit. Restoring the Workspace makes its
-existing state usable again with no rebuild. A non-Git Workspace can hold Goal drafts and scheduled/manual
+Runs already in flight keep their execution Worktree for recovery and audit. Restoring the Project makes its
+existing state usable again with no rebuild. A non-Git Project can hold Goal drafts and scheduled/manual
 read-only RSI analysis, but never enters code execution or auto-implementation.
 
 ## Goal flow
 
-0. Select a Workspace. Creation targets a bound, active, unpaused Workspace; the clarification agent runs with
-   that Workspace's directory as its cwd and that Workspace's provider.
+0. Select a Project. Creation targets a bound, active, unpaused Project; the clarification agent runs with
+   the Project root as its cwd and that Project's provider.
 1. Create a goal. It enters `clarifying`; a background Paseo agent reads project rules and returns questions
    or a structured proposal.
 2. Answer questions. A proposal enters `awaiting-confirmation`; no implementation worktree exists yet.
 3. Confirm the structured specification. This pins a SHA-256 spec hash and revision.
-4. The scheduler creates an isolated `goal/<goalId>` worktree from the Workspace's base branch, plans,
-   implements, and commits. The run records `ownerWorkspaceId` (the managing Workspace) alongside the
-   ephemeral execution Worktree, so the two Workspace concepts never blur. The management Workspace directory
-   is never modified directly.
+4. The scheduler creates an isolated `goal/<goalId>` worktree from the Project's configured base branch,
+   plans, implements, and commits. The run records `ownerWorkspaceId` (the managing Project scope) alongside
+   `workspaceId` (the actual execution Workspace). The Project root is never modified directly.
 5. Objective gates run against the committed HEAD. Required failures and `Not run` results stop delivery.
 6. A separate background agent reviews the same HEAD. Only `PASS` at the start of its response is accepted.
 7. The branch is pushed, a PR is opened, and CI is checked. `propose` mode waits for a person;
@@ -106,52 +120,54 @@ High-risk changes never auto-merge. `observe` creates no code changes; `propose`
 
 ## RSI and nightly learning
 
-A successful merge starts a persisted one-hour cooldown for that Workspace. A scan with no evidence-backed
+A successful merge starts a persisted one-hour cooldown for that Project. A scan with no evidence-backed
 improvement records `no-action` and waits one hour. Failures back off exponentially to a six-hour cap. Paused
-Workspaces keep their timestamps but do not start work. RSI candidates require evidence and enter the normal
-confirmation flow. Each Workspace has its own coordinator, cooldown, and backoff; execution across Workspaces
+Projects keep their timestamps but do not start work. RSI candidates require evidence and enter the normal
+confirmation flow. Each Project has its own coordinator, cooldown, and backoff; execution across Projects
 stays globally serial so repositories, ports, databases, and verification environments cannot collide.
 
-Nightly reports use each Workspace's own IANA timezone and are idempotent per Workspace and local date.
+Nightly reports use each Project's own IANA timezone and are idempotent per Project and local date.
 Overlapping runs share one in-process generation, and a persistent date claim plus idempotent lesson/promotion
-keys allows safe regeneration after a crash. Lessons are merged only within the Workspace that produced them,
+keys allows safe regeneration after a crash. Lessons are merged only within the Project that produced them,
 and count distinct dates only. Three distinct dates create a rule-update proposal in `awaiting-confirmation`
-owned by that Workspace; the plugin does not directly rewrite hard rules. The built-in nightly generator
-summarizes that Workspace's audited events and records positive outcomes without inventing model findings.
+owned by that Project; the plugin does not directly rewrite hard rules. The built-in nightly generator
+summarizes that Project's audited events and records positive outcomes without inventing model findings.
 
-## Workspace migration
+## Project scope migration
 
-Upgrading from a single-project install converts legacy project-scoped records to Workspace-owned ones. The
-migration runs on every boot and is safe to repeat.
+Boot first maps ownerless legacy records to a Paseo Project by exact match against the host Project root, then
+moves records owned by older Paseo Workspaces into the corresponding Project scope. Run context fields such as
+`runs.workspaceId` remain the actual execution Workspace. Both passes run on every boot and are safe to repeat.
 
-- **Backup first.** Before the first record write, `stateDir` is copied to a sibling
-  `<name>-backup-<timestamp>` directory, so every mapping is reversible. A run that changes nothing takes no
-  new backup and retains the last non-null `backupDir` in the journal.
-- **Journaled.** `stateDir/meta/workspace-migration.json` records the mapping, the ambiguous candidates, the
-  re-keyed files, the conflicts, the backup path, and a revision over the mapping state. Automatic mappings
-  are persisted once applied and remain sticky when Paseo directories change.
-- **Idempotent.** Only records whose value would actually change are written; a rerun reports zero changes.
-- **Never guesses.** A legacy project is mapped only when **exactly one** Paseo Workspace's directory equals
-  its `repoPath` by exact path. Zero matches, several matches, or a Workspace another legacy project already
-  owns all stay unmapped, and those records stay legacy and read-only.
-- **One owner per Workspace.** A Workspace can own at most one legacy project; merging two legacy histories
-  would collide on every Workspace-derived filename key.
+- **Backup and journal.** Each writing pass copies `stateDir` before mutation and writes a prepared journal with
+  the backup path before changing records. When `globalMemoryDir` is separate, changed global-memory provenance
+  is backed up there too; its backup path is recorded in `meta/project-scope-migration-global-backup.json`.
+- **Crash recovery.** A filesystem lock serializes migrations across plugin instances and processes. A dead
+  process's lock can be reclaimed. If a process stops mid-pass, the next boot uses the retained backup and
+  journal, repeats only unfinished changes, commits the final report, and clears the pending marker.
+- **Idempotent and collision-safe.** Stable records are not rewritten. RSI schedule markers merge by latest
+  timestamp/week, and colliding nightly locks collapse to one Project lock; a running lock stays running.
+- **Never guesses.** Legacy ownerless records map only on one exact host Project-root match. Unmatched or
+  ambiguous records remain unchanged and read-only. Existing Project settings are not rebuilt from older
+  Workspace configurations on restart. A new migrated binding gets its root and branch from Host/Project
+  configuration, never a session directory or current session branch.
+- **Conflict handling.** When two old Workspace configurations for one Project disagree, the Project is paused
+  with a visible reason. Review the policies, save the intended settings with automation unpaused, and the
+  conflict clears. Other stored settings survive migration and restarts.
 
 ### Manual mapping
 
-The console shows a banner listing every legacy project the migration refused to guess, with a picker for its
-Workspace. There is deliberately no "map automatically" action. A target Workspace must already have been
-selected once (binding is the proof Paseo resolved it), and the journal revision you saw is sent with the
-decision, so a concurrent migration invalidates it instead of silently re-owning records. Operator mappings
-are sticky: a later automatic rerun never overrides them.
+The migration screen lists each legacy owner the migration refused to guess and any exact-match Project
+candidates. A target Project must already be bound, and the journal revision is checked when the choice is
+saved. Manual mappings remain sticky across automatic reruns.
 
 Ownerless Legacy Goals, RSI records, project memories, proposals, and approvals are never assigned by guessing.
 The same banner lists their `id`, `title`, `status`, and `kind` as read-only summaries; they remain untouched
 on disk until an explicit mapping gives them an owner.
 
-A mapping cannot be reassigned, because the records have already moved. Recovery is the backup directory:
-stop the plugin, restore the pre-migration `stateDir`, and confirm no `pending` or `unknown` effects remain
-before rolling back.
+A mapping cannot be reassigned after records move. Recovery uses the recorded backup directory: stop the
+plugin, restore the pre-migration store (and global-memory store when applicable), and confirm no `pending` or
+`unknown` effects remain before rolling back.
 
 Legacy `ProjectConfig` records in `stateDir/projects/` are **read only** by the migration, for each legacy
 owner's `repoPath`. Nothing writes them any more and they are never deleted. Keep them until every record is
@@ -159,27 +175,25 @@ mapped.
 
 ### Known limitations
 
-- A Workspace held by a manually mapped owner whose records were later deleted stays held; releasing it means
+- A Project held by a manually mapped owner whose records were later deleted stays held; releasing it means
   editing `journal.manual` by hand.
-- If a migrated filename was already occupied, the record is preserved on its legacy key with its owner
-  backfilled (so it still appears in the scoped read) and listed in `journal.conflicts`. Nothing re-keys it
-  later and the console has no conflict view.
-- `nightly-locks` written before the fix carry no Workspace owner; they are correctly ignored by the
-  migration but never gain one.
+- If a non-lock migrated filename is already occupied, the source is preserved with its owner backfilled and
+  the collision is listed in `journal.conflicts`.
 - An install whose legacy projects were auto-mapped before the one-owner rule keeps that mapping, while a
   fresh migration of the same directory would refuse it. Two installs with identical state can therefore
   disagree depending on when they first migrated.
 
 ## Recovery
 
-On initialization the plugin migrates legacy state without deleting source files, runs the Workspace
-migration, reconciles effects, then starts the scheduler. A migration failure (most often an unreachable
-Paseo) is audited and does not wedge boot: records stay legacy and read-only. State writes use a
+On initialization the plugin migrates legacy state, reconciles effects, then starts the scheduler. If either
+ownership migration fails, the plugin keeps history, mapping, and settings available, but blocks new
+Goals, scans, and scheduler startup. Resolve the reported error and save Host settings to retry both
+migration stages, or reload the plugin. State writes use a
 same-directory temporary file, `fsync`, and atomic rename. Corrupt JSON raises `STATE_CORRUPT` and is
 preserved; the plugin never silently resets it.
 
-Effects are reconciled in the repository of the Workspace that owns their Goal. A Goal with no explicit
-Workspace owner stays ownerless and read-only: recovery neither reconciles it against a guessed repository
+Effects are reconciled in the repository of the Project that owns their Goal. A Goal with no explicit
+Project owner stays ownerless and read-only: recovery neither reconciles it against a guessed repository
 nor changes its Goal, effect, lock, or cooldown state. Mapping the Goal is the only way to make it runtime-owned.
 
 - `pending`/`unknown` push: compare the remote branch SHA.
@@ -214,19 +228,20 @@ paseo plugin logs goal-agent
 
 Expected: all tests and type checks pass; plugin status is `running`; no load errors.
 
-On a configured host with at least two Paseo Workspaces, also verify:
+On a configured host with at least two Paseo Projects, also verify:
 
-**Workspace isolation**
+**Project isolation**
 
-- Select Workspace A, then B: Goals, RSI reports, memory, and settings do not mix between them.
-- Create and confirm a Goal in A; its execution Worktree metadata records `ownerWorkspaceId = A`.
+- Select Project A, then B: Goals, RSI reports, memory, and settings do not mix between them.
+- Create and confirm a Goal in A; its execution Worktree metadata records A's Project scope in `ownerWorkspaceId`.
 - Run an RSI scan in A; the resulting reports and opportunities belong only to A.
 - A Goal, opportunity, memory, skill, or policy ID from B is not reachable or mutable while A is selected.
-- Two Paseo Worktrees over the same repository behave as independent Workspaces.
+- Multiple sessions of A share one Project's history; A appears once in the picker.
+- A Project without sessions can be selected, and archiving one session does not disable its Project.
 
 **Archive, outage, and restore**
 
-- Archive A: its history remains readable and no new Goal, scan, or execution starts.
+- Pause or remove A: its history remains readable and no new Goal, scan, or execution starts.
 - Restore A: its existing state is usable again with no rebuild.
 - With Paseo unreachable, a scoped read still returns locally stored history and new work stays blocked.
 
@@ -244,7 +259,7 @@ On a configured host with at least two Paseo Workspaces, also verify:
 
 **Layout**
 
-- Desktop, narrow-window, and dark-theme console layouts remain operable, including the Workspace picker,
-  the no-Workspace-selected state, and the mapping banner.
+- Desktop, tablet, and mobile console layouts remain operable in both themes, including the Project picker,
+  Host settings without a selection, and the mapping banner.
 
 If the Paseo CLI or configured host is unavailable, record each check as **Not run** with the reason.
