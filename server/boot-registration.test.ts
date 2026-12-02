@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { PaseoApi } from "@getpaseo/client";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import contribute from "../index.server";
+import { GoalRecordSchema, type GoalRecord } from "../shared/model";
 import { StateStore } from "./state/store";
 
 type Hook = (input: unknown, context: { paseo: PaseoApi }) => Promise<void>;
@@ -108,20 +109,18 @@ describe("register-once guards", () => {
     }
   });
 
-  it("retries the RSI registration after a thrown registration without duplicating the Workspace handlers", async () => {
+  it("retries a mid-group registration failure without duplicating earlier RPC names", async () => {
     const root = await mkdtemp(join(tmpdir(), "boot-ws-"));
     const counts = new Map<string, number>();
     const handled = new Map<string, (input: never, context: { paseo: PaseoApi }) => Promise<unknown>>();
     const hooks: Hook[] = [];
-    // The first boot fails while registering the first RSI handler. The Workspace handlers are
-    // already in by then, so the retry must register only the missing RSI side — a guard flipped
-    // before the registrations would have skipped the retry entirely and left the plugin with no
-    // RSI handlers at all.
-    let failRsi = true;
+    // The first RSI handler succeeds, the second throws. A group-level retry flag would register
+    // the first name twice; registration must be tracked per RPC name instead.
+    let failSecondRsi = true;
     const server = {
       registerSettings: () => ({ read: async () => ({ status: "ready", values: { stateDir: root, defaultBranch: "main" } }) }),
       handle: (rpc: { name: string }, handler: (input: never, context: { paseo: PaseoApi }) => Promise<unknown>) => {
-        if (failRsi && rpc.name.startsWith("goal-agent.rsi.")) throw new Error("SDK rejected the RSI registration");
+        if (failSecondRsi && rpc.name === "goal-agent.rsi.opportunity.decision") throw new Error("SDK rejected the RSI registration");
         counts.set(rpc.name, (counts.get(rpc.name) ?? 0) + 1);
         handled.set(rpc.name, handler);
       },
@@ -130,16 +129,18 @@ describe("register-once guards", () => {
     contribute(server);
     await expect(hooks[0]({}, { paseo })).rejects.toThrow(/RSI registration/);
     expect(counts.get("goal-agent.workspaces.list")).toBe(1);
-    expect(counts.get("goal-agent.rsi.scan-now")).toBeUndefined();
+    expect(counts.get("goal-agent.rsi.scan-now")).toBe(1);
+    expect(counts.get("goal-agent.rsi.opportunity.decision")).toBeUndefined();
 
     // A settings save is the real re-boot path (bootGate.reset + attach).
-    failRsi = false;
+    failSecondRsi = false;
     const read = handled.get("goal-agent.settings.read") as (input: Record<string, never>) => Promise<{ revision: string }>;
     const save = handled.get("goal-agent.settings.save") as (input: { revision: string; values: Record<string, unknown> }) => Promise<unknown>;
     await save({ revision: (await read({})).revision, values: { stateDir: root, defaultBranch: "main", workspaceDefaults: {} } });
 
-    expect(counts.get("goal-agent.rsi.scan-now"), "RSI registration must be retried after the throw").toBe(1);
-    expect(counts.get("goal-agent.workspaces.list"), "an already-registered handler must never be registered twice").toBe(1);
+    for (const name of ["goal-agent.workspaces.list", "goal-agent.rsi.scan-now", "goal-agent.rsi.opportunity.decision", "goal-agent.rsi.memory.purge", "goal-agent.rsi.skill.decision", "goal-agent.rsi.policy-suggestion.decision"]) {
+      expect(counts.get(name), `${name} must be registered exactly once`).toBe(1);
+    }
   });
 });
 
@@ -174,6 +175,75 @@ describe("re-boot teardown", () => {
       // A leaked Scheduler leaves its own interval behind, so the re-boot would show two.
       expect(vi.getTimerCount(), "the previous Scheduler must be stopped before the new one starts").toBe(1);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("awaits an old Scheduler tick before starting the replacement Scheduler tick", async () => {
+    vi.useFakeTimers();
+    let releaseOld!: () => void;
+    let releaseNew!: () => void;
+    const oldGate = new Promise<void>((resolve) => { releaseOld = resolve; });
+    const newGate = new Promise<void>((resolve) => { releaseNew = resolve; });
+    try {
+      const root = await mkdtemp(join(tmpdir(), "boot-reboot-"));
+      const handled = new Map<string, (input: never, context: { paseo: PaseoApi }) => Promise<unknown>>();
+      const hooks: Hook[] = [];
+      let deferRefresh = false;
+      let activeRefreshes = 0;
+      let maxActiveRefreshes = 0;
+      const refresh = vi.fn(async (id: string) => {
+        if (!deferRefresh) return { ...paseoWorkspace, id };
+        activeRefreshes++;
+        maxActiveRefreshes = Math.max(maxActiveRefreshes, activeRefreshes);
+        if (activeRefreshes === 1) await oldGate;
+        else await newGate;
+        activeRefreshes--;
+        return { ...paseoWorkspace, id };
+      });
+      const listWorkspaces = vi.fn(async () => ({ entries: [paseoWorkspace], pageInfo: { nextCursor: null } }));
+      const tickingPaseo = {
+        workspaces: {
+          list: listWorkspaces,
+          ref: (id: string) => ({ refresh: () => refresh(id) }),
+        },
+      } as unknown as PaseoApi;
+      const server = {
+        registerSettings: () => ({ read: async () => ({ status: "ready", values: { stateDir: root, defaultBranch: "main", workspaceDefaults: { automationMode: "observe" } } }) }),
+        handle: (rpc: { name: string }, handler: (input: never, context: { paseo: PaseoApi }) => Promise<unknown>) => { handled.set(rpc.name, handler); },
+        addHook: (_name: string, hook: Hook) => { hooks.push(hook); },
+      } as unknown as PluginServerContext;
+
+      contribute(server);
+      await hooks[0]({}, { paseo: tickingPaseo });
+      const select = handled.get("goal-agent.workspace.select") as (input: { workspaceId: string }) => Promise<unknown>;
+      await select({ workspaceId: "wks_fresh" });
+      refresh.mockClear();
+
+      deferRefresh = true;
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+
+      const read = handled.get("goal-agent.settings.read") as (input: Record<string, never>, context: { paseo: PaseoApi }) => Promise<{ revision: string }>;
+      const save = handled.get("goal-agent.settings.save") as (input: { revision: string; values: Record<string, unknown> }, context: { paseo: PaseoApi }) => Promise<unknown>;
+      const saving = save({ revision: (await read({}, { paseo: tickingPaseo })).revision, values: { stateDir: root, defaultBranch: "main", workspaceDefaults: { automationMode: "observe" } } }, { paseo: tickingPaseo });
+      let saveError: unknown;
+      void saving.catch((error: unknown) => { saveError = error; });
+
+      await vi.advanceTimersByTimeAsync(20);
+      const { setTimeout: delay } = await import("node:timers/promises");
+      await delay(50);
+      expect(saveError).toBeUndefined();
+      expect(listWorkspaces, "reboot must wait for Scheduler teardown before boot migration").toHaveBeenCalledTimes(1);
+      expect(maxActiveRefreshes, "the replacement tick must not start while the old tick is live").toBe(1);
+      releaseOld();
+      await vi.advanceTimersByTimeAsync(20);
+      releaseNew();
+      await saving;
+      expect(vi.getTimerCount()).toBe(1);
+    } finally {
+      releaseOld?.();
+      releaseNew?.();
       vi.useRealTimers();
     }
   });
@@ -584,6 +654,94 @@ describe("Workspace-scoped runtime gates", () => {
 
     // Reject stays available on a paused Workspace for recovery.
     await expect(decide({ workspaceId: "wks_fresh", opportunityId: "o1", decision: "reject", reason: "not aligned" })).resolves.toMatchObject({ status: "rejected" });
+  });
+
+  it("does not launch clarification agents from answer, questionnaire, or risk-approval paths on a paused Workspace", async () => {
+    const questionnaire = {
+      schemaVersion: 1 as const,
+      questions: [{
+        id: "q1", title: "Which scope?", firstPrinciples: "Scope changes the work", decisionImpact: "Changes paths",
+        kind: "single" as const,
+        options: [
+          { id: "small", label: "Small", benefits: "Fast", costs: "Limited", risks: "Misses cases" },
+          { id: "wide", label: "Wide", benefits: "Complete", costs: "Slow", risks: "More review" },
+        ],
+        recommendedOptionId: "small", recommendationReason: "Start small", reversibility: "easy" as const, required: true,
+      }],
+    };
+    const answers = [{ questionId: "q1", selectedOptionIds: ["small"], customResponse: "", skipped: false }];
+    const cases: Array<{ name: string; goal: GoalRecord; invoke: (handled: ReturnType<typeof countingHarness>["handled"]) => Promise<unknown> }> = [
+      {
+        name: "answer",
+        goal: GoalRecordSchema.parse({ schemaVersion: 2, id: "goal_answer", workspaceId: "wks_fresh", status: "clarifying", rawInput: "Clarify", createdAt: "2026-12-01T00:00:00.000Z", clarificationPhase: "answering" }),
+        invoke: (handled) => (handled.get("goal-agent.goal.answer") as (input: unknown) => Promise<unknown>)({ workspaceId: "wks_fresh", goalId: "goal_answer", answer: "Keep it small" }),
+      },
+      {
+        name: "questionnaire",
+        goal: GoalRecordSchema.parse({ schemaVersion: 2, id: "goal_questionnaire", workspaceId: "wks_fresh", status: "clarifying", rawInput: "Clarify", createdAt: "2026-12-01T00:00:00.000Z", questionnaire, questionnaireAnswers: answers, clarificationPhase: "answering" }),
+        invoke: (handled) => (handled.get("goal-agent.goal.questionnaire") as (input: unknown) => Promise<unknown>)({ workspaceId: "wks_fresh", goalId: "goal_questionnaire", answers }),
+      },
+      {
+        name: "risk approval",
+        goal: GoalRecordSchema.parse({ schemaVersion: 2, id: "goal_risk", workspaceId: "wks_fresh", status: "blocked", resumeStatus: "clarifying", rawInput: "Clarify", createdAt: "2026-12-01T00:00:00.000Z", questionnaire, questionnaireAnswers: answers, clarificationPhase: "answering" }),
+        invoke: (handled) => (handled.get("goal-agent.goal.approve-risk") as (input: unknown) => Promise<unknown>)({ workspaceId: "wks_fresh", goalId: "goal_risk", decision: "approve", reason: "Reviewed" }),
+      },
+    ];
+
+    for (const testCase of cases) {
+      const root = await mkdtemp(join(tmpdir(), "boot-clarify-paused-"));
+      const createAgent = vi.fn(async () => ({
+        waitForFinish: async () => ({ status: "idle", lastMessage: "{}" }),
+        archive: async () => undefined,
+        refresh: async () => ({ agent: { status: "idle" } }),
+      }));
+      const agentPaseo = { ...paseo, agents: { create: createAgent } } as unknown as PaseoApi;
+      const { handled, hooks, server } = countingHarness({
+        stateDir: root, defaultBranch: "main",
+        workspaceDefaults: { provider: "codex/gpt-5.4", automationMode: "propose" },
+      });
+      contribute(server);
+      await hooks[0]({}, { paseo: agentPaseo });
+      const select = handled.get("goal-agent.workspace.select") as (input: { workspaceId: string }) => Promise<{ revision: string }>;
+      const selection = await select({ workspaceId: "wks_fresh" });
+      const wsSave = handled.get("goal-agent.workspace-settings.save") as (input: unknown) => Promise<unknown>;
+      await wsSave({ workspaceId: "wks_fresh", revision: selection.revision, values: { paused: true } });
+      await new StateStore(root).write("goals", testCase.goal.id, testCase.goal);
+
+      await expect(testCase.invoke(handled), testCase.name).rejects.toMatchObject({ code: "INVALID_INPUT" });
+      expect(createAgent, `${testCase.name} must not create an Agent`).not.toHaveBeenCalled();
+    }
+  });
+
+  it("runs manual read-only RSI analysis for a non-Git Workspace", async () => {
+    const root = await mkdtemp(join(tmpdir(), "boot-non-git-"));
+    const repo = await mkdtemp(join(tmpdir(), "boot-non-git-repo-"));
+    const createAgent = vi.fn(async () => ({
+      waitForFinish: async () => ({ status: "idle", lastMessage: JSON.stringify({ summary: "read-only review", opportunities: [], unavailable: [] }) }),
+      archive: async () => undefined,
+      refresh: async () => ({ agent: { status: "idle" } }),
+    }));
+    const nonGitPaseo = {
+      workspaces: {
+        list: async () => ({ entries: [{ ...paseoWorkspace, workspaceDirectory: repo, projectRootPath: repo, projectKind: "non_git", gitRuntime: null }], pageInfo: { nextCursor: null } }),
+        ref: (id: string) => ({ refresh: async () => ({ ...paseoWorkspace, id, workspaceDirectory: repo, projectRootPath: repo, projectKind: "non_git", gitRuntime: null }) }),
+      },
+      agents: { create: createAgent },
+    } as unknown as PaseoApi;
+    const { handled, hooks, server } = countingHarness({
+      stateDir: root, defaultBranch: "main", workspaceDefaults: { automationMode: "observe" },
+    });
+    contribute(server);
+    await hooks[0]({}, { paseo: nonGitPaseo });
+    const select = handled.get("goal-agent.workspace.select") as (input: { workspaceId: string }) => Promise<unknown>;
+    await select({ workspaceId: "wks_fresh" });
+
+    const scan = handled.get("goal-agent.rsi.scan-now") as (input: { workspaceId: string; trigger: string }) => Promise<unknown>;
+    await scan({ workspaceId: "wks_fresh", trigger: "manual" });
+
+    expect(createAgent).toHaveBeenCalled();
+    expect(await new StateStore(root).list("rsi-reports")).toContainEqual(expect.objectContaining({ workspaceId: "wks_fresh", status: "complete" }));
+    expect(await new StateStore(root).list("goals")).toEqual([]);
   });
 
   it("rejects a manual scan for an unknown workspace", async () => {

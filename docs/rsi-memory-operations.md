@@ -23,9 +23,11 @@ commands outside this list are never executed.
 
 RSI analysis runs in a temporary read-only Git snapshot of the Workspace's repository, prefers a
 read-only/plan provider mode when available, and verifies that the live checkout's HEAD and status are
-unchanged. All scan triggers for a Workspace share one persistent per-Workspace coordinator with mutex,
-cooldown, backoff, and an absolute deadline. Coordinator state is keyed by a SHA-256 digest of the Workspace
-ID, because Workspace IDs are opaque and may be path-like.
+unchanged. A non-Git Workspace uses a sealed temporary directory copy instead: it needs no Git baseline or
+clone, supports scheduled/manual read-only analysis, and cannot auto-execute opportunities. All scan triggers
+for a Workspace share one persistent per-Workspace coordinator with mutex, cooldown, backoff, and an absolute
+deadline. Coordinator state is keyed by a SHA-256 digest of the Workspace ID, because Workspace IDs are opaque
+and may be path-like.
 
 A paused, archived, missing, or unreachable Workspace cannot scan or approve: a scan may auto-execute a
 low-risk opportunity, so both are blocked while the Workspace cannot be verified. Deferring, rejecting, and
@@ -87,8 +89,10 @@ hard safety boundaries always win.
 - Monthly: skill distillation and rule-upgrade proposals. Skills remain `awaiting-approval` until approved.
 
 Users can permanently delete memory from the RSI screen, with a required reason and an explicit confirmation.
-Deletion removes content, versions, candidates, indexes, and global copies. Audit keeps only a content-free
-event identifier plus the purged scope.
+The request carries both memory ID and displayed scope. Deletion walks linked copies in either direction and
+removes only copies authorized for that root: a project purge cannot delete a promoted global copy, while a
+Host-level global purge may remove the project copies it was promoted from. Audit keeps only a content-free
+event identifier plus the actual purged scope.
 
 Project memory can be purged only by the Workspace that owns it. Global memory is Host-level and may be purged
 from any Workspace, since it belongs to none — such a purge is audited as `memoryScope: "global"` with the

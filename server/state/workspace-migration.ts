@@ -61,6 +61,8 @@ export type WorkspaceMigrationReport = {
   candidates: Record<string, string[]>;
   /** Operator-chosen mappings; sticky across later automatic reruns. */
   manual: Record<string, string>;
+  /** Automatic mappings once applied; sticky so directory changes cannot reassign history. */
+  automatic?: Record<string, string>;
   changedGoals: number;
   /** Records written per collection in this run. */
   changed: Record<string, number>;
@@ -71,7 +73,7 @@ export type WorkspaceMigrationReport = {
    * scoped snapshot rather than being lost or overwritten.
    */
   conflicts?: MigrationRekey[];
-  /** Sibling backup taken before this run's writes; null when the run changed nothing. */
+  /** Last sibling backup taken before a writing run; retained across later no-op runs. */
   backupDir: string | null;
 };
 
@@ -129,6 +131,24 @@ function isWorkspaceDigest(value: string): boolean {
   return /^[0-9a-f]{64}$/.test(value);
 }
 
+/**
+ * Serializes migration read/plan/write/journal cycles per state root. Manual mapping's revision
+ * check and the journal write must be one transaction: without this, two operators (or a boot-time
+ * automatic pass) can both validate the same revision and then apply conflicting mappings.
+ */
+const migrationTails = new Map<string, Promise<void>>();
+async function withMigrationLock<T>(store: StateStore, work: () => Promise<T>): Promise<T> {
+  const previous = migrationTails.get(store.root) ?? Promise.resolve();
+  const result = previous.catch(() => undefined).then(work);
+  const tail = result.then(() => undefined, () => undefined);
+  migrationTails.set(store.root, tail);
+  try {
+    return await result;
+  } finally {
+    if (migrationTails.get(store.root) === tail) migrationTails.delete(store.root);
+  }
+}
+
 /** Lists the filename keys of a collection; `StateStore.list` returns records, not keys. */
 async function collectionKeys(root: string, collection: string): Promise<string[]> {
   try {
@@ -149,14 +169,19 @@ async function collectionKeys(root: string, collection: string): Promise<string[
  * they previously diverged: the automatic pass checked `mapped` alone and auto-assigned a Workspace
  * that a manual-only ghost owner still held.
  *
- * The union of `manual` and `mapped` is the correct basis, not `mapped` alone. A manually mapped
- * owner whose last record was deleted drops out of discovery and therefore out of `mapped`, but its
- * re-keyed collections still sit under that Workspace's digest, so it still holds the Workspace.
+ * The union of `manual`, `automatic`, and `mapped` is the correct basis, not `mapped` alone. A
+ * mapped owner whose last record was deleted drops out of discovery and therefore out of `mapped`,
+ * but its re-keyed collections still sit under that Workspace's digest, so it still holds the Workspace.
  */
-export function workspaceOwners(journal: { manual: Record<string, string>; mapped: Record<string, string> }): Map<string, string> {
+export function workspaceOwners(journal: { manual: Record<string, string>; mapped: Record<string, string>; automatic?: Record<string, string> }): Map<string, string> {
   const owners = new Map<string, string>();
-  // `mapped` is applied last so a derived mapping names the owner when both maps agree.
-  for (const [legacyProjectId, workspaceId] of [...Object.entries(journal.manual), ...Object.entries(journal.mapped)]) {
+  // Every applied mapping holds its Workspace, including an automatic owner whose records were
+  // later deleted. `mapped` is applied last so a derived mapping names the owner when maps agree.
+  for (const [legacyProjectId, workspaceId] of [
+    ...Object.entries(journal.manual),
+    ...Object.entries(journal.automatic ?? {}),
+    ...Object.entries(journal.mapped),
+  ]) {
     owners.set(workspaceId, legacyProjectId);
   }
   return owners;
@@ -303,35 +328,42 @@ const COMPOSITE_KEY_COLLECTIONS: Array<{ collection: string; prefix: string; suf
  * uses, so the automatic pass and the operator path can never disagree about which Workspaces are
  * already spoken for.
  */
-function resolveMapping(legacy: LegacyProject[], workspaces: PaseoWorkspace[], manual: Record<string, string>): { mapped: Record<string, string>; unmapped: string[]; candidates: Record<string, string[]> } {
+function resolveMapping(legacy: LegacyProject[], workspaces: PaseoWorkspace[], manual: Record<string, string>, appliedAutomatic: Record<string, string> = {}): { mapped: Record<string, string>; unmapped: string[]; candidates: Record<string, string[]>; automatic: Record<string, string> } {
   const mapped: Record<string, string> = {};
+  const automatic: Record<string, string> = { ...appliedAutomatic };
   const unmapped: string[] = [];
   const candidates: Record<string, string[]> = {};
 
-  const automatic = new Map<string, string[]>();
+  const unmatched = new Map<string, string[]>();
   for (const project of legacy) {
     const operator = manual[project.id];
     if (operator) { mapped[project.id] = operator; continue; }
-    automatic.set(project.id, project.repoPath ? matchWorkspaces(project.repoPath, workspaces) : []);
+    const applied = appliedAutomatic[project.id];
+    if (applied) { mapped[project.id] = applied; continue; }
+    unmatched.set(project.id, project.repoPath ? matchWorkspaces(project.repoPath, workspaces) : []);
   }
 
-  // Every Workspace already spoken for, including by a manual mapping whose owner is no longer
-  // discoverable; such a Workspace can never be auto-assigned to another legacy project.
-  const taken = workspaceOwners({ manual, mapped });
+  // Every Workspace already spoken for, including by a manual or automatic mapping whose owner is
+  // no longer discoverable; such a Workspace can never be auto-assigned to another legacy project.
+  const taken = workspaceOwners({ manual, automatic, mapped });
   const claims = new Map<string, string[]>();
-  for (const [projectId, matches] of automatic) {
+  for (const [projectId, matches] of unmatched) {
     if (matches.length !== 1) continue;
     if (taken.has(matches[0])) continue;
     claims.set(matches[0], [...(claims.get(matches[0]) ?? []), projectId]);
   }
 
-  for (const [projectId, matches] of automatic) {
+  for (const [projectId, matches] of unmatched) {
     const sole = matches.length === 1 ? matches[0] : null;
-    if (sole && claims.get(sole)?.length === 1) { mapped[projectId] = sole; continue; }
+    if (sole && claims.get(sole)?.length === 1) {
+      mapped[projectId] = sole;
+      automatic[projectId] = sole;
+      continue;
+    }
     unmapped.push(projectId);
     if (matches.length) candidates[projectId] = [...matches].sort();
   }
-  return { mapped, unmapped: unmapped.sort(), candidates };
+  return { mapped, unmapped: unmapped.sort(), candidates, automatic };
 }
 
 /** Rewrites an owner-bearing record, keeping the legacy `projectId` for the transition window. */
@@ -628,11 +660,12 @@ async function applyPlan(store: StateStore, plan: PlanItem[]): Promise<{ changed
 async function runMigration(input: {
   store: StateStore; root: string; startedAt: string; now: string;
   mapped: Record<string, string>; unmapped: string[]; candidates: Record<string, string[]>; manual: Record<string, string>;
+  automatic: Record<string, string>; previousBackupDir?: string | null;
   owners: string[];
 }): Promise<WorkspaceMigrationReport> {
   const plan = await planBackfill(input.store, input.root, input.mapped, input.owners);
   const writes = plan.filter((item) => item.kind !== "conflict");
-  const backupDir = writes.length ? await backupStateDir(input.root, input.now) : null;
+  const backupDir = writes.length ? await backupStateDir(input.root, input.now) : input.previousBackupDir ?? null;
   const { changed, rekeyed, conflicts } = await applyPlan(input.store, plan);
   const report: WorkspaceMigrationReport = {
     schemaVersion: 1,
@@ -643,6 +676,7 @@ async function runMigration(input: {
     unmapped: input.unmapped,
     candidates: input.candidates,
     manual: input.manual,
+    automatic: input.automatic,
     changedGoals: changed.goals ?? 0,
     changed,
     rekeyed,
@@ -665,15 +699,26 @@ function migrationRoot(store: StateStore, root: string): string {
  * mappings sticky, writes only records whose value changes, and takes no backup when nothing does.
  */
 export async function migrateWorkspaceState(input: { store: StateStore; paseo: PaseoApi; root: string; now?: () => string; listPageSize?: number }): Promise<WorkspaceMigrationReport> {
-  const now = input.now ?? (() => new Date().toISOString());
-  const startedAt = now();
-  const root = migrationRoot(input.store, input.root);
-  const previous = await readMigrationJournal(input.store);
-  const manual = previous?.manual ?? {};
-  const workspaces = await listPaseoWorkspaces(input.paseo, input.listPageSize ?? DEFAULT_LIST_PAGE_SIZE);
-  const legacy = await discoverLegacyProjects(input.store, root);
-  const { mapped, unmapped, candidates } = resolveMapping(legacy, workspaces, manual);
-  return runMigration({ store: input.store, root, startedAt, now: now(), mapped, unmapped, candidates, manual, owners: legacy.map((project) => project.id) });
+  return withMigrationLock(input.store, async () => {
+    const now = input.now ?? (() => new Date().toISOString());
+    const startedAt = now();
+    const root = migrationRoot(input.store, input.root);
+    const previous = await readMigrationJournal(input.store);
+    const manual = previous?.manual ?? {};
+    // Journals written before automatic mappings became sticky still have enough information in
+    // `mapped`: every non-manual entry was an applied automatic decision.
+    const automatic = { ...previous?.automatic };
+    for (const [legacyProjectId, workspaceId] of Object.entries(previous?.mapped ?? {})) {
+      if (!manual[legacyProjectId]) automatic[legacyProjectId] = workspaceId;
+    }
+    const workspaces = await listPaseoWorkspaces(input.paseo, input.listPageSize ?? DEFAULT_LIST_PAGE_SIZE);
+    const legacy = await discoverLegacyProjects(input.store, root);
+    const resolved = resolveMapping(legacy, workspaces, manual, automatic);
+    return runMigration({
+      store: input.store, root, startedAt, now: now(), ...resolved, manual,
+      previousBackupDir: previous?.backupDir, owners: legacy.map((project) => project.id),
+    });
+  });
 }
 
 /**
@@ -686,25 +731,32 @@ export async function migrateWorkspaceState(input: { store: StateStore; paseo: P
  * pass refuses to create.
  */
 export async function mapLegacyProject(input: { store: StateStore; registry: WorkspaceRegistryLike; legacyProjectId: string; workspaceId: string; revision: string; now?: () => string }): Promise<WorkspaceMigrationReport> {
-  const now = input.now ?? (() => new Date().toISOString());
-  const startedAt = now();
-  const journal = await readMigrationJournal(input.store);
-  if (!journal) throw new DomainError("INVALID_INPUT", "Run the Workspace migration before mapping a legacy project");
-  if (input.revision !== journal.revision) throw new DomainError("INVALID_INPUT", "Migration state changed elsewhere; reload before mapping");
-  if (journal.mapped[input.legacyProjectId]) throw new DomainError("INVALID_INPUT", `Legacy project is already mapped: ${input.legacyProjectId}`);
-  if (!journal.unmapped.includes(input.legacyProjectId)) throw new DomainError("INVALID_INPUT", `Unknown legacy project: ${input.legacyProjectId}`);
-  // Shared with `resolveMapping` so the operator path and the automatic pass enforce exactly the
-  // same one-owner rule (see `workspaceOwners` for why the manual∪mapped union is the basis).
-  const owner = workspaceOwners(journal).get(input.workspaceId);
-  if (owner) throw new DomainError("INVALID_INPUT", `Workspace ${input.workspaceId} already owns legacy project ${owner}; a Workspace can own only one`);
-  if (!(await input.registry.get(input.workspaceId))) throw new DomainError("NOT_FOUND", `Unknown workspace: ${input.workspaceId}`);
+  return withMigrationLock(input.store, async () => {
+    const now = input.now ?? (() => new Date().toISOString());
+    const startedAt = now();
+    const journal = await readMigrationJournal(input.store);
+    if (!journal) throw new DomainError("INVALID_INPUT", "Run the Workspace migration before mapping a legacy project");
+    if (input.revision !== journal.revision) throw new DomainError("INVALID_INPUT", "Migration state changed elsewhere; reload before mapping");
+    if (journal.mapped[input.legacyProjectId]) throw new DomainError("INVALID_INPUT", `Legacy project is already mapped: ${input.legacyProjectId}`);
+    if (!journal.unmapped.includes(input.legacyProjectId)) throw new DomainError("INVALID_INPUT", `Unknown legacy project: ${input.legacyProjectId}`);
+    // Shared with `resolveMapping` so the operator path and the automatic pass enforce exactly the
+    // same one-owner rule across manual, automatic, and derived mappings.
+    const owner = workspaceOwners(journal).get(input.workspaceId);
+    if (owner) throw new DomainError("INVALID_INPUT", `Workspace ${input.workspaceId} already owns legacy project ${owner}; a Workspace can own only one`);
+    if (!(await input.registry.get(input.workspaceId))) throw new DomainError("NOT_FOUND", `Unknown workspace: ${input.workspaceId}`);
 
-  const manual = { ...journal.manual, [input.legacyProjectId]: input.workspaceId };
-  const mapped = { ...journal.mapped, [input.legacyProjectId]: input.workspaceId };
-  const unmapped = journal.unmapped.filter((id) => id !== input.legacyProjectId);
-  const { [input.legacyProjectId]: _dropped, ...candidates } = journal.candidates ?? {};
-  // The owner set is the journal's own view: every mapped and still-unmapped legacy project, so a
-  // prefix fallback during this run still protects the owners it did not map.
-  const owners = [...new Set([...Object.keys(mapped), ...unmapped])];
-  return runMigration({ store: input.store, root: input.store.root, startedAt, now: now(), mapped, unmapped, candidates, manual, owners });
+    const manual = { ...journal.manual, [input.legacyProjectId]: input.workspaceId };
+    const mapped = { ...journal.mapped, [input.legacyProjectId]: input.workspaceId };
+    const automatic = { ...journal.automatic };
+    delete automatic[input.legacyProjectId];
+    const unmapped = journal.unmapped.filter((id) => id !== input.legacyProjectId);
+    const { [input.legacyProjectId]: _dropped, ...candidates } = journal.candidates ?? {};
+    // The owner set is the journal's own view: every mapped and still-unmapped legacy project, so a
+    // prefix fallback during this run still protects the owners it did not map.
+    const owners = [...new Set([...Object.keys(mapped), ...unmapped])];
+    return runMigration({
+      store: input.store, root: input.store.root, startedAt, now: now(), mapped, unmapped, candidates,
+      manual, automatic, previousBackupDir: journal.backupDir, owners,
+    });
+  });
 }

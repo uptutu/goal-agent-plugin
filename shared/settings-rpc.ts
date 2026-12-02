@@ -1,6 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
-import { WorkspaceDefaultsSchema, WorkspaceIdSchema, WorkspaceSettingsSchema } from "./workspace";
+import { WorkspaceDefaultsSchema, WorkspaceIdSchema, WorkspaceSettingsPatchSchema, WorkspaceSettingsSchema } from "./workspace";
 
 /**
  * Host runtime settings: the state directory, global memory, maintenance cadence, and the
@@ -39,6 +39,6 @@ export const workspaceSettingsReadRpc = defineRpc({
 });
 export const workspaceSettingsSaveRpc = defineRpc({
   name: "goal-agent.workspace-settings.save",
-  input: z.object({ workspaceId: WorkspaceIdSchema, revision: z.string().min(1), values: WorkspaceSettingsSchema.strict() }),
+  input: z.object({ workspaceId: WorkspaceIdSchema, revision: z.string().min(1), values: WorkspaceSettingsPatchSchema }),
   output: z.object({ revision: z.string(), values: WorkspaceSettingsSchema }),
 });

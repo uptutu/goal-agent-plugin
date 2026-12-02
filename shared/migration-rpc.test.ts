@@ -37,6 +37,14 @@ describe("Workspace migration RPC contracts", () => {
     }
   });
 
+  it("exposes manual-only ghost owners for mapping-target availability", () => {
+    const parsed = migrationStatusRpc.output.safeParse({
+      revision: "rev", mapped: {}, unmapped: ["project_2"], owners: { wks_ghost: "ghost" },
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) expect(parsed.data.owners).toEqual({ wks_ghost: "ghost" });
+  });
+
   it("carries read-only summaries for unowned legacy proposals and approvals", () => {
     const parsed = migrationStatusRpc.output.safeParse({
       revision: "rev", unmapped: [],

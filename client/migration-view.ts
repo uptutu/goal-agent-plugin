@@ -19,6 +19,7 @@ export type LegacyMappingBannerView = {
   revision: string;
   unmapped: string[];
   mapped: Record<string, string>;
+  owners: Record<string, string>;
   unowned: LegacyRecordSummary[];
   title: string;
   detail: string;
@@ -27,17 +28,28 @@ export type LegacyMappingBannerView = {
   unownedDetail: string;
 };
 
+/** Compatibility fallback for statuses that predate `owners`: invert project→Workspace mapping. */
+function ownersFromMapped(mapped: Record<string, string>): Record<string, string> {
+  const owners = new Map<string, string>();
+  const entries = Object.entries(mapped).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
+  for (const [legacyProjectId, workspaceId] of entries) {
+    // Old journals can contain duplicate Workspace values. Pick the lexicographically first
+    // legacy owner so the fallback is deterministic and never depends on object insertion order.
+    if (!owners.has(workspaceId)) owners.set(workspaceId, legacyProjectId);
+  }
+  return Object.fromEntries(owners);
+}
+
 /**
  * Whether the Legacy mapping banner renders, and its copy.
  *
- * The copy deliberately does not mention candidate matches: `migrationStatusRpc` exposes only
- * `{ revision, mapped, unmapped, changedGoals }`, so the journal's `candidates` are not available
- * to the client and the picker lists every Workspace rather than a shortlist. Claiming otherwise
- * would promise an affordance the UI cannot deliver.
+ * The copy deliberately does not mention candidate matches: `migrationStatusRpc` exposes mapping
+ * state, the manual∪mapped `owners` union, and ownerless summaries, but not the journal's
+ * `candidates`. The picker therefore lists every Workspace rather than a shortlist.
  *
  * A missing status (still loading) renders nothing. An empty revision hides mapping actions, but
- * ownerless proposals/approvals still render as read-only summaries because they have no mapping
- * path and would otherwise remain invisible.
+ * ownerless Legacy records still render as read-only summaries because they have no automatic
+ * mapping path and would otherwise remain invisible.
  */
 export function legacyMappingBanner(status: MigrationStatus | undefined, t: Translate): LegacyMappingBannerView | null {
   if (!status) return null;
@@ -48,6 +60,7 @@ export function legacyMappingBanner(status: MigrationStatus | undefined, t: Tran
     revision: status.revision,
     unmapped: canMap ? status.unmapped : [],
     mapped: status.mapped,
+    owners: status.owners ?? ownersFromMapped(status.mapped),
     unowned,
     title: canMap ? t("migration.pending", { count: status.unmapped.length }) : t("migration.unownedTitle"),
     detail: canMap ? t("migration.detail") : t("migration.unownedDetail"),
@@ -67,8 +80,8 @@ export function legacyMappingBanner(status: MigrationStatus | undefined, t: Tran
  * Workspace another legacy project already owns is rejected as `INVALID_INPUT` — one owner per
  * Workspace. The binding reason is reported first because it is the one the operator can fix.
  */
-export function mappingTargets(workspaces: MappingWorkspace[], mapped: Record<string, string>, t: Translate): MappingTarget[] {
-  const ownerByWorkspace = new Map(Object.entries(mapped).map(([legacyProjectId, workspaceId]) => [workspaceId, legacyProjectId]));
+export function mappingTargets(workspaces: MappingWorkspace[], owners: Record<string, string>, t: Translate): MappingTarget[] {
+  const ownerByWorkspace = new Map(Object.entries(owners));
   return workspaces.map((workspace) => {
     if (!workspace.configured) {
       return { ...workspace, selectable: false, reason: t("migration.bindFirst") };

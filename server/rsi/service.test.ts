@@ -61,6 +61,29 @@ describe("ProjectRsiService", () => {
     expect((await store.list("rsi-reports"))[0]).toMatchObject({ workspaceId: "wks_a" });
   });
 
+  it("runs non-Git analysis without a baseline and never auto-executes its opportunities", async () => {
+    const goals = new GoalService({ store, clock: () => now });
+    const create = vi.spyOn(goals, "create");
+    const headSha = vi.fn(async () => { throw new Error("Git baseline must not be read"); });
+    const report = RsiReportSchema.parse({
+      schemaVersion: 1, id: "report_directory", workspaceId: "wks_a", trigger: "manual", status: "complete",
+      dimensions: [], opportunityIds: ["o_directory"], opportunities: [opportunity({ id: "o_directory", fingerprint: "fp_directory" })], startedAt: now, finishedAt: now,
+    });
+    const analysis = { run: vi.fn().mockResolvedValue(report) };
+    const service = new ProjectRsiService({
+      store, goals, analysis: analysis as never, opportunities: new OpportunityService({ store, now: () => now }), policy,
+      trustedCommands: [["npm", "test"]], headSha, analysisMode: "directory", now: () => now,
+    });
+
+    await service.scan(workspaceA, "manual", []);
+
+    expect(headSha).not.toHaveBeenCalled();
+    expect(analysis.run).toHaveBeenCalledWith(expect.objectContaining({ analysisMode: "directory", headSha: undefined }));
+    expect(create).not.toHaveBeenCalled();
+    expect(await store.list("goals")).toEqual([]);
+    expect(await store.list("opportunities")).toEqual([expect.objectContaining({ workspaceId: "wks_a", status: "proposed" })]);
+  });
+
   it("persists a failed report when analysis throws", async () => {
     const goals = new GoalService({ store, clock: () => now });
     const service = new ProjectRsiService({ store, goals, analysis: { run: vi.fn().mockRejectedValue(new Error("provider down")) } as never, opportunities: new OpportunityService({ store, now: () => now }), policy, trustedCommands: [["npm", "test"]], headSha: async () => "a".repeat(40), now: () => now });

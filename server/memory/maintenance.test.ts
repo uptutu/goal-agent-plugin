@@ -56,6 +56,21 @@ describe("memory maintenance", () => {
     expect(run.cleanupCandidates).not.toContain("m_b");
     expect(run.summary).toContain("Reviewed 1 project memories");
   });
+  it("never promotes two ownerless legacy memories into global memory", async () => {
+    const globalStore = new StateStore(await mkdtemp(join(tmpdir(), "maintenance-global-")));
+    const runtimeMemoryStore = new MemoryStore({ projectStore: store, globalStore });
+    const legacyA: MemoryRecord = { ...memory, id: "m_legacy_a", workspaceId: undefined, projectId: "wks_a", projects: ["wks_a"], evidenceRefs: ["test:1"], fixRefs: ["fix:1"] };
+    const legacyB: MemoryRecord = { ...memory, id: "m_legacy_b", workspaceId: undefined, projectId: "wks_b", projects: ["wks_b"], evidenceRefs: ["test:1"], fixRefs: ["fix:1"] };
+    await runtimeMemoryStore.write(legacyA);
+    await runtimeMemoryStore.write(legacyB);
+    await new MaintenanceRunner({ store, memoryStore: runtimeMemoryStore, now: () => now }).runMonthly(workspace, "2026-12");
+    expect(await globalStore.list("memories")).toEqual([]);
+    expect(await store.read("memories", legacyA.id)).toMatchObject({ scope: "project" });
+    expect(await store.read("memories", legacyB.id)).toMatchObject({ scope: "project" });
+    expect(await store.read("memories", legacyA.id)).not.toHaveProperty("workspaceId");
+    expect(await store.read("memories", legacyB.id)).not.toHaveProperty("workspaceId");
+  });
+
   it("hashes path-like Workspace IDs in maintenance-run filename keys", async () => {
     const pathLike = workspaceConfig("wks_ops/weekly run");
     const runner = new MaintenanceRunner({ store, memoryStore, now: () => now });

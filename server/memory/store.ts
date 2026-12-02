@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { MemoryRecordSchema, memoryOwnerId, type MemoryRecord } from "../../shared/rsi-model";
+import { MemoryRecordSchema, memoryOwnerId, type MemoryRecord, type MemoryScope } from "../../shared/rsi-model";
 import type { StoredEvent } from "../../shared/model";
 import { DomainError } from "../errors";
 import { StateStore } from "../state/store";
@@ -24,10 +24,11 @@ export class MemoryStore {
       .filter((record) => memoryOwnerId(record) === workspaceId && record.status !== "deleted");
   }
 
+  /** Runtime cross-Workspace maintenance input; ownerless legacy rows remain migration-only. */
   async listAllProject(): Promise<MemoryRecord[]> {
     return (await this.options.projectStore.list<MemoryRecord>("memories"))
       .map((record) => MemoryRecordSchema.parse(record))
-      .filter((record) => record.scope !== "global" && record.status !== "deleted");
+      .filter((record) => record.scope !== "global" && memoryOwnerId(record) !== undefined && record.status !== "deleted");
   }
 
   async listGlobal(): Promise<MemoryRecord[]> {
@@ -37,11 +38,19 @@ export class MemoryStore {
       .filter((record) => record.scope === "global" && record.status !== "deleted");
   }
 
-  async read(id: string): Promise<MemoryRecord | null> {
-    for (const store of [this.options.projectStore, this.options.globalStore]) {
+  async read(id: string, scope?: MemoryScope): Promise<MemoryRecord | null> {
+    // Global memory is Host-level and wins when an ambiguous caller supplies only an ID. Purge
+    // callers pass the displayed scope explicitly, so a project row can never delete a global row
+    // that happens to share its filename.
+    const stores = scope === "global"
+      ? [this.options.globalStore]
+      : scope
+        ? [this.options.projectStore]
+        : [this.options.globalStore, this.options.projectStore];
+    for (const store of stores) {
       if (!store) continue;
       const record = await store.read<MemoryRecord>("memories", id);
-      if (record) return MemoryRecordSchema.parse(record);
+      if (record && (!scope || record.scope === scope)) return MemoryRecordSchema.parse(record);
     }
     return null;
   }
@@ -54,20 +63,33 @@ export class MemoryStore {
 
   async purge(record: MemoryRecord): Promise<void> {
     await this.target(record).delete("memories", record.id);
-    if (record.scope === "global" && this.options.globalStore !== this.options.projectStore) {
-      await this.options.projectStore.delete("memories", record.id);
-    }
   }
 
-  async purgeDeep(id: string): Promise<MemoryRecord | null> {
-    const record = await this.read(id);
+  async purgeDeep(id: string, scope: MemoryScope, authorize: (record: MemoryRecord) => boolean): Promise<MemoryRecord | null> {
+    const record = await this.read(id, scope);
     if (!record) return null;
     const project = await this.options.projectStore.list<MemoryRecord>("memories");
     const global = this.options.globalStore ? await this.options.globalStore.list<MemoryRecord>("memories") : [];
-    const linked = [...project, ...global].filter((item) => item.id === id || item.sourceMemoryIds.includes(id));
+    const all = [...project, ...global];
+    const linkedIds = new Set([id]);
+    // Links are directional in the data: a promoted global names its project sources, while a
+    // project copy may not name the global. Walk both directions so a Host-level global purge
+    // removes the copies it was promoted from, without weakening per-copy authorization.
+    for (;;) {
+      const referencedByLinked = new Set(all.filter((item) => linkedIds.has(item.id)).flatMap((item) => item.sourceMemoryIds));
+      const added = all.filter((item) => !linkedIds.has(item.id) && (
+        item.sourceMemoryIds.some((source) => linkedIds.has(source)) || referencedByLinked.has(item.id)
+      ));
+      if (!added.length) break;
+      for (const item of added) linkedIds.add(item.id);
+    }
+    const linked = all.filter((item) => linkedIds.has(item.id));
     for (const item of linked) {
-      await this.options.projectStore.delete("memories", item.id);
-      await this.options.globalStore?.delete("memories", item.id);
+      // Authorization is per copy, after the root's scope/owner proof. A Workspace project purge
+      // cannot delete a promoted global copy; a Host-level global purge may remove linked copies.
+      if (!authorize(item)) continue;
+      if (item.scope === "global") await this.options.globalStore?.delete("memories", item.id);
+      else await this.options.projectStore.delete("memories", item.id);
     }
     return record;
   }

@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Alert, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { goalSnapshotRpc } from "../shared/snapshot";
 import { rsiMemoryPurgeRpc, rsiOpportunityDecisionRpc, rsiPolicySuggestionDecisionRpc, rsiScanNowRpc, rsiSkillDecisionRpc } from "../shared/rsi-rpc";
+import type { MemoryScope } from "../shared/rsi-model";
 import { formatDateTime, useMessages } from "./messages";
 import {
   canDecideOpportunity,
@@ -62,8 +63,8 @@ export function RsiScreen({ theme }: PluginScreenProps) {
   // target and the button stays disabled.
   const scan = useMutation({ mutationFn: () => workspaceId ? scanRpc({ workspaceId, trigger: "manual" }) : Promise.reject(new Error(noScope)), onSuccess: refresh });
   const decide = useMutation({ mutationFn: (input: { opportunityId: string; decision: "approve" | "reject" | "defer" }) => workspaceId ? opportunityRpc({ workspaceId, ...input, reason }) : Promise.reject(new Error(noScope)), onSuccess: () => { setReason(""); refresh(); } });
-  const purge = useMutation({ mutationFn: (memoryId: string) => workspaceId ? memoryRpc({ workspaceId, memoryId, reason }) : Promise.reject(new Error(noScope)), onSuccess: () => { setReason(""); refresh(); } });
-  const confirmPurge = (memoryId: string) => {
+  const purge = useMutation({ mutationFn: (target: { memoryId: string; memoryScope: MemoryScope }) => workspaceId ? memoryRpc({ workspaceId, ...target, reason }) : Promise.reject(new Error(noScope)), onSuccess: () => { setReason(""); refresh(); } });
+  const confirmPurge = (memoryId: string, memoryScope: MemoryScope) => {
     if (!reason.trim()) {
       Alert.alert(t("workspaces.rsi.reasonRequired"), t("workspaces.rsi.purgeReason"), [
         { text: t("workspaces.rsi.dismiss") },
@@ -72,7 +73,7 @@ export function RsiScreen({ theme }: PluginScreenProps) {
     }
     Alert.alert(t("workspaces.rsi.purgeTitle"), t("workspaces.rsi.purgeDetail"), [
       { text: t("workspaces.rsi.cancel"), style: "cancel" },
-      { text: t("workspaces.rsi.confirmDelete"), style: "destructive", onPress: () => purge.mutate(memoryId) },
+      { text: t("workspaces.rsi.confirmDelete"), style: "destructive", onPress: () => purge.mutate({ memoryId, memoryScope }) },
     ]);
   };
   const skill = useMutation({ mutationFn: (input: { skillId: string; decision: "approve" | "reject" }) => workspaceId ? skillRpc({ workspaceId, ...input, reason }) : Promise.reject(new Error(noScope)), onSuccess: () => { setReason(""); refresh(); } });
@@ -177,7 +178,7 @@ export function RsiScreen({ theme }: PluginScreenProps) {
 
     <Text style={styles.section}>{t("workspaces.rsi.memoryTitle")}</Text>
     {[...data.projectMemories.map((memory) => ({ ...memory, displayScope: "project" })), ...data.globalMemories.map((memory) => ({ ...memory, displayScope: "global" }))].map((memory) => (
-      <View key={memory.id} style={styles.card}>
+      <View key={`${memory.displayScope}:${memory.id}`} style={styles.card}>
         <View style={styles.row}>
           <Text style={styles.cardTitle}>{memory.rule}</Text>
           <Text style={styles.muted}>{formatMemoryScope(memory.displayScope, t)}</Text>
@@ -190,7 +191,7 @@ export function RsiScreen({ theme }: PluginScreenProps) {
           status: formatRsiStatus(memory.status, t),
         })}</Text>
         <Text style={styles.muted}>{t("workspaces.rsi.memoryEvidence", { refs: memory.evidenceRefs.join(", ") || "—" })}</Text>
-        <Pressable accessibilityRole="button" style={[styles.secondary, !workspaceId ? styles.disabled : null]} disabled={!workspaceId} onPress={() => confirmPurge(memory.id)}>
+        <Pressable accessibilityRole="button" style={[styles.secondary, !workspaceId ? styles.disabled : null]} disabled={!workspaceId} onPress={() => confirmPurge(memory.id, memory.scope)}>
           <Text>{t("workspaces.rsi.delete")}</Text>
         </Pressable>
       </View>

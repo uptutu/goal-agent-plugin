@@ -22,7 +22,7 @@ describe("RSI RPC contracts", () => {
       [rsiScanNowRpc, { trigger: "manual" }],
       [rsiOpportunityDecisionRpc, { opportunityId: "o1", decision: "reject", reason: "not aligned" }],
       [rsiMemoryCaptureRpc, { text: "correction" }],
-      [rsiMemoryPurgeRpc, { memoryId: "m1", reason: "cleanup" }],
+      [rsiMemoryPurgeRpc, { memoryId: "m1", memoryScope: "project", reason: "cleanup" }],
       [rsiSkillDecisionRpc, { skillId: "s1", decision: "approve", reason: "ok" }],
       [rsiPolicySuggestionDecisionRpc, { suggestionId: "ps1", decision: "reject", reason: "no" }],
     ];
@@ -40,7 +40,8 @@ describe("RSI RPC contracts", () => {
     expect(rsiScanNowRpc.input.safeParse({ workspaceId: "wks_a" }).success).toBe(true);
     expect(rsiOpportunityDecisionRpc.input.safeParse({ workspaceId: "wks_a", opportunityId: "o1", decision: "approve", reason: "aligned" }).success).toBe(true);
     expect(rsiMemoryCaptureRpc.input.safeParse({ workspaceId: "wks_a", text: "correction", goalId: "goal_1" }).success).toBe(true);
-    expect(rsiMemoryPurgeRpc.input.safeParse({ workspaceId: "wks_a", memoryId: "m1", reason: "confirmed cleanup" }).success).toBe(true);
+    expect(rsiMemoryPurgeRpc.input.safeParse({ workspaceId: "wks_a", memoryId: "m1", memoryScope: "project", reason: "confirmed cleanup" }).success).toBe(true);
+    expect(rsiMemoryPurgeRpc.input.safeParse({ workspaceId: "wks_a", memoryId: "m1", reason: "confirmed cleanup" }).success).toBe(false);
     expect(rsiSkillDecisionRpc.input.safeParse({ workspaceId: "wks_a", skillId: "s1", decision: "reject", reason: "no" }).success).toBe(true);
     expect(rsiPolicySuggestionDecisionRpc.input.safeParse({ workspaceId: "wks_a", suggestionId: "ps1", decision: "approve", reason: "yes" }).success).toBe(true);
   });

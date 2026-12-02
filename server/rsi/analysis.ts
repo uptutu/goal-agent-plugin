@@ -4,8 +4,9 @@ import { RsiDimensionSchema, RsiReportSchema, type RsiDimension, type RsiOpportu
 import type { WorkspaceConfig } from "../../shared/workspace";
 
 export type DimensionAnalysis = { dimension: RsiDimension; summary: string; opportunities: RsiOpportunity[]; unavailable: string[] };
-export type AnalyzeDimensionInput = { workspace: WorkspaceConfig; trigger: RsiTrigger; since?: string; goals: GoalRecord[]; dimension: RsiDimension; budget: Required<Pick<RsiPolicy, "maxAgentCallsPerScan" | "maxScanDurationMs">>; headSha?: string; signal: AbortSignal };
-export type RunAnalysisInput = { workspace: WorkspaceConfig; trigger: RsiTrigger; since?: string; goals: GoalRecord[]; budget?: Partial<RsiPolicy>; headSha?: string };
+export type AnalysisMode = "git" | "directory";
+export type AnalyzeDimensionInput = { workspace: WorkspaceConfig; trigger: RsiTrigger; since?: string; goals: GoalRecord[]; dimension: RsiDimension; budget: Required<Pick<RsiPolicy, "maxAgentCallsPerScan" | "maxScanDurationMs">>; headSha?: string; analysisMode?: AnalysisMode; signal: AbortSignal };
+export type RunAnalysisInput = { workspace: WorkspaceConfig; trigger: RsiTrigger; since?: string; goals: GoalRecord[]; budget?: Partial<RsiPolicy>; headSha?: string; analysisMode?: AnalysisMode };
 
 const dimensions = RsiDimensionSchema.options;
 
@@ -42,7 +43,7 @@ export class AnalysisEngine {
       agentCalls++;
       try {
         const deadlineReached = new Promise<never>((_resolve, reject) => controller.signal.addEventListener("abort", () => reject(new Error("Absolute scan deadline reached")), { once: true }));
-        const result = await Promise.race([this.options.analyzeDimension({ workspace: input.workspace, trigger: input.trigger, since: input.since, goals: input.goals, dimension, budget, headSha: input.headSha, signal: controller.signal }), deadlineReached]);
+        const result = await Promise.race([this.options.analyzeDimension({ workspace: input.workspace, trigger: input.trigger, since: input.since, goals: input.goals, dimension, budget, headSha: input.headSha, analysisMode: input.analysisMode, signal: controller.signal }), deadlineReached]);
         reports.push({ dimension, summary: result.summary, unavailable: result.unavailable });
         opportunities.push(...result.opportunities);
         unavailable.push(...result.unavailable.map((item) => `${dimension}: ${item}`));

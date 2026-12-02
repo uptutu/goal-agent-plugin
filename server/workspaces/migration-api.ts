@@ -3,7 +3,8 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type { LegacyRecordSummary, MigrationStatus } from "../../shared/migration-rpc";
 import { mapLegacyProjectRpc, migrationStatusRpc } from "../../shared/migration-rpc";
 import type { StateStore } from "../state/store";
-import { mapLegacyProject, readMigrationJournal, type WorkspaceMigrationReport, type WorkspaceRegistryLike } from "../state/workspace-migration";
+import { mapLegacyProject, readMigrationJournal, workspaceOwners, type WorkspaceMigrationReport, type WorkspaceRegistryLike } from "../state/workspace-migration";
+import { registerOnce } from "../register-once";
 
 export type MigrationApiServices = {
   store: StateStore;
@@ -12,34 +13,57 @@ export type MigrationApiServices = {
 };
 
 /** Empty mapping state for an install where the migration has never run. */
-const EMPTY_STATUS: MigrationStatus = { revision: "", mapped: {}, unmapped: [], changedGoals: 0, unowned: [] };
+const EMPTY_STATUS: MigrationStatus = { revision: "", mapped: {}, owners: {}, unmapped: [], changedGoals: 0, unowned: [] };
 
 function text(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value : undefined;
 }
 
 /**
- * Read-only summaries for legacy proposals/approvals that have no explicit Workspace owner. They
- * are never auto-assigned: unlike Goals and RSI records, the migration has no ownership root for
- * them. Listing them here is the only runtime surface that keeps them visible.
+ * Read-only summaries for Legacy records that have no explicit Workspace owner. They are never
+ * auto-assigned: proposals/approvals have no ownership root, and ownerless Goals/RSI/memory stay
+ * visible without guessing a Workspace from a colliding legacy project ID.
  */
 async function unownedLegacyRecords(store: StateStore): Promise<LegacyRecordSummary[]> {
   const summaries: LegacyRecordSummary[] = [];
+  const add = (collection: string, record: Record<string, unknown>, kind: LegacyRecordSummary["kind"], title: string) => {
+    if (text(record.workspaceId)) return;
+    const id = text(record.id);
+    if (!id) return;
+    summaries.push({ id, title, status: text(record.status) ?? "unknown", kind, collection });
+  };
   for (const [collection, kind] of [["proposals", "proposal"], ["approvals", "approval"]] as const) {
     for (const record of await store.list<Record<string, unknown>>(collection)) {
-      if (text(record.workspaceId)) continue;
-      const id = text(record.id);
-      if (!id) continue;
       const proposal = record.proposal && typeof record.proposal === "object" ? record.proposal as Record<string, unknown> : {};
-      summaries.push({ id, title: text(record.title) ?? text(proposal.title) ?? id, status: text(record.status) ?? "unknown", kind });
+      add(collection, record, kind, text(record.title) ?? text(proposal.title) ?? text(record.id) ?? "Legacy record");
     }
   }
-  return summaries.sort((a, b) => a.id.localeCompare(b.id) || a.kind.localeCompare(b.kind));
+  for (const record of await store.list<Record<string, unknown>>("goals")) {
+    const spec = record.spec && typeof record.spec === "object" ? record.spec as Record<string, unknown> : {};
+    add("goals", record, "goal", text(spec.title) ?? text(record.rawInput) ?? text(record.id) ?? "Legacy goal");
+  }
+  for (const collection of ["rsi-reports", "opportunities", "skill-proposals", "policy-suggestions", "maintenance-runs"]) {
+    for (const record of await store.list<Record<string, unknown>>(collection)) {
+      add(collection, record, "rsi", text(record.title) ?? text(record.expectedImpact) ?? text(record.summary) ?? text(record.id) ?? "Legacy RSI record");
+    }
+  }
+  for (const record of await store.list<Record<string, unknown>>("memories")) {
+    if (record.scope === "global") continue;
+    add("memories", record, "memory", text(record.rule) ?? text(record.id) ?? "Legacy memory");
+  }
+  return summaries.sort((a, b) => a.id.localeCompare(b.id) || a.kind.localeCompare(b.kind) || (a.collection ?? "").localeCompare(b.collection ?? ""));
 }
 
 /** Projects a journal and the ownerless-record summaries onto the RPC output. */
 function statusOf(journal: WorkspaceMigrationReport, unowned: LegacyRecordSummary[]): MigrationStatus {
-  return { revision: journal.revision, mapped: journal.mapped, unmapped: journal.unmapped, changedGoals: journal.changedGoals, unowned };
+  return {
+    revision: journal.revision,
+    mapped: journal.mapped,
+    owners: Object.fromEntries(workspaceOwners(journal)),
+    unmapped: journal.unmapped,
+    changedGoals: journal.changedGoals,
+    unowned,
+  };
 }
 
 export async function migrationStatus(services: MigrationApiServices): Promise<MigrationStatus> {
@@ -63,7 +87,7 @@ export async function mapLegacyProjectHandler(services: MigrationApiServices, in
  * call, matching the Workspace and RSI APIs, so a settings/reload re-boot swaps in a fresh store
  * without re-registering handlers.
  */
-export function registerMigrationApi(server: PluginServerContext, services: () => Promise<MigrationApiServices>) {
-  server.handle(migrationStatusRpc, async () => migrationStatus(await services()));
-  server.handle(mapLegacyProjectRpc, async (input) => mapLegacyProjectHandler(await services(), input));
+export function registerMigrationApi(server: PluginServerContext, services: () => Promise<MigrationApiServices>, registered?: Set<string>) {
+  registerOnce(registered, migrationStatusRpc.name, () => server.handle(migrationStatusRpc, async () => migrationStatus(await services())));
+  registerOnce(registered, mapLegacyProjectRpc.name, () => server.handle(mapLegacyProjectRpc, async (input) => mapLegacyProjectHandler(await services(), input)));
 }

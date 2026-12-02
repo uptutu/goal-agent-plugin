@@ -36,7 +36,7 @@ import { MaintenanceRunner } from "./server/memory/maintenance";
 import { RsiMaintenanceScheduler } from "./server/rsi/scheduler";
 import { formatMemoryContext, retrieveMemories } from "./server/memory/retrieval";
 import { registerRsiApi, type RsiApiServices } from "./server/rsi-api";
-import { createReadOnlySnapshot } from "./server/rsi/workspace";
+import { createReadOnlyDirectorySnapshot, createReadOnlySnapshot } from "./server/rsi/workspace";
 import { MemoryIngestionService } from "./server/memory/ingestion";
 import { PaseoWorkspaceResolver } from "./server/workspaces/resolver";
 import { WorkspaceRegistry } from "./server/workspaces/registry";
@@ -53,7 +53,10 @@ async function runPrompt(paseo: PaseoApi, input: { cwd: string; provider: string
 }
 
 async function analyzeWithAgent(paseo: PaseoApi, input: AnalyzeDimensionInput): Promise<DimensionAnalysis> {
-  const snapshot = await createReadOnlySnapshot(input.workspace.repoPath, input.workspace.baseBranch);
+  const analysisMode = input.analysisMode ?? "git";
+  const snapshot = analysisMode === "directory"
+    ? await createReadOnlyDirectorySnapshot(input.workspace.repoPath)
+    : await createReadOnlySnapshot(input.workspace.repoPath, input.workspace.baseBranch);
   let modeId: string | undefined;
   try {
     const modes = await paseo.providers.listModes(input.workspace.provider, { cwd: snapshot.cwd });
@@ -63,7 +66,7 @@ async function analyzeWithAgent(paseo: PaseoApi, input: AnalyzeDimensionInput): 
   try {
     text = await runPrompt(paseo, {
       cwd: snapshot.cwd, provider: input.workspace.provider, title: `RSI ${input.dimension} review`, modeId, signal: input.signal,
-      prompt: `Perform a read-only ${input.dimension} review for workspace ${input.workspace.workspaceId}. Read AGENTS.md, LESSONS.md, goals, runs, evidence, Git history, CI/issues/docs and available metrics. Do not modify files. Return only JSON {summary,opportunities,unavailable}. Each opportunity must include title,summary,evidence:[{kind,ref,summary}],acceptance:[{id,description,kind,command}],paths,risk,confidence,value,urgency,effort,goalAlignment,dependencies. Return [] when evidence is insufficient. Baseline SHA: ${input.headSha ?? "unknown"}. Goals: ${JSON.stringify(input.goals.map((goal) => ({ id: goal.id, title: goal.spec?.title, status: goal.status, revision: goal.revision })))}`,
+      prompt: `Perform a read-only ${input.dimension} review for workspace ${input.workspace.workspaceId}. Read AGENTS.md, LESSONS.md, goals, runs, evidence, ${analysisMode === "git" ? "Git history, " : ""}CI/issues/docs and available metrics. Do not modify files. Return only JSON {summary,opportunities,unavailable}. Each opportunity must include title,summary,evidence:[{kind,ref,summary}],acceptance:[{id,description,kind,command}],paths,risk,confidence,value,urgency,effort,goalAlignment,dependencies. Return [] when evidence is insufficient. Baseline SHA: ${input.headSha ?? "not applicable"}. Goals: ${JSON.stringify(input.goals.map((goal) => ({ id: goal.id, title: goal.spec?.title, status: goal.status, revision: goal.revision })))}`,
     });
     await snapshot.assertOriginalUnchanged();
   } finally {
@@ -97,7 +100,7 @@ export default function contribute(server: PluginServerContext) {
    * Teardown for the current boot's Scheduler. A settings-save re-boot must run this before
    * starting a new Scheduler, or the previous one keeps ticking against a stale store.
    */
-  let cleanup = () => {};
+  let cleanup: () => void | Promise<void> = () => {};
   /** Native settings subscription teardown; lives for the plugin's lifetime, not per boot. */
   let settingsUnsubscribe: (() => void | Promise<void>) | null = null;
   let store: StateStore | null = null;
@@ -214,9 +217,7 @@ export default function contribute(server: PluginServerContext) {
   let workspaceApiServices: WorkspaceApiServices | null = null;
   let rsiApiServices: RsiApiServices | null = null;
   let migrationApiServices: MigrationApiServices | null = null;
-  let workspaceApiRegistered = false;
-  let rsiApiRegistered = false;
-  let migrationApiRegistered = false;
+  const registeredRpcs = new Set<string>();
   /**
    * Lazy service resolution for an already-registered handler. Handlers are registered before the
    * rest of `boot()` finishes, so a call can land while the services it needs are still being
@@ -234,24 +235,13 @@ export default function contribute(server: PluginServerContext) {
     return resolved;
   };
   /**
-   * Each flag flips only after its `register*` call returns, so a thrown registration leaves the
-   * guard open for the next boot to retry while the registration that already succeeded is never
-   * repeated.
+   * Registration is guarded per RPC name, not per API group. If a later handler in a group throws,
+   * the next boot retries the missing names without re-registering the earlier successful ones.
    */
   const registerApisOnce = () => {
-    if (workspaceApiRegistered && rsiApiRegistered && migrationApiRegistered) return;
-    if (!workspaceApiRegistered) {
-      registerWorkspaceApi(server, () => awaitServices(() => workspaceApiServices));
-      workspaceApiRegistered = true;
-    }
-    if (!migrationApiRegistered) {
-      registerMigrationApi(server, () => awaitServices(() => migrationApiServices));
-      migrationApiRegistered = true;
-    }
-    if (!rsiApiRegistered) {
-      registerRsiApi(server, () => awaitServices(() => rsiApiServices));
-      rsiApiRegistered = true;
-    }
+    registerWorkspaceApi(server, () => awaitServices(() => workspaceApiServices), registeredRpcs);
+    registerMigrationApi(server, () => awaitServices(() => migrationApiServices), registeredRpcs);
+    registerRsiApi(server, () => awaitServices(() => rsiApiServices), registeredRpcs);
   };
 
   /**
@@ -363,6 +353,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(goalAnswerRpc, async (input) => {
     const { store: state, goals: service } = requireState();
     await requireWorkspaceRecord(state, "goals", input.goalId, input.workspaceId);
+    await requireActiveWorkspace(input.workspaceId);
     const goal = await service.answerClarification(input.goalId, input.answer);
     await clarify(goal);
     return goal;
@@ -370,6 +361,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(goalQuestionnaireRpc, async (input) => {
     const { store: state, goals: service } = requireState();
     await requireWorkspaceRecord(state, "goals", input.goalId, input.workspaceId);
+    await requireActiveWorkspace(input.workspaceId);
     const goal = await service.get(input.goalId);
     if (!goal.questionnaire) throw new DomainError("INVALID_TRANSITION", "Questionnaire is not ready");
     validateQuestionnaireAnswers(goal.questionnaire, input.answers);
@@ -405,6 +397,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(riskApprovalRpc, async (input) => {
     const { store: state, goals: service } = requireState();
     await requireWorkspaceRecord(state, "goals", input.goalId, input.workspaceId);
+    if (input.decision === "approve") await requireActiveWorkspace(input.workspaceId);
     const goal = await service.approveRisk(input.goalId, input.decision, input.reason);
     if (goal.status === "clarifying" && goal.questionnaire && goal.questionnaireAnswers.length) await clarify(goal, goal.questionnaireAnswers);
     else if (goal.status === "clarifying") void clarify(goal);
@@ -413,15 +406,27 @@ export default function contribute(server: PluginServerContext) {
 
   async function clarify(initial: GoalRecord, answers?: GoalRecord["questionnaireAnswers"]): Promise<boolean> {
     if (!store) return false;
-    // Clarification runs with the Goal's own Workspace config. A Goal without a Workspace owner
-    // (pre-migration legacy record) cannot start agent work until the migration maps it, and a
-    // Workspace whose policy is observe never triggers agent clarification.
-    const config = initial.workspaceId && workspaceRegistry ? await workspaceRegistry.get(initial.workspaceId) : null;
-    if (!config || config.automationMode === "observe") return false;
+    // Legacy ownerless Goals and observe-mode Workspaces never launch clarification Agents.
+    const bound = initial.workspaceId && workspaceRegistry ? await workspaceRegistry.get(initial.workspaceId) : null;
+    if (!bound || bound.automationMode === "observe") return false;
     const requestId = randomUUID();
     const phase = answers ? "understanding" as const : "generating" as const;
     const claimed = await store.compareAndSwap<GoalRecord>("goals", initial.id, (current) => current?.status === "clarifying" && current?.clarificationPhase !== "generating" && current?.clarificationPhase !== "understanding", { ...initial, clarificationPhase: phase, clarificationRequestId: requestId });
     if (!claimed) return false;
+    // Clarification launches an Agent, so prove the Workspace is still active/unpaused immediately
+    // before creation. This second check covers a pause/archive that raced the handler's gate.
+    const config = await requireActiveWorkspace(initial.workspaceId!).catch(() => null);
+    if (!config || config.automationMode === "observe") {
+      const current = await store.read<GoalRecord>("goals", initial.id);
+      if (current?.clarificationRequestId === requestId) {
+        await store.compareAndSwap<GoalRecord>("goals", initial.id, (stored) => stored?.clarificationRequestId === requestId, {
+          ...current,
+          clarificationPhase: initial.clarificationPhase ?? "idle",
+          clarificationRequestId: undefined,
+        });
+      }
+      return false;
+    }
     try {
       const source = { ...initial, questionnaireAnswers: answers ?? initial.questionnaireAnswers, clarificationPhase: phase, clarificationRequestId: requestId };
       const understanding = Boolean(answers && source.questionnaire);
@@ -470,7 +475,7 @@ export default function contribute(server: PluginServerContext) {
     if (state.status !== "ready") return;
     // A settings save re-runs boot(): tear down the previous boot's Scheduler first, or it keeps
     // ticking against a stale store alongside the new one.
-    cleanup();
+    await cleanup();
     cleanup = () => {};
     subscribeToNativeSettingsOnce();
     const root = resolveStateDir(String(state.values.stateDir)) || store?.root || "";
@@ -550,11 +555,12 @@ export default function contribute(server: PluginServerContext) {
       if (result.exitCode !== 0) throw new DomainError("EFFECT_UNKNOWN", result.stderr || "Could not read baseline SHA");
       return result.stdout.trim();
     };
-    const rsiServiceFor = (workspace: WorkspaceConfig) => new ProjectRsiService({
+    const rsiServiceFor = (workspace: WorkspaceConfig, analysisMode: "git" | "directory") => new ProjectRsiService({
       store: store!, goals: goals!, analysis, opportunities,
       policy: () => workspace.rsiPolicy,
       trustedCommands: hostTrustedCommands,
-      headSha: headShaFor(workspace),
+      headSha: analysisMode === "git" ? headShaFor(workspace) : undefined,
+      analysisMode,
     });
     // `reconcileGoal` and `executeOpportunity` read neither a baseline SHA nor the RSI policy —
     // only `scan` does, and scans build a per-Workspace service through `rsiServiceFor` with both.
@@ -569,7 +575,11 @@ export default function contribute(server: PluginServerContext) {
       headSha: async () => scanOnly("Baseline SHA"),
     });
     const coordinator = new RsiScanCoordinator({ store });
-    const runScan = (workspace: WorkspaceConfig, trigger: "incremental" | "weekly" | "daily-security" | "manual") => coordinator.run(workspace, async () => rsiServiceFor(workspace).scan(workspace, trigger, await goals!.list()));
+    const runScan = async (workspace: WorkspaceConfig, trigger: "incremental" | "weekly" | "daily-security" | "manual") => {
+      const resolved = await workspaceResolver!.resolve(workspace.workspaceId);
+      const analysisMode = resolved.projectKind === "non_git" ? "directory" : "git";
+      return coordinator.run(workspace, async () => rsiServiceFor(workspace, analysisMode).scan(workspace, trigger, await goals!.list()));
+    };
     const maintenanceRunner = new MaintenanceRunner({ store, memoryStore });
     const maintenanceScheduler = new RsiMaintenanceScheduler({ store, runner: maintenanceRunner, weeklyMaintenanceDay: Number(host.weeklyMaintenanceDay ?? 0), monthlyMaintenanceDay: Number(host.monthlyMaintenanceDay ?? 1) });
     rsiApiServices = {
@@ -645,23 +655,30 @@ export default function contribute(server: PluginServerContext) {
     }, isWorkspaceAvailable: async (workspaceId) => {
       if (!workspaceResolver) return false;
       try {
+        return (await workspaceResolver.resolve(workspaceId)).summary.available;
+      } catch {
+        return false;
+      }
+    }, isWorkspaceExecutable: async (workspaceId) => {
+      if (!workspaceResolver) return false;
+      try {
         const resolved = await workspaceResolver.resolve(workspaceId);
-        // Non-Git blocking (controller ruling): execution fails here, not inside Paseo
-        // worktree creation. Archived/missing/inaccessible Workspaces are also unavailable.
+        // Non-Git Workspaces still allow read-only analysis, but can never create an execution
+        // Worktree. Archived/missing/inaccessible Workspaces are unavailable to both paths.
         return resolved.summary.available && resolved.projectKind === "git";
       } catch {
         return false;
       }
     } });
     await scheduler.start();
-    cleanup = () => { void scheduler.stop(); };
+    cleanup = () => scheduler.stop();
   }
 
   server.addHook("agent.turn.before", async (_input, context) => {
     await gated(context);
   });
   const bootGate = createBootGate(boot);
-  return () => { cleanup(); void settingsUnsubscribe?.(); };
+  return async () => { await cleanup(); await settingsUnsubscribe?.(); };
 }
 
 import { runCommand } from "./server/security/command";

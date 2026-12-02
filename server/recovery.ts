@@ -22,9 +22,9 @@ export async function recoverState({ store, deliveries, now }: RecoveryInput): P
   const effects = await store.list<Effect>("effects");
   for (const effect of effects) {
     const goal = await store.read<GoalRecord>("goals", effect.goalId);
-    // Unmapped legacy Goals are ownerless/read-only. In particular, a legacy `projectId` that
-    // happens to equal a Workspace ID must never authorize recovery or external side effects.
-    if (goal && !goal.workspaceId) continue;
+    // Recovery requires a proven Goal owner. Missing Goals and unmapped legacy Goals are
+    // ownerless/read-only; a legacy `projectId` equal to a Workspace ID is never authorization.
+    if (!goal?.workspaceId) continue;
     if (effect.status === "confirmed") {
       if (effect.kind === "merge" && effect.sha && goal && ["merging", "reviewing", "pr-open"].includes(goal.status)) {
         await store.write("goals", goal.id, transitionGoal(goal, { type: "merge", sha: effect.sha }));
@@ -74,7 +74,10 @@ export async function recoverState({ store, deliveries, now }: RecoveryInput): P
     // inside record fields for domain identity and exact matching.
     const ownerId = goal.workspaceId;
     const key = workspaceStateKey(ownerId);
-    const state = await store.read<{ nextScanAt?: string; lastMergedAt?: string }>("rsi-cycles", key);
+    const state = await store.read<{ workspaceId?: string; nextScanAt?: string; lastMergedAt?: string }>("rsi-cycles", key);
+    // The key is only a location, not ownership proof. An existing ownerless/legacy cycle (or one
+    // naming another Workspace) must remain untouched rather than being adopted by this repair.
+    if (state && state.workspaceId !== ownerId) continue;
     if (!state?.nextScanAt || Date.parse(state.nextScanAt) < Date.parse(nextScanAt)) {
       await store.write("rsi-cycles", key, {
         workspaceId: ownerId,
@@ -84,7 +87,7 @@ export async function recoverState({ store, deliveries, now }: RecoveryInput): P
   }
   for (const lock of await store.list<{ executionId: string; goalId: string; step: string; leaseExpiresAt: string; status: string }>("locks")) {
     const goal = await store.read<GoalRecord>("goals", lock.goalId);
-    if (goal && !goal.workspaceId) continue;
+    if (!goal?.workspaceId) continue;
     if (lock.status === "pending" || lock.status === "unknown") {
       await store.write("locks", lock.goalId, { ...lock, status: "unknown" });
       report.recoveredLeases++;

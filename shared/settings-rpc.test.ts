@@ -27,6 +27,14 @@ describe("Workspace settings RPC contracts", () => {
     expect(workspaceSettingsSaveRpc.input.safeParse({ workspaceId: "wks_a", revision: "r1", values: {} }).success).toBe(true);
   });
 
+  it("accepts a partial Workspace patch without materializing defaults", () => {
+    const parsed = workspaceSettingsSaveRpc.input.safeParse({
+      workspaceId: "wks_a", revision: "r1", values: { paused: true, rsiPolicy: { enabled: true } },
+    });
+    expect(parsed.success).toBe(true);
+    expect(parsed.success && parsed.data.values).toEqual({ paused: true, rsiPolicy: { enabled: true } });
+  });
+
   it("Workspace settings values reject client-supplied identity and binding fields", () => {
     for (const key of ["repoPath", "paseoProjectId", "baseBranch", "workspaceId", "boundAt", "lastSeenAt", "bindingVersion", "schemaVersion"]) {
       expect(

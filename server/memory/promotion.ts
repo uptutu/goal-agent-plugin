@@ -1,4 +1,4 @@
-import type { MemoryRecord } from "../../shared/rsi-model";
+import { memoryOwnerId, type MemoryRecord } from "../../shared/rsi-model";
 import { MemoryStore } from "./store";
 
 export type PromotionDecision = { allowed: true; reason: string } | { allowed: false; reason: string };
@@ -44,6 +44,10 @@ export async function promoteMemory(input: { store: MemoryStore; memory: MemoryR
 }
 
 export async function purgeMemory(input: { store: MemoryStore; memory: MemoryRecord; actor: "paseo-client"; reason: string }): Promise<void> {
-  const purged = await input.store.purgeDeep(input.memory.id);
+  const global = input.memory.scope === "global";
+  const owner = memoryOwnerId(input.memory);
+  const purged = await input.store.purgeDeep(input.memory.id, input.memory.scope, (record) =>
+    global || (record.scope !== "global" && memoryOwnerId(record) === owner),
+  );
   await input.store.auditPurge(purged ?? input.memory, input.reason);
 }

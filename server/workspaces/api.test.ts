@@ -82,6 +82,21 @@ describe("Workspace API RPCs", () => {
     expect(b.paused).toBe(false);
   });
 
+  it("keeps removed Workspaces selectable as missing read-only entries", async () => {
+    const store = new StateStore(await mkdtemp(join(tmpdir(), "goal-ws-api-")));
+    const { registry } = registryWith(store, { wks_removed: resolved("wks_removed"), wks_live: resolved("wks_live") });
+    await registry.select("wks_removed");
+    const resolver = { list: vi.fn().mockResolvedValue([summaryFor("wks_live")]) };
+
+    const { workspaces } = await listWorkspaces(registry, resolver);
+
+    expect(workspaces.map((workspace) => workspace.workspaceId)).toEqual(["wks_live", "wks_removed"]);
+    expect(workspaces.find((workspace) => workspace.workspaceId === "wks_removed")).toMatchObject({
+      status: "missing", available: false, configured: true, directory: "/repo", branch: "main",
+    });
+    expect(workspaces.find((workspace) => workspace.workspaceId === "wks_removed")?.unavailableReason).toMatch(/not found/i);
+  });
+
   it("degrades to persisted configs when the resolver list fails", async () => {
     const store = new StateStore(await mkdtemp(join(tmpdir(), "goal-ws-api-")));
     const { registry } = registryWith(store, { wks_a: resolved("wks_a") });

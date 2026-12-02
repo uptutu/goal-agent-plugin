@@ -4,7 +4,7 @@ import { workspaceStateKey } from "./key";
 import { StateStore } from "../state/store";
 import { stableStringify } from "../host-settings";
 import { DomainError } from "../errors";
-import { WorkspaceConfigSchema, WorkspaceSettingsSchema, type WorkspaceConfig, type WorkspaceDefaults, type WorkspaceSettings, type WorkspaceSummary } from "../../shared/workspace";
+import { WorkspaceConfigSchema, WorkspaceSettingsPatchSchema, WorkspaceSettingsSchema, type WorkspaceConfig, type WorkspaceDefaults, type WorkspaceSettings, type WorkspaceSettingsPatch, type WorkspaceSummary } from "../../shared/workspace";
 
 export type WorkspaceSelection = {
   workspace: WorkspaceSummary;
@@ -76,22 +76,38 @@ export class WorkspaceRegistry {
   async select(workspaceId: string): Promise<WorkspaceSelection> {
     const resolved = await this.resolver.resolve(workspaceId);
     const key = workspaceStateKey(workspaceId);
-    const existing = await this.store.read<WorkspaceConfig>(CONFIG_COLLECTION, key);
-    let config: WorkspaceConfig;
-    if (existing) {
-      config = this.refreshBinding(existing, resolved);
-    } else {
-      if (resolved.summary.status === "missing") throw new DomainError("NOT_FOUND", `Unknown workspace: ${workspaceId}`);
-      if (!resolved.repoPath) throw new DomainError("INVALID_INPUT", `Workspace directory is not accessible: ${workspaceId}`);
-      config = this.buildConfig(resolved);
+    for (;;) {
+      const existing = await this.store.read<WorkspaceConfig>(CONFIG_COLLECTION, key);
+      let config: WorkspaceConfig;
+      if (existing) {
+        config = this.refreshBinding(existing, resolved);
+      } else {
+        if (resolved.summary.status === "missing") throw new DomainError("NOT_FOUND", `Unknown workspace: ${workspaceId}`);
+        if (!resolved.repoPath) throw new DomainError("INVALID_INPUT", `Workspace directory is not accessible: ${workspaceId}`);
+        config = this.buildConfig(resolved);
+      }
+      config = { ...config, lastSeenAt: this.clock() };
+      // The binding refresh is a read-modify-write too. Compare the complete record we based this
+      // refresh on so a concurrent settings save (or another select) forces a retry instead of
+      // having its policy/lastSeenAt overwritten by our stale snapshot.
+      const unchanged = existing
+        ? stableStringify(existing)
+        : null;
+      const won = await this.store.compareAndSwap<WorkspaceConfig>(
+        CONFIG_COLLECTION,
+        key,
+        (current) => existing
+          ? current !== null && stableStringify(current) === unchanged
+          : current === null,
+        config,
+      );
+      if (!won) continue;
+      return {
+        workspace: { ...resolved.summary, configured: true, paused: config.paused },
+        config,
+        revision: workspaceConfigRevision(config),
+      };
     }
-    config = { ...config, lastSeenAt: this.clock() };
-    await this.store.write(CONFIG_COLLECTION, key, config);
-    return {
-      workspace: { ...resolved.summary, configured: true, paused: config.paused },
-      config,
-      revision: workspaceConfigRevision(config),
-    };
   }
 
   async get(workspaceId: string): Promise<WorkspaceConfig | null> {
@@ -112,18 +128,31 @@ export class WorkspaceRegistry {
 
   /**
    * Saves editable Workspace policy with optimistic revision checking. Identity and binding
-   * fields are never client-writable: the persisted binding is preserved verbatim and only the
-   * policy fields from `values` are applied. A stale revision fails as INVALID_INPUT so the
-   * client reloads instead of silently overwriting a concurrent change.
+   * fields are never client-writable: the persisted binding is preserved verbatim and the partial
+   * policy patch is merged over it before full validation. A stale revision fails as INVALID_INPUT
+   * so the client reloads instead of silently overwriting a concurrent change.
    */
-  async saveSettings(input: { workspaceId: string; revision: string; values: WorkspaceSettings }): Promise<{ revision: string; values: WorkspaceSettings }> {
+  async saveSettings(input: { workspaceId: string; revision: string; values: WorkspaceSettingsPatch }): Promise<{ revision: string; values: WorkspaceSettings }> {
     const config = await this.get(input.workspaceId);
     if (!config) throw new DomainError("NOT_FOUND", `Unknown workspace: ${input.workspaceId}`);
     const expected = workspaceConfigRevision(config);
     if (input.revision !== expected) throw new DomainError("INVALID_INPUT", "Settings changed elsewhere; reload before saving");
-    const values = WorkspaceSettingsSchema.parse(input.values);
+    const patch = WorkspaceSettingsPatchSchema.parse(input.values);
+    // Validate only after merging: parsing a partial patch with the full settings schema would
+    // materialize defaults for every omitted field and silently reset the operator's policy.
+    const values = WorkspaceSettingsSchema.parse({
+      ...config,
+      ...patch,
+      ...(patch.rsiPolicy ? { rsiPolicy: { ...config.rsiPolicy, ...patch.rsiPolicy } } : {}),
+    });
     const next = WorkspaceConfigSchema.parse({ ...config, ...values });
-    await this.store.write(CONFIG_COLLECTION, workspaceStateKey(input.workspaceId), next);
+    const won = await this.store.compareAndSwap<WorkspaceConfig>(
+      CONFIG_COLLECTION,
+      workspaceStateKey(input.workspaceId),
+      (current) => current !== null && workspaceConfigRevision(current) === input.revision,
+      next,
+    );
+    if (!won) throw new DomainError("INVALID_INPUT", "Settings changed elsewhere; reload before saving");
     return { revision: workspaceConfigRevision(next), values };
   }
 

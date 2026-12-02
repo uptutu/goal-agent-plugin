@@ -41,7 +41,10 @@ export class NightlyRunner {
 
   /** Resolves runtime event ownership: explicit Workspace first, then the owned Goal it references. */
   private eventOwner(event: StoredEvent, ownerByGoalId: Map<string, string>): string | undefined {
-    const direct = event.details.workspaceId;
+    // Raw pre-schema events may predate the `details` default. They are ownerless unless their
+    // explicitly owned Goal supplies the Workspace; legacy `projectId` is never runtime ownership.
+    const details = event.details ?? {};
+    const direct = details.workspaceId;
     if (typeof direct === "string" && direct) return direct;
     return event.goalId ? ownerByGoalId.get(event.goalId) : undefined;
   }

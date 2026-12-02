@@ -63,7 +63,8 @@ npm run verify
 paseo plugin install /absolute/path/to/goal-agent-plugin
 ```
 
-Configure **`stateDir`** in the Goal agent Host settings on first run, or use `paseo plugin settings`. It is
+Set **`stateDir`** through Paseo's native settings or `paseo plugin settings` on first run. The Goal agent
+Host form displays this native-authoritative value read-only; it cannot move the state store. `stateDir` is
 deliberately not defaulted to a development path. There is nothing else to configure for identity: a project
 is a Paseo Workspace, so you pick one in the console rather than entering a repository path. The server
 initializes its store when the first plugin RPC or agent-turn hook supplies a Paseo API context; open the
@@ -71,15 +72,16 @@ console once after installation or reload.
 
 Select a Workspace in the picker, then the console supports creating goals, answering clarification, confirming
 specifications, pausing/resuming, canceling, risk decisions, execution status, evidence (`Not run` included),
-nightly reports, lessons, and Host/Workspace settings. `stateDir` changes require the settings CLI and a plugin
-reload.
+nightly reports, lessons, and Host/Workspace settings. `stateDir` changes require Paseo's native settings or
+the settings CLI, followed by a daemon restart/plugin reload.
 
 ## Upgrading from a single-project install
 
 On every boot the plugin backs up `stateDir` (only when something will change) and migrates legacy
 project-scoped records onto Workspaces, matching each legacy `repoPath` against a Paseo Workspace directory by
 exact path. The migration never guesses: a legacy project with zero or several matches stays unmapped, and the
-console shows a banner where you pick its Workspace explicitly. A Workspace can own only one legacy project.
+console shows a banner where you pick its Workspace explicitly. A Workspace can own only one legacy project,
+and an applied automatic mapping remains pinned if Paseo directories later change.
 See [docs/goal-agent-operations.md](docs/goal-agent-operations.md#workspace-migration) for the backup location,
 the journal, and the known limitations.
 
@@ -96,6 +98,7 @@ scope and acceptance criteria, and explicitly confirm before the specification h
 - No new Goal, scan, or execution starts in a paused, archived, missing, or unreachable Workspace; its history
   stays readable.
 - Goal implementation always runs in a new isolated Paseo Worktree, never in the management Workspace directory.
+- Non-Git Workspaces allow scheduled/manual read-only RSI analysis, but code execution and auto-implementation stay blocked.
 - No implementation starts before `clarifying → awaiting-confirmation → approved`.
 - Objective evidence is collected after the implementation commit and bound to that HEAD.
 - A required failed or `Not run` check blocks PR creation.

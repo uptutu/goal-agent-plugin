@@ -14,7 +14,9 @@ export const LegacyRecordSummarySchema = z.object({
   id: z.string().min(1),
   title: z.string(),
   status: z.string(),
-  kind: z.enum(["proposal", "approval"]),
+  kind: z.enum(["proposal", "approval", "goal", "rsi", "memory"]),
+  /** Source collection; keeps same-ID records from different Legacy collections distinguishable. */
+  collection: z.string().min(1).optional(),
 });
 export type LegacyRecordSummary = z.infer<typeof LegacyRecordSummarySchema>;
 
@@ -23,9 +25,11 @@ const MigrationStatusSchema = z.object({
   revision: z.string(),
   /** Legacy project ID → Workspace ID for every resolved owner. */
   mapped: z.record(z.string(), WorkspaceIdSchema).default({}),
+  /** Workspace ID → legacy owner for the manual∪automatic∪mapped union, including ghost owners. */
+  owners: z.record(WorkspaceIdSchema, z.string().min(1)).optional(),
   /** Legacy project IDs that stay legacy and read-only until an operator maps them. */
   unmapped: z.array(z.string()).default([]),
-  /** Ownerless legacy proposals/approvals, surfaced read-only; migration never assigns them. */
+  /** Ownerless Legacy Goals/RSI/memory/proposals/approvals, surfaced read-only; migration never assigns them. */
   unowned: z.array(LegacyRecordSummarySchema).optional(),
   changedGoals: z.number().int().nonnegative().default(0),
 });

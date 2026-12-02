@@ -23,7 +23,9 @@ show; the sidebar badge remains a separate Host-level aggregate.
 Host settings are Host-wide and apply to the plugin, not to one project:
 
 - `stateDir`: absolute directory for versioned JSON state. There is no hard-coded fallback and it is the only
-  setting required before first use. Changes require the plugin settings CLI and a daemon restart.
+  setting required before first use. This value is native-authoritative: set it through Paseo's native settings
+  or `paseo plugin settings`. The Goal agent Host form displays it read-only and cannot persist a move; changes
+  require a daemon restart/plugin reload.
 - `defaultBranch`: fallback base branch when Paseo reports none for a Workspace.
 - `globalMemoryDir` and `globalMemoryMode`: Host-level cross-Workspace memory; empty directory disables it.
 - `deepReviewIntervalDays`, `weeklyMaintenanceDay`, `monthlyMaintenanceDay`, `dailySecurityScan`: cadences.
@@ -56,8 +58,8 @@ revision and reject stale edits.
 A Workspace that is paused, archived, removed from Paseo, has lost its directory, or cannot be reached starts
 no new Goal, scan, or execution. Its stored history stays readable, and the console shows why work is blocked.
 Runs already in flight keep their execution Worktree for recovery and audit. Restoring the Workspace makes its
-existing state usable again with no rebuild. A non-Git Workspace can hold Goal drafts and read-only RSI
-analysis but never enters code execution.
+existing state usable again with no rebuild. A non-Git Workspace can hold Goal drafts and scheduled/manual
+read-only RSI analysis, but never enters code execution or auto-implementation.
 
 ## Goal flow
 
@@ -124,9 +126,10 @@ migration runs on every boot and is safe to repeat.
 
 - **Backup first.** Before the first record write, `stateDir` is copied to a sibling
   `<name>-backup-<timestamp>` directory, so every mapping is reversible. A run that changes nothing takes no
-  backup.
+  new backup and retains the last non-null `backupDir` in the journal.
 - **Journaled.** `stateDir/meta/workspace-migration.json` records the mapping, the ambiguous candidates, the
-  re-keyed files, the conflicts, the backup path, and a revision over the mapping state.
+  re-keyed files, the conflicts, the backup path, and a revision over the mapping state. Automatic mappings
+  are persisted once applied and remain sticky when Paseo directories change.
 - **Idempotent.** Only records whose value would actually change are written; a rerun reports zero changes.
 - **Never guesses.** A legacy project is mapped only when **exactly one** Paseo Workspace's directory equals
   its `repoPath` by exact path. Zero matches, several matches, or a Workspace another legacy project already
@@ -142,8 +145,9 @@ selected once (binding is the proof Paseo resolved it), and the journal revision
 decision, so a concurrent migration invalidates it instead of silently re-owning records. Operator mappings
 are sticky: a later automatic rerun never overrides them.
 
-Legacy proposals and approvals have no Goal ownership root, so the migration never assigns them. The same
-banner lists their `id`, `title`, `status`, and `kind` as read-only summaries; they remain untouched on disk.
+Ownerless Legacy Goals, RSI records, project memories, proposals, and approvals are never assigned by guessing.
+The same banner lists their `id`, `title`, `status`, and `kind` as read-only summaries; they remain untouched
+on disk until an explicit mapping gives them an owner.
 
 A mapping cannot be reassigned, because the records have already moved. Recovery is the backup directory:
 stop the plugin, restore the pre-migration `stateDir`, and confirm no `pending` or `unknown` effects remain

@@ -7,7 +7,7 @@ import { StateStore } from "../state/store";
 import { workspaceStateKey } from "./key";
 import { WorkspaceRegistry, workspaceConfigRevision } from "./registry";
 import type { ResolvedWorkspace } from "./resolver";
-import { WorkspaceConfigSchema, WorkspaceDefaultsSchema, WorkspaceSettingsSchema, WorkspaceSummarySchema, type WorkspaceConfig } from "../../shared/workspace";
+import { WorkspaceConfigSchema, WorkspaceDefaultsSchema, WorkspaceSettingsSchema, WorkspaceSummarySchema, type WorkspaceConfig, type WorkspaceSettings } from "../../shared/workspace";
 import { DomainError } from "../errors";
 
 const FIXED = "2026-12-01T00:00:00.000Z";
@@ -258,6 +258,81 @@ describe("WorkspaceRegistry settings", () => {
     expect(config).toMatchObject({ workspaceId: "wks_a", paseoProjectId: "project_1", repoPath: "/repo", baseBranch: "main", provider: "other/model", paused: true });
     const next = await registry.readSettings("wks_a");
     expect(next.revision).toBe(saved.revision);
+  });
+
+  it("allows only one of two same-revision saves to win", async () => {
+    const store = new StateStore(await mkdtemp(join(tmpdir(), "goal-ws-reg-")));
+    const { registry } = makeRegistry(store, { wks_a: resolved("wks_a") });
+    const selection = await registry.select("wks_a");
+
+    const results = await Promise.allSettled([
+      registry.saveSettings({ workspaceId: "wks_a", revision: selection.revision, values: { provider: "other/model" } as WorkspaceSettings }),
+      registry.saveSettings({ workspaceId: "wks_a", revision: selection.revision, values: { paused: true } as WorkspaceSettings }),
+    ]);
+
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    const rejected = results.find((result) => result.status === "rejected");
+    expect(rejected).toMatchObject({ status: "rejected", reason: { code: "INVALID_INPUT" } });
+    const stored = await registry.get("wks_a");
+    expect(stored?.provider === "other/model" || stored?.paused === true).toBe(true);
+    expect(stored?.provider === "other/model" && stored?.paused === true).toBe(false);
+  });
+
+  it("does not let a binding refresh overwrite a concurrent settings save", async () => {
+    const store = new StateStore(await mkdtemp(join(tmpdir(), "goal-ws-reg-")));
+    let current = resolved("wks_a");
+    const registry = new WorkspaceRegistry({ store, resolver: { resolve: async () => current }, defaults: WorkspaceDefaultsSchema.parse({}) });
+    const selection = await registry.select("wks_a");
+
+    let releaseSelect!: () => void;
+    let selectCasStarted!: () => void;
+    const selectCasGate = new Promise<void>((resolve) => { releaseSelect = resolve; });
+    const selectingCas = new Promise<void>((resolve) => { selectCasStarted = resolve; });
+    const originalCompareAndSwap = store.compareAndSwap.bind(store);
+    let delayNextConfigCas = true;
+    vi.spyOn(store, "compareAndSwap").mockImplementation(async (collection, id, matches, value) => {
+      if (collection === "workspace-configs" && delayNextConfigCas) {
+        delayNextConfigCas = false;
+        selectCasStarted();
+        await selectCasGate;
+      }
+      return originalCompareAndSwap(collection, id, matches, value);
+    });
+
+    current = resolved("wks_a", { repoPath: "/repo/moved", summary: summaryFor("wks_a", { directory: "/repo/moved" }) });
+    const selecting = registry.select("wks_a");
+    await selectingCas;
+    await registry.saveSettings({ workspaceId: "wks_a", revision: selection.revision, values: { provider: "other/model" } as WorkspaceSettings });
+    releaseSelect();
+    const selected = await selecting;
+
+    expect(selected.config.repoPath).toBe("/repo/moved");
+    expect(selected.config.provider).toBe("other/model");
+    expect((await registry.get("wks_a"))?.provider).toBe("other/model");
+  });
+
+  it("merges a partial settings patch over stored values before validation", async () => {
+    const store = new StateStore(await mkdtemp(join(tmpdir(), "goal-ws-reg-")));
+    const { registry } = makeRegistry(store, { wks_a: resolved("wks_a") });
+    const selection = await registry.select("wks_a");
+    await registry.saveSettings({
+      workspaceId: "wks_a", revision: selection.revision,
+      values: WorkspaceSettingsSchema.parse({ provider: "other/model", automationMode: "observe", rsiCooldownMinutes: 120, rsiPolicy: { maxRisk: "high", allowedPaths: ["src/"] } }),
+    });
+    const current = await registry.readSettings("wks_a");
+
+    const saved = await registry.saveSettings({
+      workspaceId: "wks_a", revision: current.revision,
+      values: { paused: true, rsiPolicy: { enabled: true } } as unknown as WorkspaceSettings,
+    });
+
+    expect(saved.values).toMatchObject({
+      provider: "other/model", automationMode: "observe", rsiCooldownMinutes: 120, paused: true,
+      rsiPolicy: { enabled: true, maxRisk: "high", allowedPaths: ["src/"] },
+    });
+    await expect(registry.saveSettings({
+      workspaceId: "wks_a", revision: saved.revision, values: { nightlyTime: "25:00" } as unknown as WorkspaceSettings,
+    })).rejects.toThrow();
   });
 
   it("rejects settings reads and saves for an unknown workspace", async () => {

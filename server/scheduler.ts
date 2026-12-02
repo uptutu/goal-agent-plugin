@@ -14,17 +14,20 @@ export type SchedulerOptions = {
   services: SchedulerServices;
   /**
    * Live availability gate checked before any run, scan, nightly, or maintenance work.
-   * Implementations resolve the Workspace through Paseo and return false for archived,
-   * missing, inaccessible, and non-Git Workspaces (non-Git blocking is enforced here, not
-   * inside worktree creation).
+   * Implementations resolve the Workspace through Paseo and return false for archived, missing,
+   * or inaccessible Workspaces. Non-Git Workspaces remain available to read-only work and are
+   * blocked separately by `isWorkspaceExecutable`.
    */
   isWorkspaceAvailable?: (workspaceId: string) => Promise<boolean>;
+  /** Execution-only gate; read-only scans/nightly/maintenance use `isWorkspaceAvailable`. */
+  isWorkspaceExecutable?: (workspaceId: string) => Promise<boolean>;
   now?: () => string;
   tickMs?: number;
 };
 
 type LockRecord = { executionId: string; goalId: string; step: string; leaseExpiresAt: string; status: string };
 type WorkspaceEntry = { workspaceId: string; paused?: boolean };
+const ACTIVE_GOAL_STATUSES = new Set(["approved", "ready", "rsi-cooldown", "pr-open", "running", "reviewing"]);
 
 export class Scheduler {
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -33,11 +36,13 @@ export class Scheduler {
   private store: StateStore;
   private services: SchedulerServices;
   private isWorkspaceAvailable?: (workspaceId: string) => Promise<boolean>;
+  private isWorkspaceExecutable?: (workspaceId: string) => Promise<boolean>;
   private now: () => string;
   private tickMs: number;
 
-  constructor({ store, services, isWorkspaceAvailable, now = () => new Date().toISOString(), tickMs = 30_000 }: SchedulerOptions) {
-    this.store = store; this.services = services; this.isWorkspaceAvailable = isWorkspaceAvailable; this.now = now; this.tickMs = tickMs;
+  constructor({ store, services, isWorkspaceAvailable, isWorkspaceExecutable, now = () => new Date().toISOString(), tickMs = 30_000 }: SchedulerOptions) {
+    this.store = store; this.services = services; this.isWorkspaceAvailable = isWorkspaceAvailable;
+    this.isWorkspaceExecutable = isWorkspaceExecutable; this.now = now; this.tickMs = tickMs;
   }
 
   async start(): Promise<void> {
@@ -69,9 +74,14 @@ export class Scheduler {
       const configById = new Map(configs.map((config) => [config.workspaceId, config]));
       const locks = await this.store.list<LockRecord>("locks");
       const workspaceByGoal = new Map<string, string>();
-      for (const goal of goals) if (goal.workspaceId) workspaceByGoal.set(goal.id, goal.workspaceId);
+      const activeGoalIds = new Set<string>();
+      for (const goal of goals) {
+        if (goal.workspaceId) workspaceByGoal.set(goal.id, goal.workspaceId);
+        if (ACTIVE_GOAL_STATUSES.has(goal.status)) activeGoalIds.add(goal.id);
+      }
       const live = (lock: LockRecord) => Date.parse(lock.leaseExpiresAt) > Date.parse(this.now());
       const availability = new Map<string, boolean>();
+      const executable = new Map<string, boolean>();
       const available = async (workspaceId: string): Promise<boolean> => {
         const cached = availability.get(workspaceId);
         if (cached !== undefined) return cached;
@@ -79,8 +89,16 @@ export class Scheduler {
         availability.set(workspaceId, result);
         return result;
       };
+      const canExecute = async (workspaceId: string): Promise<boolean> => {
+        if (!this.isWorkspaceExecutable) return true;
+        const cached = executable.get(workspaceId);
+        if (cached !== undefined) return cached;
+        const result = await this.isWorkspaceExecutable(workspaceId);
+        executable.set(workspaceId, result);
+        return result;
+      };
       for (const stored of goals) {
-        if (!["approved", "ready", "rsi-cooldown", "pr-open", "running", "reviewing"].includes(stored.status)) continue;
+        if (!ACTIVE_GOAL_STATUSES.has(stored.status)) continue;
         const goal = GoalRecordSchema.parse(stored);
         const workspaceId = goal.workspaceId;
         // Unmapped Goals (no Workspace owner, or no persisted Workspace config) are skipped
@@ -88,12 +106,13 @@ export class Scheduler {
         if (!workspaceId) continue;
         const config = configById.get(workspaceId);
         if (!config || config.paused) continue;
-        if (!(await available(workspaceId))) continue;
+        if (!(await available(workspaceId)) || !(await canExecute(workspaceId))) continue;
         const own = locks.find((lock) => lock.goalId === goal.id);
         if (own && live(own)) continue;
-        // One active Goal per Workspace: a live pending or unknown lease held by another Goal
-        // means that Workspace has work in flight (or a crashed run awaiting recovery).
-        const busy = locks.some((lock) => lock.goalId !== goal.id && live(lock) && ["pending", "unknown"].includes(lock.status) && workspaceByGoal.get(lock.goalId) === workspaceId);
+        // One active Goal per Workspace: any live lease for another active Goal means that
+        // Workspace has work in flight (or a crashed run awaiting recovery). A confirmed lease is
+        // still busy; only a terminal/paused Goal releases the Workspace for its next Goal.
+        const busy = locks.some((lock) => lock.goalId !== goal.id && live(lock) && activeGoalIds.has(lock.goalId) && workspaceByGoal.get(lock.goalId) === workspaceId);
         if (busy) continue;
         const executionId = randomUUID();
         const leaseExpiresAt = new Date(Date.parse(this.now()) + 3_600_000).toISOString();

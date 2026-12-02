@@ -31,6 +31,14 @@ describe("MemoryStore", () => {
     expect(ids).toEqual(["m_a"]);
   });
 
+  it("excludes ownerless legacy memory from runtime all-project reads", async () => {
+    const root = await mkdtemp(join(tmpdir(), "memory-store-"));
+    const store = new MemoryStore({ projectStore: new StateStore(root) });
+    await store.write(memory({ id: "m_owned", workspaceId: "wks_a" }));
+    await store.write(memory({ id: "m_legacy", workspaceId: undefined, projectId: "wks_a" }));
+    expect((await store.listAllProject()).map((record) => record.id)).toEqual(["m_owned"]);
+  });
+
   it("audits global purges without a workspace owner even when legacy ids remain", async () => {
     const root = await mkdtemp(join(tmpdir(), "memory-store-"));
     const state = new StateStore(root);

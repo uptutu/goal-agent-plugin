@@ -25,6 +25,20 @@ export const RsiPolicySchema = z.object({
 });
 export type RsiPolicy = z.infer<typeof RsiPolicySchema>;
 
+/** Partial policy patch: omitted fields stay absent so the server can merge before defaulting. */
+export const RsiPolicyPatchSchema = z.object({
+  enabled: z.boolean().optional(),
+  allowedOpportunityTypes: z.array(RsiOpportunityTypeSchema).optional(),
+  allowedPaths: z.array(z.string()).optional(),
+  maxRisk: z.enum(["low", "medium", "high"]).optional(),
+  allowLogicFixes: z.boolean().optional(),
+  maxAutoImplementationsPerCycle: z.number().int().min(0).max(1).optional(),
+  maxAgentCallsPerScan: z.number().int().min(1).max(50).optional(),
+  maxScanDurationMs: z.number().int().positive().optional(),
+  requireRegressionTestForLogicFix: z.boolean().optional(),
+});
+export type RsiPolicyPatch = z.infer<typeof RsiPolicyPatchSchema>;
+
 export const RsiAcceptanceCriterionSchema = z.object({
   id: z.string().min(1), description: z.string().min(1),
   kind: z.enum(["objective_gate", "red", "break", "independent_review", "real_use"]),

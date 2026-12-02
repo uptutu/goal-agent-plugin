@@ -5,13 +5,13 @@ import type { WorkspaceConfig } from "../../shared/workspace";
 import { DomainError } from "../errors";
 import { GoalService } from "../goals/service";
 import { StateStore } from "../state/store";
-import type { AnalysisEngine } from "./analysis";
+import type { AnalysisEngine, AnalysisMode } from "./analysis";
 import { OpportunityService } from "./opportunities";
 import { evaluateAutoExecution } from "./policy";
 
 export type ProjectRsiServiceOptions = {
   store: StateStore; goals: GoalService; analysis: AnalysisEngine; opportunities: OpportunityService; policy: RsiPolicy | (() => RsiPolicy);
-  headSha: () => Promise<string>; trustedCommands?: string[][]; now?: () => string; onGoalCreated?: (goal: GoalRecord) => Promise<void>;
+  headSha?: () => Promise<string>; analysisMode?: AnalysisMode; trustedCommands?: string[][]; now?: () => string; onGoalCreated?: (goal: GoalRecord) => Promise<void>;
 };
 
 export class ProjectRsiService {
@@ -67,8 +67,10 @@ export class ProjectRsiService {
     const scopedGoals = goals.filter((goal) => goalOwnerId(goal) === workspace.workspaceId);
     try {
       const policy = typeof this.options.policy === "function" ? this.options.policy() : this.options.policy;
-      const headSha = await this.options.headSha();
-      const analyzed = await this.options.analysis.run({ workspace, trigger, goals: scopedGoals, budget: policy, headSha });
+      const analysisMode = this.options.analysisMode ?? "git";
+      const headSha = analysisMode === "git" ? await this.options.headSha?.() : undefined;
+      if (analysisMode === "git" && !headSha) throw new DomainError("EFFECT_UNKNOWN", "Could not read the Workspace Git baseline");
+      const analyzed = await this.options.analysis.run({ workspace, trigger, goals: scopedGoals, budget: policy, headSha, analysisMode });
       const persisted: RsiOpportunity[] = [];
       for (const candidate of analyzed.opportunities) {
         // Defensive scope guard: cross-Workspace candidates are never persisted or executed.
@@ -84,8 +86,14 @@ export class ProjectRsiService {
       const eligible = [...persisted].filter((item) => ["discovered", "triaged", "proposed", "deferred"].includes(item.status)).sort((a, b) => b.score - a.score);
       for (const candidate of eligible) {
         const triaged = await this.options.opportunities.transition(candidate.id, { type: "triage" }).catch(() => candidate);
-        const revalidated = await this.options.opportunities.revalidate(triaged, { headSha, goalRevision: triaged.goalRevision });
-        const decision = evaluateAutoExecution({ workspace, opportunity: revalidated, policy, headSha, budgetRemaining: report.status === "complete", trustedCommands: this.options.trustedCommands ?? [] });
+        // Directory snapshots are deliberately read-only: persist and propose evidence-backed
+        // opportunities, but never approve or auto-execute them without a Git baseline/worktree.
+        if (analysisMode === "directory") {
+          if (triaged.status === "triaged") await this.options.opportunities.transition(triaged.id, { type: "propose" }).catch(() => {});
+          continue;
+        }
+        const revalidated = await this.options.opportunities.revalidate(triaged, { headSha: headSha!, goalRevision: triaged.goalRevision });
+        const decision = evaluateAutoExecution({ workspace, opportunity: revalidated, policy, headSha: headSha!, budgetRemaining: report.status === "complete", trustedCommands: this.options.trustedCommands ?? [] });
         if (!decision.allowed) {
           if (revalidated.status === "triaged") await this.options.opportunities.transition(revalidated.id, { type: "propose" }).catch(() => {});
           continue;

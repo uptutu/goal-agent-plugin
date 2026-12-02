@@ -155,7 +155,7 @@ function LegacyMappingBanner({ workspaces, theme, onMapped }: { workspaces: Work
 
   const banner = legacyMappingBanner(status.data, t);
   if (!banner) return null;
-  const targets = mappingTargets(workspaces, banner.mapped, t);
+  const targets = mappingTargets(workspaces, banner.owners, t);
   const workspaceById = new Map(workspaces.map((workspace) => [workspace.workspaceId, workspace]));
 
   return (
@@ -173,7 +173,7 @@ function LegacyMappingBanner({ workspaces, theme, onMapped }: { workspaces: Work
             <View key={`${record.kind}:${record.id}`} style={bannerStyles.bannerRow}>
               <Text numberOfLines={1} style={[bannerStyles.bannerProject, { color: theme.colors.text }]}>{record.title}</Text>
               <Text style={[bannerStyles.meta, { color: theme.colors.muted }]}>
-                {t("migration.unownedMeta", { kind: t(record.kind === "proposal" ? "migration.unownedProposal" : "migration.unownedApproval"), status: record.status, id: record.id })}
+                {t("migration.unownedMeta", { kind: t(`migration.unownedKind.${record.kind}`), status: record.status, id: record.id })}
               </Text>
             </View>
           ))}

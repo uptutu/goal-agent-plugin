@@ -22,6 +22,7 @@ const staticDeliveries = (git: unknown, github: unknown) => (async () => ({ git,
 describe("recovery", () => {
   it("confirms a push that succeeded before a crash", async () => {
     const store = new StateStore(await mkdtemp(join(tmpdir(), "recovery-")));
+    await store.write("goals", "goal_1", workspaceGoal({ status: "running" }));
     await store.write("effects", "effect_1", effect("unknown", "push"));
     const git = { remoteHead: vi.fn().mockResolvedValue("a".repeat(40)) };
     const github = { inspectPr: vi.fn() };
@@ -33,6 +34,7 @@ describe("recovery", () => {
   });
   it("blocks the goal when an effect cannot be reconciled", async () => {
     const store = new StateStore(await mkdtemp(join(tmpdir(), "recovery-")));
+    await store.write("goals", "goal_1", workspaceGoal({ status: "running" }));
     await store.write("effects", "effect_1", effect("unknown", "push"));
     const report = await recoverState({ store, deliveries: staticDeliveries({ remoteHead: vi.fn().mockRejectedValue(new Error("offline")) }, {}), now: () => "2026-12-01T00:00:00.000Z" });
     expect(report.blockedGoals).toContain("goal_1");
@@ -83,10 +85,39 @@ describe("recovery", () => {
   });
   it("never replays a confirmed merge", async () => {
     const store = new StateStore(await mkdtemp(join(tmpdir(), "recovery-")));
+    await store.write("goals", "goal_1", workspaceGoal({ status: "merging" }));
     await store.write("effects", "effect_1", effect("confirmed", "merge"));
     const github = { merge: vi.fn() };
     await recoverState({ store, deliveries: staticDeliveries({}, github), now: () => "2026-12-01T00:00:00.000Z" });
     expect(github.merge).not.toHaveBeenCalled();
+  });
+
+  it("does not adopt an ownerless legacy RSI cycle at the goal's workspace key", async () => {
+    const store = new StateStore(await mkdtemp(join(tmpdir(), "recovery-")));
+    await store.write("goals", "goal_1", workspaceGoal({ kind: "rsi", status: "merged", mergedAt: "2026-12-01T00:00:00.000Z" }));
+    const legacyCycle = { projectId: "wks_a", running: false, failures: 0, nextScanAt: "2026-11-30T00:00:00.000Z", lastStatus: "complete" };
+    await store.write("rsi-cycles", workspaceStateKey("wks_a"), legacyCycle);
+    await recoverState({ store, deliveries: staticDeliveries({}, {}), now: () => "2026-12-01T00:10:00.000Z" });
+    expect(await store.read("rsi-cycles", workspaceStateKey("wks_a"))).toEqual(legacyCycle);
+  });
+
+  it("skips an effect whose Goal no longer exists instead of marking it unknown", async () => {
+    const store = new StateStore(await mkdtemp(join(tmpdir(), "recovery-")));
+    await store.write("effects", "effect_1", effect("unknown", "push"));
+    const deliveries = vi.fn(async () => ({ git: { remoteHead: vi.fn().mockResolvedValue("a".repeat(40)) }, github: {} }));
+    const report = await recoverState({ store, deliveries: deliveries as never, now: () => "2026-12-01T00:00:00.000Z" });
+    expect(deliveries).not.toHaveBeenCalled();
+    expect(report).toMatchObject({ recoveredLeases: 0, reconciledEffects: 0, blockedGoals: [] });
+    expect(await store.read("effects", "effect_1")).toMatchObject({ status: "unknown" });
+    expect(await store.list("events")).toEqual([]);
+  });
+
+  it("skips a lock whose Goal no longer exists instead of recovering it", async () => {
+    const store = new StateStore(await mkdtemp(join(tmpdir(), "recovery-")));
+    await store.write("locks", "goal_missing", { executionId: "exec_1", goalId: "goal_missing", step: "run", leaseExpiresAt: "2026-12-01T00:00:00.000Z", status: "pending" });
+    const report = await recoverState({ store, deliveries: staticDeliveries({}, {}), now: () => "2026-12-01T00:00:00.000Z" });
+    expect(report.recoveredLeases).toBe(0);
+    expect(await store.read("locks", "goal_missing")).toMatchObject({ status: "pending" });
   });
 
   it("leaves ownerless legacy goals, effects, and locks read-only when projectId collides with a workspace", async () => {

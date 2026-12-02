@@ -107,6 +107,49 @@ describe("Scheduler", () => {
     expect(run).toHaveBeenCalledWith("wks_b", expect.objectContaining({ id: "goal_3" }));
   });
 
+  it("treats a live confirmed lock as busy while its Goal remains active", async () => {
+    await seedWorkspace("wks_a");
+    await seedWorkspace("wks_b");
+    const active = await seedGoal("goal_active", "running", "wks_a");
+    await seedGoal("goal_waiting", "ready", "wks_a");
+    const other = await seedGoal("goal_other", "ready", "wks_b");
+    await store.write("locks", active.id, liveLock(active.id, "confirmed"));
+    const run = vi.fn().mockResolvedValue(undefined);
+
+    await new Scheduler({ store, services: { run }, now }).tick();
+
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run).toHaveBeenCalledWith("wks_b", expect.objectContaining({ id: other.id }));
+  });
+
+  it("does not let a confirmed lock for a terminal Goal block new work", async () => {
+    await seedWorkspace("wks_a");
+    const merged = await seedGoal("goal_merged", "merged", "wks_a");
+    const waiting = await seedGoal("goal_waiting", "ready", "wks_a");
+    await store.write("locks", merged.id, liveLock(merged.id, "confirmed"));
+    const run = vi.fn().mockResolvedValue(undefined);
+
+    await new Scheduler({ store, services: { run }, now }).tick();
+
+    expect(run).toHaveBeenCalledWith("wks_a", expect.objectContaining({ id: waiting.id }));
+  });
+
+  it("allows read-only background work while blocking execution for non-Git Workspaces", async () => {
+    await seedWorkspace("wks_dir");
+    await seedGoal("goal_dir", "approved", "wks_dir");
+    const run = vi.fn().mockResolvedValue(undefined);
+    const scan = vi.fn().mockResolvedValue(undefined);
+
+    await new Scheduler({
+      store, services: { run, scan }, now,
+      isWorkspaceAvailable: async () => true,
+      isWorkspaceExecutable: async () => false,
+    }).tick();
+
+    expect(run).not.toHaveBeenCalled();
+    expect(scan).toHaveBeenCalledWith("wks_dir");
+  });
+
   it("does not block goal ticks on a pending workspace scan", async () => {
     await seedWorkspace("wks_a");
     const scan = vi.fn().mockReturnValue(new Promise<void>(() => {}));

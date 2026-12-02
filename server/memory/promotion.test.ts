@@ -47,7 +47,7 @@ describe("memory promotion", () => {
     expect(promoted.workspaceId).toBeUndefined();
     expect(promoted.projectId).toBeUndefined();
   });
-  it("purges both project and global copies of a promoted memory", async () => {
+  it("does not purge the global copy when the authorized root is project memory", async () => {
     const root = await mkdtemp(join(tmpdir(), "memory-purge-global-"));
     const projectStore = new StateStore(join(root, "project"));
     const globalStore = new StateStore(join(root, "global"));
@@ -57,7 +57,20 @@ describe("memory promotion", () => {
     await store.write({ ...candidate, scope: "global", workspaceId: undefined });
     await purgeMemory({ store, memory: candidate, actor: "paseo-client", reason: "remove" });
     expect(await projectStore.read("memories", candidate.id)).toBeNull();
-    expect(await globalStore.read("memories", candidate.id)).toBeNull();
+    expect(await globalStore.read("memories", candidate.id)).not.toBeNull();
+  });
+
+  it("purges linked project copies when the authorized root is Host-level global memory", async () => {
+    const root = await mkdtemp(join(tmpdir(), "memory-purge-global-"));
+    const projectStore = new StateStore(join(root, "project"));
+    const globalStore = new StateStore(join(root, "global"));
+    const store = new MemoryStore({ projectStore, globalStore });
+    const candidate = memory({ scope: "project" });
+    const promoted = await store.write({ ...candidate, id: "global_copy", scope: "global", workspaceId: undefined, sourceMemoryIds: [candidate.id] });
+    await store.write(candidate);
+    await purgeMemory({ store, memory: promoted, actor: "paseo-client", reason: "remove" });
+    expect(await projectStore.read("memories", candidate.id)).toBeNull();
+    expect(await globalStore.read("memories", promoted.id)).toBeNull();
   });
   it("permanently purges content and keeps only a content-free audit event", async () => {
     const root = await mkdtemp(join(tmpdir(), "memory-purge-"));

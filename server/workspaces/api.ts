@@ -4,6 +4,7 @@ import { WorkspaceSummarySchema } from "../../shared/workspace";
 import { workspaceListRpc, workspaceSelectRpc } from "../../shared/workspace-rpc";
 import { workspaceSettingsReadRpc, workspaceSettingsSaveRpc } from "../../shared/settings-rpc";
 import type { WorkspaceRegistry, WorkspaceSelection } from "./registry";
+import { registerOnce } from "../register-once";
 
 /** The slice of the resolver the list RPC depends on; kept narrow for testability. */
 export interface WorkspaceListResolver {
@@ -20,6 +21,9 @@ export const WORKSPACE_LIST_OUTAGE_REASON = "Paseo Workspace list unavailable; W
 
 /** Reason surfaced when resolving one Workspace for a snapshot read fails. */
 export const WORKSPACE_RESOLVE_OUTAGE_REASON = "Paseo unreachable; Workspace shown read-only from persisted state";
+
+/** Reason surfaced when a persisted Workspace is no longer returned by Paseo. */
+export const WORKSPACE_MISSING_REASON = "Workspace not found in Paseo";
 
 /**
  * Synthesizes a read-only summary from a persisted Workspace config when Paseo cannot be
@@ -47,8 +51,8 @@ export function degradedWorkspaceSummary(config: WorkspaceConfig, unavailableRea
  * Merges persisted registry config into Paseo resolver summaries by exact `workspaceId` so the UI
  * sees accurate `configured` and `paused` state. Resolver summaries report `configured: false` /
  * `paused: false` on their own; a matching config marks the Workspace configured and carries its
- * pause override. Workspaces the resolver does not return (missing from Paseo) are intentionally
- * omitted here; their history is read back through the snapshot/select paths.
+ * pause override. Workspaces the resolver does not return are appended as missing/read-only rows
+ * from their persisted configs, so removed Workspaces remain selectable for history reads.
  *
  * Outage degradation: when `resolver.list()` fails, the persisted configs become read-only
  * summaries instead of an error, so history is never discarded while Paseo is down.
@@ -62,12 +66,23 @@ export async function listWorkspaces(registry: WorkspaceRegistry, resolver: Work
     summaries = configs.map((config) => degradedWorkspaceSummary(config, WORKSPACE_LIST_OUTAGE_REASON));
   }
   const configured = new Map(configs.map((config) => [config.workspaceId, config]));
-  return {
-    workspaces: summaries.map((summary) => {
-      const config = configured.get(summary.workspaceId);
-      return config ? { ...summary, configured: true, paused: config.paused } : summary;
-    }),
-  };
+  const listed = new Set(summaries.map((summary) => summary.workspaceId));
+  const merged = summaries.map((summary) => {
+    const config = configured.get(summary.workspaceId);
+    return config ? { ...summary, configured: true, paused: config.paused } : summary;
+  });
+  // A removed Workspace is absent from Paseo's list, not deleted from plugin history. Keep its
+  // persisted binding in the picker as a missing/read-only row so it remains selectable after a
+  // reload; `registry.select` preserves the config while returning `available: false`.
+  for (const config of [...configs].sort((a, b) => a.workspaceId.localeCompare(b.workspaceId))) {
+    if (listed.has(config.workspaceId)) continue;
+    merged.push({
+      ...degradedWorkspaceSummary(config, WORKSPACE_MISSING_REASON),
+      status: "missing",
+      unavailableReason: WORKSPACE_MISSING_REASON,
+    });
+  }
+  return { workspaces: merged };
 }
 
 export async function selectWorkspace(registry: WorkspaceRegistry, input: { workspaceId: string }): Promise<WorkspaceSelection> {
@@ -80,15 +95,15 @@ export async function selectWorkspace(registry: WorkspaceRegistry, input: { work
  * handlers (register-once ruling), and a call during the first-boot window waits for boot instead
  * of failing.
  */
-export function registerWorkspaceApi(server: PluginServerContext, services: () => Promise<WorkspaceApiServices>) {
-  server.handle(workspaceListRpc, async () => {
+export function registerWorkspaceApi(server: PluginServerContext, services: () => Promise<WorkspaceApiServices>, registered?: Set<string>) {
+  registerOnce(registered, workspaceListRpc.name, () => server.handle(workspaceListRpc, async () => {
     const resolved = await services();
     return listWorkspaces(resolved.registry, resolved.resolver);
-  });
-  server.handle(workspaceSelectRpc, async (input) => {
+  }));
+  registerOnce(registered, workspaceSelectRpc.name, () => server.handle(workspaceSelectRpc, async (input) => {
     const resolved = await services();
     return selectWorkspace(resolved.registry, input);
-  });
-  server.handle(workspaceSettingsReadRpc, async (input) => (await services()).registry.readSettings(input.workspaceId));
-  server.handle(workspaceSettingsSaveRpc, async (input) => (await services()).registry.saveSettings(input));
+  }));
+  registerOnce(registered, workspaceSettingsReadRpc.name, () => server.handle(workspaceSettingsReadRpc, async (input) => (await services()).registry.readSettings(input.workspaceId)));
+  registerOnce(registered, workspaceSettingsSaveRpc.name, () => server.handle(workspaceSettingsSaveRpc, async (input) => (await services()).registry.saveSettings(input)));
 }

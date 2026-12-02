@@ -49,21 +49,49 @@ describe("migrationStatus", () => {
     const status = await migrationStatus(services(store));
 
     expect(migrationStatusRpc.output.safeParse(status).success).toBe(true);
-    expect(status).toEqual({ revision: "rev_1", mapped: { project_1: "wks_a" }, unmapped: ["project_2"], changedGoals: 2, unowned: [] });
+    expect(status).toEqual({ revision: "rev_1", mapped: { project_1: "wks_a" }, unmapped: ["project_2"], changedGoals: 2, unowned: [], owners: { wks_a: "project_1" } });
   });
 
   it("returns an empty status when no migration has run", async () => {
     const store = await storeWith(null);
     const status = await migrationStatus(services(store));
 
-    expect(status).toEqual({ revision: "", mapped: {}, unmapped: [], changedGoals: 0, unowned: [] });
+    expect(status).toEqual({ revision: "", mapped: {}, unmapped: [], changedGoals: 0, unowned: [], owners: {} });
+  });
+
+  it("includes manual-only ghost owners alongside derived mappings", async () => {
+    const store = await storeWith(journal({ manual: { ghost: "wks_ghost" } }));
+    const status = await migrationStatus(services(store));
+    expect(status.owners).toEqual({ wks_ghost: "ghost", wks_a: "project_1" });
   });
 
   it("surfaces unowned records even before a migration journal exists", async () => {
     const store = await storeWith(null);
     await store.write("approvals", "a_legacy", { id: "a_legacy", title: "Legacy approval", status: "pending" });
     const status = await migrationStatus(services(store));
-    expect(status).toMatchObject({ revision: "", unowned: [{ id: "a_legacy", title: "Legacy approval", status: "pending", kind: "approval" }] });
+    expect(status).toMatchObject({ revision: "", unowned: [{ id: "a_legacy", title: "Legacy approval", status: "pending", kind: "approval", collection: "approvals" }] });
+  });
+
+  it("surfaces ownerless Legacy Goals, RSI records, and project memory as read-only summaries", async () => {
+    const store = await storeWith(journal({ unmapped: [] }));
+    await store.write("goals", "goal_legacy", GoalRecordSchema.parse({ schemaVersion: 1, id: "goal_legacy", projectId: "project_legacy", status: "merged", rawInput: "Legacy Goal", createdAt: FIXED }));
+    await store.write("goals", "goal_owned", GoalRecordSchema.parse({ schemaVersion: 2, id: "goal_owned", workspaceId: "wks_a", status: "running", rawInput: "Owned Goal", createdAt: FIXED }));
+    await store.write("rsi-reports", "report_legacy", { id: "report_legacy", projectId: "project_legacy", trigger: "weekly", status: "complete" });
+    await store.write("opportunities", "opportunity_legacy", { id: "opportunity_legacy", projectId: "project_legacy", title: "Legacy opportunity", status: "proposed" });
+    await store.write("memories", "memory_legacy", { id: "memory_legacy", scope: "project", projectId: "project_legacy", rule: "Legacy rule", status: "active" });
+    await store.write("memories", "memory_global", { id: "memory_global", scope: "global", rule: "Host rule", status: "active" });
+
+    const status = await migrationStatus(services(store));
+
+    expect(status.unowned).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "goal_legacy", kind: "goal", title: "Legacy Goal", status: "merged" }),
+      expect.objectContaining({ id: "report_legacy", kind: "rsi", status: "complete" }),
+      expect.objectContaining({ id: "opportunity_legacy", kind: "rsi", title: "Legacy opportunity", status: "proposed" }),
+      expect.objectContaining({ id: "memory_legacy", kind: "memory", title: "Legacy rule", status: "active" }),
+    ]));
+    expect(status.unowned).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: "goal_owned" })]));
+    expect(status.unowned).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: "memory_global" })]));
+    expect(await store.read("goals", "goal_legacy")).not.toHaveProperty("workspaceId");
   });
 
   it("surfaces unowned proposals and approvals as read-only summaries without assigning them", async () => {
@@ -74,8 +102,8 @@ describe("migrationStatus", () => {
     await store.write("approvals", "a_owned", { id: "a_owned", workspaceId: "wks_a", title: "Owned approval", status: "pending" });
     const status = await migrationStatus(services(store));
     expect(status.unowned).toEqual([
-      { id: "a_legacy", title: "Legacy approval", status: "pending", kind: "approval" },
-      { id: "p_legacy", title: "Legacy proposal", status: "pending-approval", kind: "proposal" },
+      { id: "a_legacy", title: "Legacy approval", status: "pending", kind: "approval", collection: "approvals" },
+      { id: "p_legacy", title: "Legacy proposal", status: "pending-approval", kind: "proposal", collection: "proposals" },
     ]);
     expect(await store.read("proposals", "p_legacy")).not.toHaveProperty("workspaceId");
     expect(await store.read("approvals", "a_legacy")).not.toHaveProperty("workspaceId");
@@ -97,6 +125,7 @@ describe("mapLegacyProjectHandler", () => {
 
     expect(mapLegacyProjectRpc.output.safeParse(result).success).toBe(true);
     expect(result.mapped).toMatchObject({ project_1: "wks_a", project_2: "wks_y" });
+    expect(result.owners).toMatchObject({ wks_a: "project_1", wks_y: "project_2" });
     expect(result.unmapped).not.toContain("project_2");
     expect(result.revision).not.toBe("rev_1");
     expect((await store.read<GoalRecord>("goals", "goal_b"))?.workspaceId).toBe("wks_y");

@@ -19,11 +19,13 @@ reachable through Workspace A.
 - Questionnaire RPCs: save an answer draft without a model call, or submit the complete validated answer set
   for one understanding call. Confirmation accepts the user-edited restatement and assumptions with the spec.
 - RSI RPCs: manual scan, opportunity decision, memory capture and purge, skill decision, policy decision.
-- Migration RPCs: read the Workspace-migration status (including read-only summaries for ownerless legacy
-  proposals and approvals), and map one unmapped legacy project to a Workspace.
-- Settings RPCs: Host settings (state directory, global memory, maintenance cadence, Workspace defaults) and
-  Workspace settings (per-Workspace policy and pause), both with optimistic revisions. Workspace identity and
-  binding fields — repository path, Paseo project, base branch — are read-only and never client-writable.
+- Migration RPCs: read the Workspace-migration status (including read-only summaries for ownerless Legacy
+  Goals, RSI records, project memories, proposals, and approvals), and map one unmapped legacy project to a
+  Workspace.
+- Settings RPCs: Host settings (native-authoritative read-only state directory, global memory, maintenance
+  cadence, Workspace defaults) and Workspace settings (per-Workspace policy and pause), both with optimistic
+  revisions. Workspace identity and binding fields — repository path, Paseo project, base branch — are
+  read-only and never client-writable.
 - User mutations are audited as `paseo-client`; scheduler and delivery mutations are audited as `goal-agent`.
 - There is no arbitrary shell RPC and no permission-response RPC.
 - The client uses React Native primitives and Paseo UI only; it does not use DOM APIs.

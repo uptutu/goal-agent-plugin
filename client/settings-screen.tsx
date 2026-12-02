@@ -233,7 +233,13 @@ export function SettingsScreen({ theme, i18n, embedded = false, workspaceId = nu
       </View>
 
       <SettingsSection title={t("workspaces.settings.runtime")}>
-        {input("stateDir", t("workspaces.settings.stateDirectory"), t("workspaces.settings.stateDirectoryHint"))}
+        <SettingsInput
+          label={t("workspaces.settings.stateDirectory")}
+          hint={t("workspaces.settings.stateDirectoryHint")}
+          initialValue={draft.stateDir ?? ""}
+          onChangeText={() => undefined}
+          disabled
+        />
         {input("defaultBranch", t("workspaces.settings.defaultBranch"), t("workspaces.settings.defaultBranchHint"))}
         {input("globalMemoryDir", t("workspaces.settings.globalMemoryDirectory"))}
         <SettingsSelect

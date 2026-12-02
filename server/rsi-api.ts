@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type { PolicySuggestion, SkillProposal, RsiOpportunity } from "../shared/rsi-model";
 import type { GoalRecord } from "../shared/model";
-import type { RsiTrigger } from "../shared/rsi-model";
+import type { MemoryScope, RsiTrigger } from "../shared/rsi-model";
 import { memoryOwnerId, rsiOwnerId } from "../shared/rsi-model";
 import { DomainError } from "./errors";
 import type { MemoryStore } from "./memory/store";
@@ -10,6 +10,7 @@ import { purgeMemory } from "./memory/promotion";
 import type { OpportunityService } from "./rsi/opportunities";
 import { StateStore } from "./state/store";
 import { rsiMemoryCaptureRpc, rsiMemoryPurgeRpc, rsiOpportunityDecisionRpc, rsiPolicySuggestionDecisionRpc, rsiScanNowRpc, rsiSkillDecisionRpc } from "../shared/rsi-rpc";
+import { registerOnce } from "./register-once";
 
 export type RsiApiServices = {
   store: StateStore; opportunities: OpportunityService; memoryStore: MemoryStore;
@@ -74,16 +75,16 @@ export async function opportunityDecision(input: { store: StateStore; opportunit
  * history. A global purge therefore records `requestedFromWorkspaceId` instead, which is attribution
  * rather than ownership, and both branches state `memoryScope` so the audit says what was purged.
  */
-export async function memoryPurge(input: { store: StateStore; memoryStore: MemoryStore; workspaceId: string; memoryId: string; reason: string }) {
+export async function memoryPurge(input: { store: StateStore; memoryStore: MemoryStore; workspaceId: string; memoryId: string; memoryScope: MemoryScope; reason: string }) {
   if (!input.reason.trim()) throw new DomainError("INVALID_INPUT", "A deletion reason is required");
-  const memory = await input.memoryStore.read(input.memoryId);
+  const memory = await input.memoryStore.read(input.memoryId, input.memoryScope);
   if (!memory) throw new DomainError("NOT_FOUND", `Memory not found: ${input.memoryId}`);
   const global = memory.scope === "global";
   if (!global) requireOwned(memoryOwnerId(memory), input.workspaceId, "Memory", input.memoryId);
   await purgeMemory({ store: input.memoryStore, memory, actor: "paseo-client", reason: input.reason });
   await audit(input.store, "rsi.memory.purge", "purged", {
     ...(global ? { requestedFromWorkspaceId: input.workspaceId } : { workspaceId: input.workspaceId }),
-    memoryScope: global ? "global" : "project",
+    memoryScope: memory.scope,
     memoryId: memory.id,
   });
   return { ok: true };
@@ -117,33 +118,33 @@ export async function policySuggestionDecision(input: { store: StateStore; works
  * (register-once ruling), and a call during the first-boot window waits for boot instead of
  * failing with a misleading STATE_DIR_REQUIRED.
  */
-export function registerRsiApi(server: PluginServerContext, services: () => Promise<RsiApiServices>) {
-  server.handle(rsiScanNowRpc, async (input) => {
+export function registerRsiApi(server: PluginServerContext, services: () => Promise<RsiApiServices>, registered?: Set<string>) {
+  registerOnce(registered, rsiScanNowRpc.name, () => server.handle(rsiScanNowRpc, async (input) => {
     const resolved = await services();
     const result = await resolved.scanNow(input.workspaceId, input.trigger);
     await audit(resolved.store, "rsi.scan-now", "ok", { workspaceId: input.workspaceId, trigger: input.trigger });
     return result;
-  });
-  server.handle(rsiOpportunityDecisionRpc, async (input) => {
+  }));
+  registerOnce(registered, rsiOpportunityDecisionRpc.name, () => server.handle(rsiOpportunityDecisionRpc, async (input) => {
     const resolved = await services();
     return opportunityDecision({ store: resolved.store, opportunities: resolved.opportunities, executeOpportunity: resolved.executeOpportunity, requireActiveWorkspace: resolved.requireActiveWorkspace, ...input });
-  });
-  server.handle(rsiMemoryCaptureRpc, async (input) => {
+  }));
+  registerOnce(registered, rsiMemoryCaptureRpc.name, () => server.handle(rsiMemoryCaptureRpc, async (input) => {
     const resolved = await services();
     const result = await resolved.captureCorrection(input);
     await audit(resolved.store, "rsi.memory.capture-correction", "ok", { workspaceId: input.workspaceId, goalId: input.goalId });
     return result;
-  });
-  server.handle(rsiMemoryPurgeRpc, async (input) => {
+  }));
+  registerOnce(registered, rsiMemoryPurgeRpc.name, () => server.handle(rsiMemoryPurgeRpc, async (input) => {
     const resolved = await services();
     return memoryPurge({ store: resolved.store, memoryStore: resolved.memoryStore, ...input });
-  });
-  server.handle(rsiSkillDecisionRpc, async (input) => {
+  }));
+  registerOnce(registered, rsiSkillDecisionRpc.name, () => server.handle(rsiSkillDecisionRpc, async (input) => {
     const resolved = await services();
     return skillDecision({ store: resolved.store, ...input });
-  });
-  server.handle(rsiPolicySuggestionDecisionRpc, async (input) => {
+  }));
+  registerOnce(registered, rsiPolicySuggestionDecisionRpc.name, () => server.handle(rsiPolicySuggestionDecisionRpc, async (input) => {
     const resolved = await services();
     return policySuggestionDecision({ store: resolved.store, ...input });
-  });
+  }));
 }

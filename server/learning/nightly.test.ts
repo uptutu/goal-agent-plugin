@@ -97,6 +97,15 @@ describe("nightly workspace scoping", () => {
     expect(captured[0].events.map((item) => item.id).sort()).toEqual(["e_a", "e_goal_a"]);
   });
 
+  it("ignores pre-schema events without details instead of crashing", async () => {
+    await store.write("events", "e_pre_schema", {
+      schemaVersion: 1, id: "e_pre_schema", at: "2026-12-01T10:00:00.000Z", actor: "system", action: "legacy.event", result: "ok",
+    } as unknown as StoredEvent);
+    const captured: Array<{ workspaceId: string; events: StoredEvent[] }> = [];
+    await expect(new NightlyRunner(store, generator(captured)).run(workspaceConfig("wks_a"), "2026-12-01")).resolves.toMatchObject({ workspaceId: "wks_a" });
+    expect(captured[0].events).toEqual([]);
+  });
+
   it("ignores ownerless legacy events and lessons with colliding project ids", async () => {
     const legacyGoal = GoalRecordSchema.parse({ schemaVersion: 1, id: "g_legacy", projectId: "wks_a", status: "merged", rawInput: "Legacy", createdAt: now });
     await store.write("goals", legacyGoal.id, legacyGoal);

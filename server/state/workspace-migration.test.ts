@@ -147,16 +147,81 @@ describe("migrateWorkspaceState", () => {
     expect(backed.schemaVersion).toBe(1);
   });
 
-  it("skips the backup on a no-op rerun", async () => {
+  it("preserves the last backup path on a no-op rerun without taking another backup", async () => {
     const { store, root } = await freshStore();
     await legacyProject(store, "project_1", "/repo");
     await store.write("goals", "goal_a", legacyGoal("goal_a", "project_1"));
     const { paseo } = paseoWith([[workspace({ id: "wks_a", workspaceDirectory: "/repo" })]]);
 
-    await migrateWorkspaceState({ store, paseo, root, now: () => FIXED });
+    const first = await migrateWorkspaceState({ store, paseo, root, now: () => FIXED });
     const second = await migrateWorkspaceState({ store, paseo, root, now: () => "2026-12-02T00:00:00.000Z" });
 
-    expect(second.backupDir).toBeNull();
+    expect(first.backupDir).toBeTruthy();
+    expect(second.backupDir).toBe(first.backupDir);
+    expect(second.changed).toEqual({});
+  });
+
+  it("keeps an applied automatic mapping when the matching Workspace directory changes", async () => {
+    const { store, root } = await freshStore();
+    await legacyProject(store, "project_1", "/repo");
+    await store.write("goals", "goal_a", legacyGoal("goal_a", "project_1"));
+    const firstPaseo = paseoWith([[workspace({ id: "wks_a", workspaceDirectory: "/repo", projectRootPath: "/repo" })]]);
+    const first = await migrateWorkspaceState({ store, paseo: firstPaseo.paseo, root, now: () => FIXED });
+    expect(first).toMatchObject({ mapped: { project_1: "wks_a" }, automatic: { project_1: "wks_a" } });
+
+    const movedPaseo = paseoWith([[workspace({ id: "wks_b", workspaceDirectory: "/repo", projectRootPath: "/repo" })]]);
+    const second = await migrateWorkspaceState({ store, paseo: movedPaseo.paseo, root, now: () => "2026-12-02T00:00:00.000Z" });
+
+    expect(second.mapped).toEqual({ project_1: "wks_a" });
+    expect(second.automatic).toEqual({ project_1: "wks_a" });
+    expect(second.unmapped).toEqual([]);
+    expect(await store.read<GoalRecord>("goals", "goal_a")).toMatchObject({ workspaceId: "wks_a" });
+  });
+
+  it("does not reassign a Workspace already held by a persisted automatic mapping", async () => {
+    const { store, root } = await freshStore();
+    await legacyProject(store, "project_1", "/repo");
+    await store.write("goals", "goal_a", legacyGoal("goal_a", "project_1"));
+    await migrateWorkspaceState({ store, paseo: paseoWith([[workspace({ id: "wks_a", workspaceDirectory: "/repo", projectRootPath: "/repo" })]]).paseo, root, now: () => FIXED });
+
+    await legacyProject(store, "project_2", "/other");
+    await store.write("goals", "goal_b", legacyGoal("goal_b", "project_2"));
+    const changed = paseoWith([[
+      workspace({ id: "wks_a", workspaceDirectory: "/other", projectRootPath: "/other" }),
+      workspace({ id: "wks_b", workspaceDirectory: "/repo", projectRootPath: "/repo" }),
+    ]]);
+    const second = await migrateWorkspaceState({ store, paseo: changed.paseo, root, now: () => "2026-12-02T00:00:00.000Z" });
+
+    expect(second.mapped).toEqual({ project_1: "wks_a" });
+    expect(second.unmapped).toEqual(["project_2"]);
+    expect(await store.read<GoalRecord>("goals", "goal_b")).not.toHaveProperty("workspaceId");
+  });
+
+  it("serializes manual mappings so two decisions cannot share one journal revision", async () => {
+    const { store, root } = await freshStore();
+    const journal: WorkspaceMigrationReport = {
+      schemaVersion: 1, revision: "rev_1", startedAt: FIXED, finishedAt: FIXED,
+      mapped: {}, unmapped: ["project_1", "project_2"], candidates: {}, manual: {},
+      changedGoals: 0, changed: {}, rekeyed: [], backupDir: null,
+    };
+    await store.write("meta", "workspace-migration", journal);
+    await legacyProject(store, "project_1", "/one");
+    await legacyProject(store, "project_2", "/two");
+    await store.write("goals", "goal_1", legacyGoal("goal_1", "project_1"));
+    await store.write("goals", "goal_2", legacyGoal("goal_2", "project_2"));
+    const registry = { get: async (id: string) => id.startsWith("wks_") ? boundConfigFor(id) : null };
+
+    const results = await Promise.allSettled([
+      mapLegacyProject({ store, registry, legacyProjectId: "project_1", workspaceId: "wks_a", revision: "rev_1", now: () => FIXED }),
+      mapLegacyProject({ store, registry, legacyProjectId: "project_2", workspaceId: "wks_b", revision: "rev_1", now: () => FIXED }),
+    ]);
+
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(results.find((result) => result.status === "rejected")).toMatchObject({ status: "rejected", reason: { code: "INVALID_INPUT" } });
+    const stored = await store.read<WorkspaceMigrationReport>("meta", "workspace-migration");
+    expect(Object.keys(stored?.manual ?? {})).toHaveLength(1);
+    expect(Object.keys(stored?.mapped ?? {})).toHaveLength(1);
+    expect(root).toBe(store.root);
   });
 
   it("pages every non-background workspace", async () => {
@@ -355,7 +420,7 @@ describe("migrateWorkspaceState", () => {
     for (const rerun of [second, third]) {
       expect(rerun.changed).toEqual({});
       expect(rerun.changedGoals).toBe(0);
-      expect(rerun.backupDir).toBeNull();
+      expect(rerun.backupDir).toBe(first.backupDir);
       // The conflict is still reported — it is unresolved state, not a change.
       expect(rerun.conflicts?.length).toBeGreaterThan(0);
     }
@@ -672,7 +737,7 @@ describe("migrateWorkspaceState", () => {
     // A short legacy owner id must not prefix-match its own migrated digest key on the rerun.
     expect(second.rekeyed).toEqual([]);
     expect(second.conflicts).toEqual([]);
-    expect(second.backupDir).toBeNull();
+    expect(second.backupDir).toBe(first.backupDir);
     expect(await store.read("nightly", `${workspaceStateKey("wks_a")}-2026-11-30`)).toMatchObject({ workspaceId: "wks_a" });
   });
 

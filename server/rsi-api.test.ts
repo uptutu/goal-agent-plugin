@@ -88,7 +88,7 @@ describe("RSI API workspace ownership", () => {
     });
     await store.write("memories", memory.id, memory);
     const memoryStore = new MemoryStore({ projectStore: store });
-    await expect(memoryPurge({ store, memoryStore, workspaceId: "wks_a", memoryId: "m1", reason: "cleanup" })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(memoryPurge({ store, memoryStore, workspaceId: "wks_a", memoryId: "m1", memoryScope: "project", reason: "cleanup" })).rejects.toMatchObject({ code: "NOT_FOUND" });
     expect(await store.read("memories", "m1")).not.toBeNull();
   });
 
@@ -99,7 +99,7 @@ describe("RSI API workspace ownership", () => {
     });
     await store.write("memories", memory.id, memory);
     const memoryStore = new MemoryStore({ projectStore: store });
-    await expect(memoryPurge({ store, memoryStore, workspaceId: "wks_a", memoryId: memory.id, reason: "cleanup" })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(memoryPurge({ store, memoryStore, workspaceId: "wks_a", memoryId: memory.id, memoryScope: "project", reason: "cleanup" })).rejects.toMatchObject({ code: "NOT_FOUND" });
     expect(await store.read("memories", memory.id)).not.toBeNull();
   });
 
@@ -111,7 +111,7 @@ describe("RSI API workspace ownership", () => {
     });
     await globalStore.write("memories", memory.id, memory);
     const memoryStore = new MemoryStore({ projectStore: store, globalStore });
-    await expect(memoryPurge({ store, memoryStore, workspaceId: "wks_a", memoryId: "g1", reason: "confirmed cleanup" })).resolves.toEqual({ ok: true });
+    await expect(memoryPurge({ store, memoryStore, workspaceId: "wks_a", memoryId: "g1", memoryScope: "global", reason: "confirmed cleanup" })).resolves.toEqual({ ok: true });
     expect(await globalStore.read("memories", "g1")).toBeNull();
   });
 
@@ -129,7 +129,7 @@ describe("RSI API workspace ownership", () => {
       evidenceRefs: [], fixRefs: [], seenDates: [], projects: ["wks_a", "wks_b"], createdAt: now, updatedAt: now,
     });
     await globalStore.write("memories", memory.id, memory);
-    await memoryPurge({ store, memoryStore: new MemoryStore({ projectStore: store, globalStore }), workspaceId: "wks_a", memoryId: "g3", reason: "confirmed cleanup" });
+    await memoryPurge({ store, memoryStore: new MemoryStore({ projectStore: store, globalStore }), workspaceId: "wks_a", memoryId: "g3", memoryScope: "global", reason: "confirmed cleanup" });
 
     const audited = (await store.list<{ action: string; details: Record<string, unknown> }>("events")).filter((event) => event.action === "rsi.memory.purge");
     expect(audited).toHaveLength(1);
@@ -144,12 +144,73 @@ describe("RSI API workspace ownership", () => {
       evidenceRefs: [], fixRefs: [], seenDates: [], projects: ["wks_a"], createdAt: now, updatedAt: now,
     });
     await store.write("memories", memory.id, memory);
-    await memoryPurge({ store, memoryStore: new MemoryStore({ projectStore: store }), workspaceId: "wks_a", memoryId: "p3", reason: "cleanup" });
+    await memoryPurge({ store, memoryStore: new MemoryStore({ projectStore: store }), workspaceId: "wks_a", memoryId: "p3", memoryScope: "project", reason: "cleanup" });
 
     const audited = (await store.list<{ action: string; details: Record<string, unknown> }>("events")).filter((event) => event.action === "rsi.memory.purge");
     expect(audited).toHaveLength(1);
     // Project memory genuinely is Workspace-owned, so the owner key stays and the scope is explicit.
     expect(audited[0].details).toMatchObject({ workspaceId: "wks_a", memoryScope: "project", memoryId: "p3" });
+  });
+
+  it("resolves duplicate IDs by scope, prefers global reads, and protects the other scope during project purge", async () => {
+    const globalStore = new StateStore(await mkdtemp(join(tmpdir(), "rsi-api-global-")));
+    const project = MemoryRecordSchema.parse({
+      schemaVersion: 1, id: "shared", scope: "project", workspaceId: "wks_b", rule: "project rule", reason: "local",
+      evidenceRefs: [], fixRefs: [], seenDates: [], projects: ["wks_b"], createdAt: now, updatedAt: now,
+    });
+    const global = MemoryRecordSchema.parse({ ...project, scope: "global", workspaceId: undefined, rule: "global rule" });
+    await store.write("memories", project.id, project);
+    await globalStore.write("memories", global.id, global);
+    const memoryStore = new MemoryStore({ projectStore: store, globalStore });
+
+    expect(await memoryStore.read(project.id)).toMatchObject({ scope: "global", rule: "global rule" });
+    await expect(memoryPurge({ store, memoryStore, workspaceId: "wks_a", memoryId: "shared", memoryScope: "project", reason: "cleanup" }))
+      .rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(await store.read("memories", "shared")).not.toBeNull();
+    expect(await globalStore.read("memories", "shared")).not.toBeNull();
+
+    await memoryPurge({ store, memoryStore, workspaceId: "wks_b", memoryId: "shared", memoryScope: "project", reason: "cleanup" });
+    expect(await store.read("memories", "shared")).toBeNull();
+    expect(await globalStore.read("memories", "shared")).not.toBeNull();
+  });
+
+  it("does not purge a promoted global copy or its linked globals during a project purge", async () => {
+    const globalStore = new StateStore(await mkdtemp(join(tmpdir(), "rsi-api-global-")));
+    const project = MemoryRecordSchema.parse({
+      schemaVersion: 1, id: "m_project", scope: "project", workspaceId: "wks_a", rule: "project rule", reason: "local",
+      evidenceRefs: [], fixRefs: [], seenDates: [], projects: ["wks_a"], createdAt: now, updatedAt: now,
+    });
+    const promoted = MemoryRecordSchema.parse({ ...project, id: "m_global", scope: "global", workspaceId: undefined, sourceMemoryIds: [project.id] });
+    await store.write("memories", project.id, project);
+    await globalStore.write("memories", promoted.id, promoted);
+    const memoryStore = new MemoryStore({ projectStore: store, globalStore });
+
+    await memoryPurge({ store, memoryStore, workspaceId: "wks_a", memoryId: project.id, memoryScope: "project", reason: "cleanup" });
+
+    expect(await store.read("memories", project.id)).toBeNull();
+    expect(await globalStore.read("memories", promoted.id)).not.toBeNull();
+    const audited = (await store.list<{ action: string; details: Record<string, unknown> }>("events")).filter((event) => event.action === "rsi.memory.purge");
+    expect(audited.at(-1)?.details).toMatchObject({ memoryScope: "project", workspaceId: "wks_a", memoryId: project.id });
+  });
+
+  it("treats global purge as Host-level and removes linked project copies with a global-scoped audit", async () => {
+    const globalStore = new StateStore(await mkdtemp(join(tmpdir(), "rsi-api-global-")));
+    const project = MemoryRecordSchema.parse({
+      schemaVersion: 1, id: "m_project", scope: "project", workspaceId: "wks_b", rule: "project rule", reason: "local",
+      evidenceRefs: [], fixRefs: [], seenDates: [], projects: ["wks_b"], createdAt: now, updatedAt: now,
+    });
+    const promoted = MemoryRecordSchema.parse({ ...project, id: "m_global", scope: "global", workspaceId: undefined, sourceMemoryIds: [project.id] });
+    await store.write("memories", project.id, project);
+    await globalStore.write("memories", promoted.id, promoted);
+    const memoryStore = new MemoryStore({ projectStore: store, globalStore });
+
+    await memoryPurge({ store, memoryStore, workspaceId: "wks_a", memoryId: promoted.id, memoryScope: "global", reason: "confirmed cleanup" });
+
+    expect(await globalStore.read("memories", promoted.id)).toBeNull();
+    expect(await store.read("memories", project.id)).toBeNull();
+    const audited = (await store.list<{ action: string; details: Record<string, unknown> }>("events")).filter((event) => event.action === "rsi.memory.purge");
+    expect(audited.at(-1)?.details).toMatchObject({ memoryScope: "global", memoryId: promoted.id });
+    expect(audited.at(-1)?.details).not.toHaveProperty("workspaceId");
   });
 
   it("rejects approving an opportunity on a paused or non-active workspace", async () => {
@@ -212,7 +273,7 @@ describe("RSI API workspace ownership", () => {
     });
     await globalStore.write("memories", memory.id, memory);
     const memoryStore = new MemoryStore({ projectStore: store, globalStore });
-    await expect(memoryPurge({ store, memoryStore, workspaceId: "wks_a", memoryId: "g2", reason: "" })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await expect(memoryPurge({ store, memoryStore, workspaceId: "wks_a", memoryId: "g2", memoryScope: "global", reason: "" })).rejects.toMatchObject({ code: "INVALID_INPUT" });
     expect(await globalStore.read("memories", "g2")).not.toBeNull();
   });
 });
