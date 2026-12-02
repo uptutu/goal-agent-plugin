@@ -63,6 +63,20 @@ npm run verify
 paseo plugin install /absolute/path/to/goal-agent-plugin
 ```
 
+Install from Git instead to get version discovery and updates:
+
+```bash
+paseo plugin install git:https://github.com/uptutu/goal-agent-plugin.git --id goal-agent
+paseo plugin update goal-agent --check    # preview the proposed revision
+paseo plugin update goal-agent            # apply, after approval
+paseo plugin update --all --check         # preview every managed plugin
+```
+
+A Git install compiles without `node_modules`, so the plugin may not import the SDK's dev peer
+`@getpaseo/client`; `server/paseo-types.ts` derives the API types from the host-provided SDK
+contract instead. A directory install is skipped by the updater: edit the directory and run
+`paseo plugin reload goal-agent`.
+
 Set **`stateDir`** through Paseo's native settings or `paseo plugin settings` on first run. The Goal agent
 Host form displays this native-authoritative value read-only; it cannot move the state store. `stateDir` is
 deliberately not defaulted to a development path. There is nothing else to configure for identity: a project
