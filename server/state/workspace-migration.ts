@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { cp, readdir } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import type { PaseoApi, PaseoWorkspace } from "@getpaseo/client";
+import type { PaseoApi, PaseoWorkspace } from "../paseo-types";
 
 import type { GoalRecord } from "../../shared/model";
 import type { WorkspaceConfig } from "../../shared/workspace";

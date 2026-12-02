@@ -1,4 +1,4 @@
-import type { PaseoAgentHandle } from "@getpaseo/client";
+import type { PaseoAgentHandle } from "../paseo-types";
 import { DomainError } from "../errors";
 
 export async function waitForAgentFinish(agent: PaseoAgentHandle, timeoutMs = 86_400_000, signal?: AbortSignal): Promise<Awaited<ReturnType<PaseoAgentHandle["waitForFinish"]>>> {

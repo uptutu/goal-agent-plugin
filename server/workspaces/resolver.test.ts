@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { PaseoApi, PaseoWorkspace } from "@getpaseo/client";
+import type { PaseoApi, PaseoWorkspace } from "../paseo-types";
 import { PaseoWorkspaceResolver } from "./resolver";
 
 function ws(overrides: Partial<PaseoWorkspace> = {}): PaseoWorkspace {

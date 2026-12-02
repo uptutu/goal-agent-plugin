@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { PaseoApi } from "@getpaseo/client";
+import type { PaseoApi } from "../paseo-types";
 import { StateStore } from "../state/store";
 import { workspaceStateKey } from "./key";
 import { WorkspaceRegistry, workspaceConfigRevision } from "./registry";

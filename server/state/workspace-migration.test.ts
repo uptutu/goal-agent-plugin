@@ -2,7 +2,7 @@ import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import type { PaseoApi, PaseoWorkspace } from "@getpaseo/client";
+import type { PaseoApi, PaseoWorkspace } from "../paseo-types";
 
 import { GoalRecordSchema, goalOwnerId, type GoalRecord } from "../../shared/model";
 import { WorkspaceDefaultsSchema, type WorkspaceConfig } from "../../shared/workspace";

@@ -2,8 +2,5 @@
   "id": "goal-agent",
   "requirements": {
     "paseo": ">=0.17.6"
-  },
-  "build": [
-    ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"]
-  ]
+  }
 }

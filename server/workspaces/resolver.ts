@@ -1,4 +1,4 @@
-import type { PaseoApi, PaseoWorkspace } from "@getpaseo/client";
+import type { PaseoApi, PaseoWorkspace } from "../paseo-types";
 import type { WorkspaceStatus, WorkspaceSummary } from "../../shared/workspace";
 import { WorkspaceSummarySchema } from "../../shared/workspace";
 import { DomainError } from "../errors";

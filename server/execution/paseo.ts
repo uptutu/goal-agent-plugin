@@ -1,4 +1,4 @@
-import type { PaseoApi, PaseoAgentHandle } from "@getpaseo/client";
+import type { PaseoApi, PaseoAgentHandle } from "../paseo-types";
 import type { GoalRecord, WorkflowRun } from "../../shared/model";
 import type { WorkspaceConfig } from "../../shared/workspace";
 import { DomainError } from "../errors";
