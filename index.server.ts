@@ -212,25 +212,45 @@ export default function contribute(server: PluginServerContext) {
   let workspaceApiServices: WorkspaceApiServices | null = null;
   let rsiApiServices: RsiApiServices | null = null;
   let migrationApiServices: MigrationApiServices | null = null;
-  const bootGate = createBootGate(boot);
-  const gated = async (context: PluginHandlerContext): Promise<void> => {
+  let disposed = false;
+  const workspaceBoot = createBootGate(prepareWorkspaceRuntime);
+  const runtimeBoot = createBootGate(prepareRuntime);
+  const schedulerBoot = createBootGate(startScheduler);
+  const prepareWorkspace = async (context: PluginHandlerContext): Promise<void> => {
     paseo ??= context.paseo;
-    bootGate.attach();
-    await bootGate.done();
+    workspaceBoot.attach();
+    await workspaceBoot.done();
+    schedulerBoot.attach();
+  };
+  const prepareRsi = async (context: PluginHandlerContext): Promise<void> => {
+    await prepareWorkspace(context);
+    runtimeBoot.attach();
+    await runtimeBoot.done();
+  };
+  const gated = async (context: PluginHandlerContext): Promise<void> => {
+    await prepareWorkspace(context);
+    await schedulerBoot.done();
   };
 
-  const resolveServices = <T>(read: () => T | null) => async (context: PluginHandlerContext): Promise<T> => {
-    await gated(context);
+  const resolveServices = <T>(read: () => T | null, initialize: (context: PluginHandlerContext) => Promise<void>) => async (context: PluginHandlerContext): Promise<T> => {
+    await initialize(context);
     const services = read();
     if (!services) throw new DomainError("STATE_DIR_REQUIRED", "Configure stateDir in plugin settings");
     return services;
   };
 
-  // Paseo discovers RPCs when the plugin contributes. The first call supplies the SDK context
-  // and waits for boot to prepare its services.
-  registerWorkspaceApi(server, resolveServices(() => workspaceApiServices));
-  registerMigrationApi(server, resolveServices(() => migrationApiServices));
-  registerRsiApi(server, resolveServices(() => rsiApiServices));
+  // Paseo discovers RPCs when the plugin contributes. The first call supplies the SDK context.
+  // Workspace and migration RPCs can run as soon as their store is ready.
+  const workspaceServices = resolveServices(() => workspaceApiServices, prepareWorkspace);
+  registerWorkspaceApi(server, workspaceServices, async (context) => {
+    const current = workspaceApiServices;
+    if (!current) return workspaceServices(context);
+    // The picker can read the existing registry during a reboot and still trigger a startup retry.
+    void prepareWorkspace(context).catch(() => {});
+    return current;
+  });
+  registerMigrationApi(server, resolveServices(() => migrationApiServices, prepareWorkspace));
+  registerRsiApi(server, resolveServices(() => rsiApiServices, prepareRsi));
 
   server.handle(goalSnapshotRpc, async (input, context) => {
     await gated(context);
@@ -305,9 +325,10 @@ export default function contribute(server: PluginServerContext) {
     // rejects those fields before the handler runs. The save merges into the overlay rather than
     // replacing it, so a form submitting a subset never discards other plugin-owned keys.
     await active.write(HOST_SETTINGS_COLLECTION, HOST_SETTINGS_ID, mergeOverlay(overlay, input.values, native));
-    bootGate.reset();
-    bootGate.attach();
-    await bootGate.done();
+    workspaceBoot.reset();
+    runtimeBoot.reset();
+    schedulerBoot.reset();
+    await gated(context);
     const values = await requireHostSettings();
     return { revision: hostSettingsRevision(values), values };
   });
@@ -442,13 +463,14 @@ export default function contribute(server: PluginServerContext) {
     return true;
   }
 
-  async function boot(): Promise<void> {
-    if (!paseo) return;
+  async function prepareWorkspaceRuntime() {
+    if (!paseo || disposed) return;
     const state = await settings.read();
     if (state.status !== "ready") return;
     // A settings save re-runs boot(): tear down the previous boot's Scheduler first, or it keeps
     // ticking against a stale store alongside the new one.
     await cleanup();
+    if (disposed) return;
     cleanup = () => {};
     subscribeToNativeSettingsOnce();
     const root = resolveStateDir(String(state.values.stateDir)) || store?.root || "";
@@ -462,8 +484,6 @@ export default function contribute(server: PluginServerContext) {
     const host = await requireHostSettings();
     workspaceResolver = new PaseoWorkspaceResolver({ paseo: paseo!, defaultBranch: String(host.defaultBranch || "main") });
     workspaceRegistry = new WorkspaceRegistry({ store, resolver: workspaceResolver, defaults: await hostWorkspaceDefaults(state.values.workspaceDefaults) });
-    workspaceApiServices = { registry: workspaceRegistry, resolver: workspaceResolver };
-    migrationApiServices = { store, registry: workspaceRegistry };
     // Workspace migration runs on every boot: it is idempotent, backs the state directory up only
     // when something actually changes, and never guesses an ambiguous owner. A failure (most often
     // an unreachable Paseo) must not wedge boot — the records stay legacy and read-only, and the
@@ -473,6 +493,15 @@ export default function contribute(server: PluginServerContext) {
     } catch (error) {
       await store.appendEvent({ schemaVersion: 1, id: randomUUID(), at: new Date().toISOString(), actor: "system", action: "migration.workspace", result: "failed", details: { reason: String(error) } });
     }
+    workspaceApiServices = { registry: workspaceRegistry, resolver: workspaceResolver };
+    migrationApiServices = { store, registry: workspaceRegistry };
+    return { host, store };
+  }
+
+  async function prepareRuntime(): Promise<Scheduler | undefined> {
+    const runtime = await workspaceBoot.done();
+    if (!runtime || disposed) return;
+    const { host, store } = runtime;
     // Phase 4: the legacy single-project runtime is gone. Host-level `projectId`/`repoPath` are no
     // longer identity inputs and the `projects` collection is never written — it is read *only* by
     // the Workspace migration above, which needs each legacy owner's `repoPath` to match it against
@@ -576,7 +605,7 @@ export default function contribute(server: PluginServerContext) {
       dream: "Review failures and repeated corrections before adding more automation.",
       candidates: [], doneRight: events.filter((event) => event.result === "ok").slice(-5).map((event) => `${event.action}: ${event.goalId ?? "project"}`),
     }));
-    const scheduler = new Scheduler({ store, services: {
+    return new Scheduler({ store, services: {
       run: async (workspaceId, goal) => {
         const workspace = await requireWorkspaceConfig(workspaceId);
         const pipeline = pipelineFor(workspace);
@@ -637,14 +666,29 @@ export default function contribute(server: PluginServerContext) {
         return false;
       }
     } });
-    await scheduler.start();
+  }
+
+  async function startScheduler(): Promise<void> {
+    runtimeBoot.attach();
+    const scheduler = await runtimeBoot.done();
+    if (!scheduler || disposed) return;
     cleanup = () => scheduler.stop();
+    try {
+      await scheduler.start();
+    } catch (error) {
+      await scheduler.stop();
+      throw error;
+    }
   }
 
   server.addHook("agent.turn.before", async (_input, context) => {
     await gated(context);
   });
-  return async () => { await cleanup(); await settingsUnsubscribe?.(); };
+  return async () => {
+    disposed = true;
+    await cleanup();
+    await settingsUnsubscribe?.();
+  };
 }
 
 import { runCommand } from "./server/security/command";

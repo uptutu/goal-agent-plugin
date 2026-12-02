@@ -1,12 +1,10 @@
-export function createBootGate(boot: () => Promise<void>) {
+export function createBootGate<T>(boot: () => Promise<T>) {
   let attached = false;
-  let pending: Promise<void> | null = null;
-  const ensure = (): Promise<void> => {
-    if (!attached) return Promise.resolve();
+  let pending: Promise<T> | null = null;
+  const ensure = (): Promise<T | undefined> => {
+    if (!attached) return Promise.resolve(undefined);
     if (!pending) {
-      // A failed boot is not cached: clearing `pending` on rejection lets the next call retry
-      // instead of replaying the same error forever. Without this, one thrown registration or a
-      // transient Paseo failure would wedge every RPC until a settings save reset the gate.
+      // Let the next call retry a failed initialization.
       const attempt = Promise.resolve().then(boot);
       pending = attempt;
       attempt.catch(() => { if (pending === attempt) pending = null; });

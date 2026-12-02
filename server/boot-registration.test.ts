@@ -6,6 +6,7 @@ import type { PaseoApi } from "./paseo-types";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import contribute from "../index.server";
 import { GoalRecordSchema, type GoalRecord } from "../shared/model";
+import { Scheduler } from "./scheduler";
 import { StateStore } from "./state/store";
 
 type Hook = (input: unknown, context: { paseo: PaseoApi }) => Promise<void>;
@@ -96,7 +97,7 @@ describe("register-once guards", () => {
     contribute(server);
     await hooks[0]({}, { paseo });
 
-    // A settings save triggers a re-boot (bootGate.reset + attach); registration must not duplicate.
+    // Saving settings reboots the services without contributing handlers again.
     const read = handled.get("goal-agent.settings.read") as (input: Record<string, never>) => Promise<{ revision: string; values: Record<string, unknown> }>;
     const current = await read({});
     const save = handled.get("goal-agent.settings.save") as (input: { revision: string; values: Record<string, unknown> }) => Promise<unknown>;
@@ -160,7 +161,7 @@ describe("re-boot teardown", () => {
       let activeRefreshes = 0;
       let maxActiveRefreshes = 0;
       const refresh = vi.fn(async (id: string) => {
-        if (!deferRefresh) return { ...paseoWorkspace, id };
+        if (!deferRefresh || id === "wks_new") return { ...paseoWorkspace, id };
         activeRefreshes++;
         maxActiveRefreshes = Math.max(maxActiveRefreshes, activeRefreshes);
         if (activeRefreshes === 1) await oldGate;
@@ -176,7 +177,7 @@ describe("re-boot teardown", () => {
         },
       } as unknown as PaseoApi;
       const server = {
-        registerSettings: () => ({ read: async () => ({ status: "ready", values: { stateDir: root, defaultBranch: "main", workspaceDefaults: { automationMode: "observe" } } }) }),
+        registerSettings: () => ({ read: async () => ({ status: "ready", values: { stateDir: root, defaultBranch: "main", workspaceDefaults: { automationMode: "observe", provider: "old/model" } } }) }),
         handle: (rpc: { name: string }, handler: (input: never, context: { paseo: PaseoApi }) => Promise<unknown>) => { handled.set(rpc.name, handler); },
         addHook: (_name: string, hook: Hook) => { hooks.push(hook); },
       } as unknown as PluginServerContext;
@@ -193,7 +194,7 @@ describe("re-boot teardown", () => {
 
       const read = handled.get("goal-agent.settings.read") as (input: Record<string, never>, context: { paseo: PaseoApi }) => Promise<{ revision: string }>;
       const save = handled.get("goal-agent.settings.save") as (input: { revision: string; values: Record<string, unknown> }, context: { paseo: PaseoApi }) => Promise<unknown>;
-      const saving = save({ revision: (await read({}, { paseo: tickingPaseo })).revision, values: { stateDir: root, defaultBranch: "main", workspaceDefaults: { automationMode: "observe" } } }, { paseo: tickingPaseo });
+      const saving = save({ revision: (await read({}, { paseo: tickingPaseo })).revision, values: { stateDir: root, defaultBranch: "main", workspaceDefaults: { automationMode: "observe", provider: "new/model" } } }, { paseo: tickingPaseo });
       let saveError: unknown;
       void saving.catch((error: unknown) => { saveError = error; });
 
@@ -203,14 +204,50 @@ describe("re-boot teardown", () => {
       expect(saveError).toBeUndefined();
       expect(listWorkspaces, "reboot must wait for Scheduler teardown before boot migration").toHaveBeenCalledTimes(1);
       expect(maxActiveRefreshes, "the replacement tick must not start while the old tick is live").toBe(1);
+      let listed: unknown;
+      const listing = handled.get("goal-agent.workspaces.list")!({} as never, { paseo: tickingPaseo })
+        .then((result) => { listed = result; });
+      void listing.catch(() => {});
+      await vi.waitFor(() => expect(listed).toMatchObject({
+        workspaces: [expect.objectContaining({ workspaceId: "wks_fresh", configured: true })],
+      }));
+      const selecting = select({ workspaceId: "wks_new" });
+      void selecting.catch(() => {});
       releaseOld();
       await vi.advanceTimersByTimeAsync(20);
       releaseNew();
       await saving;
+      await expect(selecting).resolves.toMatchObject({ config: { provider: "new/model" } });
       expect(vi.getTimerCount()).toBe(1);
     } finally {
       releaseOld?.();
       releaseNew?.();
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops the failed scheduler before retrying startup on a workspace request", async () => {
+    vi.useFakeTimers();
+    const tick = vi.spyOn(Scheduler.prototype, "tick").mockRejectedValueOnce(new Error("Initial tick failed"))
+      .mockResolvedValue(undefined);
+    const root = await mkdtemp(join(tmpdir(), "boot-retry-"));
+    const { handled, hooks, server } = harness({ stateDir: root, defaultBranch: "main" });
+    const dispose = contribute(server);
+    try {
+      await expect(hooks[0]({}, { paseo })).rejects.toThrow("Initial tick failed");
+      expect(vi.getTimerCount()).toBe(0);
+      await expect(handled.get("goal-agent.workspaces.list")!({} as never, { paseo })).resolves.toMatchObject({
+        workspaces: [expect.objectContaining({ workspaceId: "wks_fresh" })],
+      });
+      await vi.waitFor(() => {
+        expect(tick).toHaveBeenCalledTimes(2);
+        expect(vi.getTimerCount()).toBe(1);
+      });
+      await dispose();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      await dispose();
+      tick.mockRestore();
       vi.useRealTimers();
     }
   });
@@ -293,6 +330,35 @@ describe("cold-daemon first call", () => {
 });
 
 describe("booting through contributed RPCs", () => {
+  it("serves workspace and RSI RPCs while the initial scheduler tick is still in progress", async () => {
+    const root = await mkdtemp(join(tmpdir(), "boot-ws-"));
+    let releaseTick!: () => void;
+    const heldTick = new Promise<void>((resolve) => { releaseTick = resolve; });
+    const start = vi.spyOn(Scheduler.prototype, "start").mockReturnValue(heldTick);
+    const { handled, hooks, server } = harness({ stateDir: root, defaultBranch: "main" });
+    const dispose = contribute(server);
+    let results: PromiseSettledResult<unknown>[] | undefined;
+    const requests = Promise.allSettled([
+      handled.get("goal-agent.workspaces.list")!({} as never, { paseo }),
+      handled.get("goal-agent.rsi.scan-now")!({ workspaceId: "wks_unknown", trigger: "manual" } as never, { paseo }),
+    ]).then((result) => { results = result; });
+    const booting = hooks[0]({}, { paseo });
+    try {
+      await vi.waitFor(() => {
+        expect(start).toHaveBeenCalledOnce();
+        expect(results).toEqual([
+          { status: "fulfilled", value: { workspaces: [expect.objectContaining({ workspaceId: "wks_fresh" })] } },
+          { status: "rejected", reason: expect.objectContaining({ code: "NOT_FOUND" }) },
+        ]);
+      });
+    } finally {
+      releaseTick();
+      await Promise.allSettled([requests, booting]);
+      await dispose();
+      start.mockRestore();
+    }
+  });
+
   it("waits for boot before serving concurrent workspace, migration, and RSI calls", async () => {
     const root = await mkdtemp(join(tmpdir(), "boot-ws-"));
     const { handled, server } = harness({ stateDir: root, defaultBranch: "main" });

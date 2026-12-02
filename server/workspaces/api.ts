@@ -88,9 +88,13 @@ export async function selectWorkspace(registry: WorkspaceRegistry, input: { work
   return registry.select(input.workspaceId);
 }
 
-export function registerWorkspaceApi(server: PluginServerContext, services: (context: PluginHandlerContext) => Promise<WorkspaceApiServices>) {
+export function registerWorkspaceApi(
+  server: PluginServerContext,
+  services: (context: PluginHandlerContext) => Promise<WorkspaceApiServices>,
+  listServices: (context: PluginHandlerContext) => Promise<WorkspaceApiServices>,
+) {
   server.handle(workspaceListRpc, async (_input, context) => {
-    const resolved = await services(context);
+    const resolved = await listServices(context);
     return listWorkspaces(resolved.registry, resolved.resolver);
   });
   server.handle(workspaceSelectRpc, async (input, context) => {
