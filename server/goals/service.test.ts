@@ -6,6 +6,7 @@ import type { GoalSpec, StoredEvent } from "../../shared/model";
 import { GoalRecordSchema } from "../../shared/model";
 import { StateStore } from "../state/store";
 import { GoalService } from "./service";
+import { workflowBootstrapSpec } from "../projects/workflow";
 
 let store: StateStore;
 let service: GoalService;
@@ -30,6 +31,16 @@ describe("GoalService", () => {
     const goal = await service.create({ workspaceId: "wks_a", rawInput: "Add export", provider: "custom/model/4" });
     expect(goal.provider).toBe("custom/model/4");
     expect(await store.read("goals", goal.id)).toMatchObject({ provider: "custom/model/4" });
+  });
+  it("persists workflow bootstrap ownership and rejects scope expansion on confirmation", async () => {
+    const goal = await service.create({ workspaceId: "wks_a", rawInput: "Initialize workflow", workflowBootstrap: true });
+    expect(goal).toMatchObject({ workflowBootstrap: true, kind: "maintenance" });
+    const bootstrap = workflowBootstrapSpec();
+    await service.propose(goal.id, bootstrap);
+    expect((await service.get(goal.id)).workflowBootstrap).toBe(true);
+    await expect(service.confirm(goal.id, { ...bootstrap, allowedPaths: ["src/"] })).rejects.toThrow(/canonical scope/);
+    await expect(service.confirm(goal.id, { ...bootstrap, acceptanceCriteria: [] })).rejects.toThrow(/canonical scope/);
+    expect(await service.confirm(goal.id, bootstrap)).toMatchObject({ status: "approved", workflowBootstrap: true });
   });
   it("rejects confirmation without a structured spec", async () => {
     const goal = await service.create({ workspaceId: "wks_a", rawInput: "Add export" });

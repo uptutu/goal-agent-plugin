@@ -3,6 +3,7 @@ import { PaseoExecutor } from "./paseo";
 import type { ExecutionCheckpoint, ExecutionCheckpointUpdate } from "./checkpoint";
 import type { GoalRecord, WorkflowRun } from "../../shared/model";
 import { ProjectConfigSchema, type ProjectConfig, projectScope } from "../../shared/project";
+import { PROJECT_WORKFLOW_CONTRACT } from "../prompts/workflow";
 
 const command = vi.fn().mockResolvedValue({ exitCode: 0, stdout: "a".repeat(40), stderr: "", timedOut: false, durationMs: 1 });
 
@@ -26,6 +27,57 @@ function fakePaseo(status = "idle") {
 }
 
 describe("PaseoExecutor", () => {
+  it("checks workflow readiness before creating an execution worktree", async () => {
+    const paseo = fakePaseo();
+    const workflowGate = vi.fn(async () => { throw new Error("Initialize the project workflow"); });
+    await expect(new PaseoExecutor({ paseo: paseo as never, command, workflowGate }).startRun(workspaceA, goalA, makeRun())).rejects.toThrow("Initialize the project workflow");
+    expect(workflowGate).toHaveBeenCalledWith(workspaceA, goalA);
+    expect(paseo.workspaces.create).not.toHaveBeenCalled();
+    expect(command).not.toHaveBeenCalled();
+  });
+  it("injects the same workflow contract into planning and implementation", async () => {
+    const paseo = fakePaseo();
+    await new PaseoExecutor({ paseo: paseo as never, command }).startRun(workspaceA, goalA, makeRun());
+    expect(paseo.workspace.agents.create).toHaveBeenCalledTimes(2);
+    for (const [request] of paseo.workspace.agents.create.mock.calls) {
+      expect(request.prompt).toContain(PROJECT_WORKFLOW_CONTRACT);
+    }
+  });
+  it("injects the workflow contract into a re-planned interrupted run", async () => {
+    const paseo = fakePaseo();
+    const agents = (paseo as unknown as { agents: { ref: (id: string) => unknown } }).agents;
+    agents.ref = vi.fn();
+    const workspaces = (paseo as unknown as { workspaces: { ref: (id: string) => unknown } }).workspaces;
+    workspaces.ref = vi.fn().mockReturnValue(paseo.workspace);
+    const run = { ...makeRun(), workspaceId: "ws1", worktreePath: "/repo-a/.worktrees/goal_1", plan: [], ownerWorkspaceId: projectScope("proj_a") } as WorkflowRun;
+    await new PaseoExecutor({ paseo: paseo as never, command, workspaceFor: async () => workspaceA }).resumeRun(goalA, run);
+    expect(paseo.workspace.agents.create).toHaveBeenCalledTimes(2);
+    for (const [request] of paseo.workspace.agents.create.mock.calls) expect(request.prompt).toContain(PROJECT_WORKFLOW_CONTRACT);
+  });
+  it("rechecks workflow readiness before continuing an interrupted plan or implementation", async () => {
+    for (const stage of ["planner", "implementation"] as const) {
+      const interrupted = stage === "planner" ? "planner" : "implementation-without-agent";
+      const paseo = fakePaseo();
+      const agents = (paseo as unknown as { agents: { ref: (id: string) => unknown } }).agents;
+      agents.ref = vi.fn().mockReturnValue({ id: "agent_old", waitForFinish: vi.fn().mockResolvedValue({ status: "idle", final: null, error: null, lastMessage: interrupted === "planner" ? JSON.stringify({ steps: [{ id: "s1", title: "Build", outcome: "Works", dependsOn: [], acceptanceIds: ["ac1"], stopCondition: "fail" }] }) : "done" }) });
+      const workspaces = (paseo as unknown as { workspaces: { ref: (id: string) => unknown } }).workspaces;
+      workspaces.ref = vi.fn().mockReturnValue(paseo.workspace);
+      const checkpoint = {
+        record: vi.fn(async () => {}),
+        get: vi.fn(async (): Promise<ExecutionCheckpoint | null> => ({
+          schemaVersion: 1, runId: "r1", goalId: goalA.id, stage: interrupted === "planner" ? "planning" : "implementing",
+          ...(interrupted === "planner" ? { plannerAgentId: "agent_old" } : { plannerAgentId: "agent_plan" }),
+          executionWorkspaceId: "ws1", worktreePath: "/repo-a/.worktrees/goal_1",
+          updatedAt: "2026-12-01T01:00:00.000Z",
+        })),
+      };
+      const run = { ...makeRun(), workspaceId: "ws1", worktreePath: "/repo-a/.worktrees/goal_1", ownerWorkspaceId: projectScope("proj_a") } as WorkflowRun;
+      const workflowGate = vi.fn(async () => { throw new Error("Workflow was removed"); });
+      await expect(new PaseoExecutor({ paseo: paseo as never, command, checkpoint, workspaceFor: async () => workspaceA, workflowGate }).resumeRun(goalA, run)).rejects.toThrow("Workflow was removed");
+      expect(workflowGate).toHaveBeenCalledTimes(1);
+      expect(paseo.workspace.agents.create).not.toHaveBeenCalled();
+    }
+  });
   it("does not confirm memory injection when the launch guard refuses", async () => {
     const paseo = fakePaseo();
     const run = makeRun();

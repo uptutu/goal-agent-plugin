@@ -21,6 +21,7 @@ import { createGoalAgentTheme, type GoalAgentTheme } from "./theme";
 import { ProjectPicker } from "./project-picker";
 import { useProjectSelection } from "./use-project-selection";
 import { clarificationPollInterval } from "./clarification-state";
+import { ProjectWorkflowCard } from "./project-workflow-card";
 
 type ViewId = "overview" | "goals" | "execution" | "evidence" | "learning" | "settings";
 
@@ -120,6 +121,7 @@ export function GoalAgentScreen({ theme, layout, i18n }: PluginScreenProps & { i
         </View>
         <ScrollView nativeID="goal-agent-content" style={styles.content} contentContainerStyle={styles.contentInner}>
           <LegacyMappingBanner projects={selection.projects} theme={uiTheme} onMapped={refresh} />
+          {scope ? <ProjectWorkflowCard scope={scope} theme={uiTheme} onInitialized={() => { refresh(); setView("goals"); }} /> : null}
           {!scope && view === "settings" ? (
             <SettingsScreen
               key="settings-host"

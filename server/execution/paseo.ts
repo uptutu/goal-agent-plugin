@@ -8,6 +8,7 @@ import { parsePlanningResponse } from "../goals/clarification";
 import { waitForAgentFinish } from "./wait";
 import { resolveAgentLaunch, type AgentLaunch } from "../provider";
 import type { ExecutionCheckpoint, ExecutionCheckpointStore, ExecutionCheckpointUpdate, PendingMemoryInjection } from "./checkpoint";
+import { PROJECT_WORKFLOW_CONTRACT } from "../prompts/workflow";
 
 export type Notifier = (input: { title: string; body: string; goalId: string }) => Promise<void>;
 export type PreparedMemoryContext = { context: string; references: RunMemoryTraceEntry[]; onInjected: () => Promise<void> };
@@ -31,7 +32,7 @@ export type ExecutionResult =
 
 export class PaseoExecutor {
   private injectedContexts = new WeakSet<PreparedMemoryContext>();
-  constructor(private options: { paseo: PaseoApi; notifier?: Notifier; command?: CommandRunner; isStopped?: (goalId: string) => Promise<boolean>; memoryContext?: MemoryContextBuilder; recoverMemoryInjection?: (goal: GoalRecord, run: WorkflowRun, pending: PendingMemoryInjection) => Promise<void>; checkpoint?: CheckpointHook; workspaceFor?: WorkspaceResolver; beforeAgentLaunch?: (goal: GoalRecord) => Promise<void> }) {}
+  constructor(private options: { paseo: PaseoApi; notifier?: Notifier; command?: CommandRunner; isStopped?: (goalId: string) => Promise<boolean>; memoryContext?: MemoryContextBuilder; recoverMemoryInjection?: (goal: GoalRecord, run: WorkflowRun, pending: PendingMemoryInjection) => Promise<void>; checkpoint?: CheckpointHook; workspaceFor?: WorkspaceResolver; beforeAgentLaunch?: (goal: GoalRecord) => Promise<void>; workflowGate?: (workspace: ProjectConfig, goal: GoalRecord) => Promise<void> }) {}
 
   private async checkpoint(run: WorkflowRun, update: ExecutionCheckpointUpdate): Promise<void> {
     await this.options.checkpoint?.record(run, update);
@@ -63,6 +64,7 @@ export class PaseoExecutor {
 
   async startRun(workspace: ProjectConfig, goal: GoalRecord, run: WorkflowRun): Promise<ExecutionResult> {
     if (!goal.spec) throw new DomainError("INVALID_SPEC", "Cannot execute an unconfirmed goal");
+    await this.options.workflowGate?.(workspace, goal);
     run.specHash = goal.specHash;
     const command = this.options.command ?? runCommand;
     const gitBase = await command(["git", "rev-parse", workspace.baseBranch], { cwd: workspace.repoPath });
@@ -114,12 +116,12 @@ export class PaseoExecutor {
 
   private async createPlanner(handle: ExecutionWorkspaceHandle, goal: GoalRecord, launch: AgentLaunch, memoryContext: string): Promise<PaseoAgentHandle> {
     await this.options.beforeAgentLaunch?.(goal);
-    return handle.agents.create({ title: `Plan ${goal.id}`, background: true, config: { ...launch }, prompt: `Create an implementation plan for confirmed goal ${goal.id}. Spec: ${JSON.stringify(goal.spec)}. ${memoryContext} Return only JSON {steps:[{id,title,outcome,dependsOn,acceptanceIds,stopCondition}]}. Do not edit code.` });
+    return handle.agents.create({ title: `Plan ${goal.id}`, background: true, config: { ...launch }, prompt: `${PROJECT_WORKFLOW_CONTRACT}\nCreate an implementation plan for confirmed goal ${goal.id}. Spec: ${JSON.stringify(goal.spec)}. ${memoryContext} Return only JSON {steps:[{id,title,outcome,dependsOn,acceptanceIds,stopCondition}]}. Do not edit code.` });
   }
 
   private async createImplementation(handle: ExecutionWorkspaceHandle, goal: GoalRecord, run: WorkflowRun, launch: AgentLaunch, memoryContext: string): Promise<PaseoAgentHandle> {
     await this.options.beforeAgentLaunch?.(goal);
-    const prompt = `Implement only the confirmed goal ${goal.id}, spec hash ${goal.specHash}.\nRead AGENTS.md, LESSONS.md, docs/code-standards.md and the acceptance contract before editing.\nSpec: ${JSON.stringify(goal.spec)}\nApproved workflow: ${JSON.stringify(run.plan)}\n${memoryContext}\nAllowed paths: ${goal.boundaries.allowPaths.join(", ") || "repository default"}\nForbidden paths: ${goal.boundaries.forbidPaths.join(", ")}\nDo not weaken acceptance, expand scope, commit secrets, or answer permission requests. Report exact tests run and Not run checks.`;
+    const prompt = `${PROJECT_WORKFLOW_CONTRACT}\nImplement only the confirmed goal ${goal.id}, spec hash ${goal.specHash}.\nSpec: ${JSON.stringify(goal.spec)}\nApproved workflow: ${JSON.stringify(run.plan)}\n${memoryContext}\nAllowed paths: ${goal.boundaries.allowPaths.join(", ") || "repository default"}\nForbidden paths: ${goal.boundaries.forbidPaths.join(", ")}\nDo not weaken acceptance, expand scope, commit secrets, or answer permission requests. Report exact tests run and Not run checks.`;
     return handle.agents.create({ title: `Goal ${goal.id}`, background: true, config: { ...launch }, prompt });
   }
 
@@ -178,6 +180,7 @@ export class PaseoExecutor {
    * is read back and implemented in the worktree that already exists.
    */
   private async continuePlanner(goal: GoalRecord, run: WorkflowRun, plannerId: string, checkpoint: ExecutionCheckpoint | null, workspace: ProjectConfig | null): Promise<ExecutionResult> {
+    if (workspace) await this.options.workflowGate?.(workspace, goal);
     const planner = this.options.paseo.agents.ref(plannerId) as PaseoAgentHandle;
     const planned = await this.wait(planner, goal.id);
     if (planned.status !== "idle") {
@@ -203,6 +206,7 @@ export class PaseoExecutor {
    */
   private async continueImplementation(goal: GoalRecord, run: WorkflowRun, checkpoint: ExecutionCheckpoint | null, workspace: ProjectConfig | null): Promise<ExecutionResult> {
     if (!run.workspaceId) throw new DomainError("NOT_FOUND", "The interrupted run has no execution worktree");
+    if (workspace) await this.options.workflowGate?.(workspace, goal);
     const handle = this.options.paseo.workspaces.ref(run.workspaceId);
     const launch = checkpoint?.providerLaunch
       ?? (workspace ? await resolveAgentLaunch(this.options.paseo, workspace.repoPath, goal.provider ?? workspace.provider) : undefined);

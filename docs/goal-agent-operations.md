@@ -93,6 +93,12 @@ read-only RSI analysis, but never enters code execution or auto-implementation.
 
 0. Select a Project. Creation targets a bound, active, unpaused Project; the clarification agent runs with
    the Project root as its cwd and that Project's provider.
+   The console also inspects `AGENTS.md`, `LESSONS.md` and `docs/code-standards.md`. When files are
+   missing, **Initialize project workflow** creates a maintenance Goal restricted to those files and the
+   optional `CLAUDE.md` import bridge. It derives rules from repository evidence, preserves existing
+   content, and sets the lessons watermark to the base HEAD. Confirm and independently review that Goal
+   before feature work. Normal implementation is blocked until the three workflow files are readable.
+   Directories, symlinks and unreadable files require manual repair and are never overwritten.
 1. Create a goal. It enters `clarifying`; a background Paseo agent reads project rules and returns questions
    or a structured proposal.
 2. Answer questions. A proposal enters `awaiting-confirmation`; no implementation worktree exists yet.

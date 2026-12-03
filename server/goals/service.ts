@@ -4,10 +4,12 @@ import { truncateGoalTitle } from "../../shared/goal-title";
 import { DomainError } from "../errors";
 import { StateStore } from "../state/store";
 import { transitionGoal } from "./lifecycle";
+import { assertWorkflowBootstrapSpec } from "../projects/workflow";
 
 export type CreateGoalInput = {
   workspaceId: string; rawInput: string; source?: GoalSource; provider?: string;
   rsi?: { opportunityId: string; sourceGoalId?: string; risk: GoalRecord["riskLevel"] };
+  workflowBootstrap?: boolean;
 };
 export type GoalServiceOptions = { store: StateStore; clock?: () => string; id?: () => string };
 
@@ -57,6 +59,7 @@ export class GoalService {
     const goal = GoalRecordSchema.parse({
       schemaVersion: 2, id, workspaceId: input.workspaceId, source: input.source ?? { kind: "manual" },
       ...(input.provider ? { provider: input.provider } : {}),
+      ...(input.workflowBootstrap ? { workflowBootstrap: true, kind: "maintenance" } : {}),
       ...(rsi ? { kind: "rsi", parentGoalId: rsi.sourceGoalId, riskLevel: rsi.risk } : {}),
       status: "clarifying", rawInput: input.rawInput, specRevision: 0, createdAt: this.clock(),
       clarificationMessages: [{ id: randomUUID(), role: "user", text: input.rawInput, at: this.clock(), specRevision: 0 }],
@@ -85,10 +88,12 @@ export class GoalService {
     return next;
   }
 
-  async propose(goalId: string, spec: GoalSpec): Promise<GoalRecord> {
+  async propose(goalId: string, spec: GoalSpec, workflowBootstrap = false): Promise<GoalRecord> {
     const goal = await this.get(goalId);
     if (goal.status !== "clarifying") throw new DomainError("INVALID_TRANSITION", "Only clarifying goals can receive proposals");
+    assertWorkflowBootstrapSpec(workflowBootstrap ? { ...goal, workflowBootstrap: true } : goal, spec);
     const next = transitionGoal(goal, { type: "set", status: "awaiting-confirmation" });
+    if (workflowBootstrap) next.workflowBootstrap = true;
     next.pendingSpec = spec;
     // A specification supplied here is the title's source of truth; a summary from an earlier
     // clarification must not keep describing a Goal the user has since changed.
@@ -105,6 +110,7 @@ export class GoalService {
 
   async confirm(goalId: string, spec: GoalSpec, actor: StoredEvent["actor"] = "paseo-client", reason?: string, understanding?: Pick<GoalUnderstanding, "restatement" | "assumptions">, rsi?: NonNullable<CreateGoalInput["rsi"]>): Promise<GoalRecord> {
     const goal = await this.get(goalId);
+    assertWorkflowBootstrapSpec(goal, spec);
     const next = transitionGoal(goal, { type: "confirm", spec });
     if (rsi) {
       next.kind = "rsi";

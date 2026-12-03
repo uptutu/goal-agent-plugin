@@ -1,6 +1,8 @@
 import { ClarificationQuestionnaireSchema, GoalSpecSchema, type ClarificationAnswer, type ClarificationQuestionnaire, type GoalRecord, type GoalSpec } from "../../shared/model";
 import { truncateGoalTitle } from "../../shared/goal-title";
 import { DomainError } from "../errors";
+import { PROJECT_WORKFLOW_CONTRACT } from "../prompts/workflow";
+import { workflowBootstrapSpec } from "../projects/workflow";
 
 export type ClarificationResponse = { kind: "questionnaire"; questionnaire: ClarificationQuestionnaire } | { kind: "questions"; questions: string[] } | { kind: "proposal"; summary?: string; restatement: string; spec: GoalSpec; assumptions: string[] };
 export type WorkflowPlan = { steps: Array<{ id: string; title: string; outcome: string; dependsOn: string[]; acceptanceIds: string[]; stopCondition: string }> };
@@ -47,7 +49,7 @@ const OPTION_EXAMPLE = '{"id":"local","label":"Run it locally","benefits":"Fast 
 
 export function buildClarificationPrompt(goal: GoalRecord, projectContext: string): string {
   return [
-    "Read AGENTS.md, LESSONS.md and docs/code-standards.md before responding.",
+    PROJECT_WORKFLOW_CONTRACT,
     `Goal: ${goal.rawInput}`,
     `Context: ${projectContext}`,
     `Answers: ${JSON.stringify(goal.clarificationAnswers ?? [])}`,
@@ -59,6 +61,8 @@ export function buildClarificationPrompt(goal: GoalRecord, projectContext: strin
     SPEC_PROTOCOL,
     SUMMARY_RULE,
     `Example proposal: ${PROPOSAL_EXAMPLE}`,
+    "If project workflow files are missing, the proposal may initialize them as a separate maintenance Goal first. To use that contract, set workflowBootstrap to true and use the canonical specification below exactly; do not mix feature work into that Goal.",
+    `Canonical workflow bootstrap proposal: ${JSON.stringify({ kind: "proposal", summary: "Initialize project agent workflow", restatement: "Initialize missing project workflow files from repository evidence without overwriting existing decisions", spec: workflowBootstrapSpec(), assumptions: [] })}`,
     "Do not implement anything.",
   ].join("\n");
 }
@@ -69,11 +73,13 @@ export function buildUnderstandingPrompt(goal: GoalRecord, questionnaire: Clarif
     `Goal: ${goal.rawInput}`,
     `Questionnaire: ${JSON.stringify(questionnaire)}`,
     `Answers: ${JSON.stringify(goal.questionnaireAnswers)}`,
-    "Read AGENTS.md, LESSONS.md and docs/code-standards.md.",
+    PROJECT_WORKFLOW_CONTRACT,
     "Answer with exactly one JSON object and nothing else.",
     SPEC_PROTOCOL,
     SUMMARY_RULE,
     `Example proposal: ${PROPOSAL_EXAMPLE}`,
+    "If project workflow files are missing, the proposal may initialize them as a separate maintenance Goal first. To use that contract, set workflowBootstrap to true and use the canonical specification below exactly; do not mix feature work into that Goal.",
+    `Canonical workflow bootstrap proposal: ${JSON.stringify({ kind: "proposal", summary: "Initialize project agent workflow", restatement: "Initialize missing project workflow files from repository evidence without overwriting existing decisions", spec: workflowBootstrapSpec(), assumptions: [] })}`,
     "Restate the desired outcome, scope and observable result in the user's language. Include every unresolved assumption explicitly; never invent user decisions. Do not ask more questions and do not implement anything.",
   ].join("\n");
 }
@@ -167,6 +173,16 @@ export function parseClarificationResponse(text: string): ClarificationResponse 
     return { kind: "questions", questions: questions as string[] };
   }
   if (value.kind !== "proposal") throw new DomainError("INVALID_SPEC", "Unknown structured response kind");
+  if (value.workflowBootstrap === true) {
+    const issues: string[] = [];
+    if (typeof value.restatement !== "string" || !value.restatement.trim()) issues.push("proposal.restatement: missing or empty value");
+    if (!Array.isArray(value.assumptions) || value.assumptions.some((item) => typeof item !== "string" || !item.trim())) issues.push("proposal.assumptions: expected non-empty strings");
+    const expected = workflowBootstrapSpec();
+    if (JSON.stringify(value.spec) !== JSON.stringify(expected)) issues.push("proposal.spec: workflow bootstrap specification must preserve the canonical scope and review contract");
+    if (issues.length) throw new DomainError("INVALID_SPEC", `Proposal is invalid: ${issues.join("; ")}`);
+    const summary = typeof value.summary === "string" && value.summary.trim() ? truncateGoalTitle(value.summary) : undefined;
+    return { kind: "proposal", summary, restatement: value.restatement as string, spec: expected, assumptions: value.assumptions as string[] };
+  }
   const parsed = GoalSpecSchema.safeParse(value.spec);
   if (!parsed.success) throw new DomainError("INVALID_SPEC", `Proposal spec is invalid: ${describeIssues(parsed.error, "spec")}`);
   if (parsed.data.acceptanceCriteria.length === 0) throw new DomainError("INVALID_SPEC", "Proposal spec has no acceptance criteria");
@@ -208,7 +224,7 @@ export function validateQuestionnaireAnswers(questionnaire: ClarificationQuestio
 }
 
 export function buildPlanningPrompt(goal: GoalRecord): string {
-  return `Plan the smallest independently verifiable vertical slices for ${goal.id}. Read project rules. Return JSON {steps:[{id,title,outcome,dependsOn,acceptanceIds,stopCondition}]}. Use existing dependencies and acceptance IDs. Spec: ${JSON.stringify(goal.spec)}`;
+  return `${PROJECT_WORKFLOW_CONTRACT}\nPlan the smallest independently verifiable vertical slices for ${goal.id}. Return JSON {steps:[{id,title,outcome,dependsOn,acceptanceIds,stopCondition}]}. Use existing dependencies and acceptance IDs. Spec: ${JSON.stringify(goal.spec)}`;
 }
 
 export function parsePlanningResponse(text: string): WorkflowPlan {

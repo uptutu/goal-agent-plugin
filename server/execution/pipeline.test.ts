@@ -7,6 +7,7 @@ import { ProjectConfigSchema, type ProjectConfig, projectScope } from "../../sha
 import { evaluateMerge } from "../security/policy";
 import { StateStore } from "../state/store";
 import { WorkflowPipeline } from "./pipeline";
+import { DomainError } from "../errors";
 
 const SCOPE_A = projectScope("proj_a");
 const HEAD = "a".repeat(40);
@@ -83,6 +84,15 @@ describe("WorkflowPipeline workspace binding", () => {
 });
 
 describe("WorkflowPipeline gates", () => {
+  it("blocks a Goal whose project workflow is not ready instead of retrying forever", async () => {
+    const f = fixtures();
+    f.executor.startRun.mockRejectedValue(new DomainError("WORKFLOW_NOT_READY", "Initialize the project workflow before implementation: AGENTS.md."));
+    const goal = await seed();
+    expect(await pipeline(f).run(workspaceA, goal)).toMatchObject({ status: "blocked" });
+    expect(await store.read<GoalRecord>("goals", goal.id)).toMatchObject({ status: "blocked", blockedReason: expect.stringContaining("AGENTS.md") });
+    expect(f.verifier.verify).not.toHaveBeenCalled();
+    expect(f.github.createPr).not.toHaveBeenCalled();
+  });
   it("blocks a legacy PR whose reviewed baseline is unknown", async () => {
     const f = fixtures();
     const goal = await seed("pr-open");

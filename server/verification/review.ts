@@ -1,4 +1,5 @@
 import type { AcceptanceCriterion, GoalRecord, WorkflowRun } from "../../shared/model";
+import { PROJECT_WORKFLOW_CONTRACT } from "../prompts/workflow";
 
 export const REVIEW_VERDICTS = ["PASS", "FAIL", "BLOCKED"] as const;
 export type ReviewVerdict = (typeof REVIEW_VERDICTS)[number];
@@ -160,6 +161,10 @@ export function buildIndependentReviewPrompt(input: { goal: GoalRecord; run: Wor
   const lines: string[] = [];
   lines.push(`You are the independent reviewer for goal ${goal.id}${spec?.title ? ` (${spec.title})` : ""}.`);
   lines.push("This is a read-only review. Do not modify, create or delete any file, and do not commit.");
+  lines.push(PROJECT_WORKFLOW_CONTRACT);
+  if (goal.workflowBootstrap) {
+    lines.push("This change initializes project workflow files. Verify that existing content was preserved, each new rule is supported by repository evidence, no product files changed, and LESSONS.md names the recorded base HEAD without invented lessons.");
+  }
   lines.push("");
   if (spec) {
     lines.push("Confirmed specification");

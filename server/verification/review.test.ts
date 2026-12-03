@@ -114,6 +114,12 @@ describe("evaluateReview", () => {
 });
 
 describe("buildIndependentReviewPrompt", () => {
+  it("applies the shared workflow contract and bootstrap preservation checks", () => {
+    const prompt = buildIndependentReviewPrompt({ goal: { ...goal(), workflowBootstrap: true }, run: run(), cwd: "/tmp/worktree" });
+    expect(prompt).toContain("Project workflow contract");
+    expect(prompt).toContain("existing content was preserved");
+    expect(prompt).toContain("no product files changed");
+  });
   it("carries the confirmed spec, acceptance ids and both SHAs", () => {
     const prompt = buildIndependentReviewPrompt({ goal: goal(), run: run(), cwd: "/tmp/worktree" });
     expect(prompt).toContain("Ship the reviewer contract");

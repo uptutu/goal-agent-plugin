@@ -96,6 +96,8 @@ export const GoalRecordV1Schema = z.object({
    * restatement and the specification are kept unchanged next to it.
    */
   summary: z.string().optional(),
+  /** This maintenance Goal initializes missing project workflow files only. */
+  workflowBootstrap: z.boolean().optional(),
   riskApproval: z.object({ decision: z.enum(["approve", "reject"]), reason: z.string(), at: iso }).optional(),
 });
 export type GoalRecordV1 = z.infer<typeof GoalRecordV1Schema>;

@@ -12,6 +12,10 @@ Actual execution Workspace IDs stay on run records as execution context.
 - Project RPCs: list the Host's Projects, including Projects with no active sessions, and select one
   (validates it through Paseo, creates or reads its
   configuration, and returns the summary, config, and an optimistic revision).
+- Workflow RPCs: inspect the selected Project's `AGENTS.md`, `LESSONS.md` and
+  `docs/code-standards.md`, and create a bounded workflow-initialization Goal. Selection never writes
+  repository files automatically. Existing files are preserved; missing files are proposed through the
+  normal confirmation and independent-review gates.
 - Snapshot: `goal-agent.snapshot` requires `workspaceId` and returns that Project's goals, run summaries,
   evidence, executions, lessons, nightly reports, RSI reports, opportunities, project memory, skill proposals,
   policy suggestions, maintenance runs, RSI state, and metrics — plus Host-level global memory and a Project

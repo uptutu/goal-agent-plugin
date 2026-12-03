@@ -22,6 +22,17 @@ The sidebar badge is a separate Host-level aggregate of actionable Goals, pendin
 A removed Project, inaccessible root, or Paseo outage blocks new work while stored history stays readable.
 Archiving a session does not archive its parent Project.
 
+After selection, the console checks the Project root for `AGENTS.md`, `LESSONS.md` and
+`docs/code-standards.md`. If any are missing, it offers **Initialize project workflow** before normal
+implementation. The action creates a bounded maintenance Goal: an agent derives only the missing files
+from repository evidence, preserves existing files, and sets the `LESSONS.md` reviewed-through watermark
+to the base HEAD. The result still needs specification confirmation and independent review. Unreadable
+or non-file workflow paths must be repaired manually; the plugin never overwrites them. Other Goals are
+blocked from execution until the workflow is ready. Clarification, planning, implementation and review
+share the same workflow, scope and evidence contract. An interrupted run rechecks readiness before it
+continues planning or starts another implementation agent; an already-running implementation agent is
+only re-attached to, never interrupted or duplicated by this check.
+
 Settings are split to match: **Host settings** cover the state directory, global memory, maintenance cadence,
 and the defaults applied to newly bound Projects. **Project settings** cover that Project's own provider,
 automation mode, veto window, merge method, nightly time, timezone, RSI policy, and pause.

@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { ClarificationOptionSchema, GoalSpecSchema, type GoalSpec } from "../../shared/model";
-import { buildClarificationPrompt, buildUnderstandingPrompt, parseClarificationResponse, parsePlanningResponse, validateQuestionnaireAnswers } from "./clarification";
+import { buildClarificationPrompt, buildPlanningPrompt, buildUnderstandingPrompt, parseClarificationResponse, parsePlanningResponse, validateQuestionnaireAnswers } from "./clarification";
 import { readSource } from "../intake/source";
+import { workflowBootstrapSpec } from "../projects/workflow";
 
 const spec: GoalSpec = {
   title: "Export", problem: "No export", desiredOutcome: "CSV", nonGoals: [], users: [], constraints: [],
@@ -26,6 +27,22 @@ describe("clarification", () => {
   });
   it("asks the agent to read project rules", () => {
     expect(buildClarificationPrompt(goal, "context")).toContain("AGENTS.md");
+  });
+  it("shares the workflow contract across clarification, understanding and planning", () => {
+    const questionnaire = { schemaVersion: 1, questions: [] } as never;
+    for (const prompt of [buildClarificationPrompt(goal, "context"), buildUnderstandingPrompt(goal, questionnaire), buildPlanningPrompt(goal)]) {
+      expect(prompt).toContain("Project workflow contract");
+      expect(prompt).toContain("independent review by a separate session");
+      expect(prompt).toContain("remain Not run");
+    }
+  });
+  it("parses and bounds the canonical workflow bootstrap proposal", () => {
+    const proposal = {
+      kind: "proposal", workflowBootstrap: true, restatement: "Initialize missing workflow files", assumptions: [],
+      spec: workflowBootstrapSpec(),
+    };
+    expect(parseClarificationResponse(JSON.stringify(proposal))).toMatchObject({ kind: "proposal", spec: proposal.spec });
+    expect(() => parseClarificationResponse(JSON.stringify({ ...proposal, spec: { ...proposal.spec, allowedPaths: ["src/"] } }))).toThrow(/canonical scope/);
   });
   it("requires a complete first-principles questionnaire with option comparisons", () => {
     const question = {

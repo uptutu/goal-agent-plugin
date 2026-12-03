@@ -208,6 +208,11 @@ export class WorkflowPipeline {
     } catch (error) {
       const current = await this.store.read<GoalRecord>("goals", goal.id);
       if (current && ["paused", "canceled", "rejected"].includes(current.status)) return { status: "stopped", runId: run.id };
+      if (error instanceof DomainError && error.code === "WORKFLOW_NOT_READY") {
+        const blocked = transitionGoal(current ?? goal, { type: "block", reason: error.message });
+        await this.saveGoal(blocked, current ?? goal);
+        return { status: "blocked", runId: run.id };
+      }
       throw error;
     }
     await this.store.write("runs", run.id, run);

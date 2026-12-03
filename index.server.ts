@@ -58,6 +58,8 @@ import { resolveAgentChoice, resolveAgentLaunch, type AgentLaunch } from "./serv
 import { degradedProjectSummary, registerProjectApi, PROJECT_RESOLVE_OUTAGE_REASON, type ProjectApiServices } from "./server/projects/api";
 import { migrateToProjectScope } from "./server/projects/migration";
 import { composeHostSettings, hostSettingsRevision, HOST_SETTINGS_COLLECTION, HOST_SETTINGS_ID, mergeOverlay, normalizeOverlay, reconcileOverlay, stableStringify, type HostSettingsOverlay } from "./server/host-settings";
+import { projectWorkflowInitializeRpc, projectWorkflowRpc } from "./shared/project-workflow-rpc";
+import { buildWorkflowBootstrapInput, inspectProjectWorkflow, requireWorkflowReady, workflowBootstrapSpec } from "./server/projects/workflow";
 
 async function runPrompt(paseo: PaseoApi, input: {
   cwd: string; provider: string; title: string; prompt: string; preferReadOnly?: boolean; signal?: AbortSignal;
@@ -357,6 +359,29 @@ export default function contribute(server: PluginServerContext) {
   // the operator confirms it.
   server.handle(setupSuggestRpc, async () => ({ stateDir: suggestStateDir() }));
 
+  server.handle(projectWorkflowRpc, async (input) => {
+    const project = await requireProjectConfig(input.workspaceId);
+    return { workflow: await inspectProjectWorkflow(project.repoPath) };
+  });
+
+  server.handle(projectWorkflowInitializeRpc, async (input) => {
+    const { goals: service } = requireState();
+    const project = await requireActiveProject(input.workspaceId);
+    const workflow = await inspectProjectWorkflow(project.repoPath);
+    if (workflow.status === "ready") throw new DomainError("INVALID_TRANSITION", "Project workflow is already initialized");
+    if (workflow.status === "unavailable") throw new DomainError("WORKFLOW_NOT_READY", "Project workflow files are not readable; repair their permissions before initialization");
+    if (project.kind !== "git") throw new DomainError("INVALID_INPUT", "Project workflow initialization requires an active Git project");
+    const override = input.provider === automaticProvider ? undefined : input.provider;
+    const provider = override ?? project.provider;
+    if (project.automationMode !== "observe") await resolveAgentChoice(paseo!, project.repoPath, provider);
+    const goal = await service.create({
+      workspaceId: input.workspaceId, provider: override, workflowBootstrap: true,
+      rawInput: buildWorkflowBootstrapInput(workflow),
+    });
+    if (project.automationMode !== "observe") await clarify(goal);
+    return service.get(goal.id, input.workspaceId);
+  });
+
   server.handle(goalSnapshotRpc, async (input, context) => {
     await gated(context);
     const state = await settings.read();
@@ -512,7 +537,8 @@ export default function contribute(server: PluginServerContext) {
   server.handle(goalProposeRpc, async (input) => {
     const { store: state, goals: service } = requireState();
     await requireWorkspaceRecord(state, "goals", input.goalId, input.workspaceId);
-    return service.propose(input.goalId, input.spec);
+    const goal = await service.get(input.goalId, input.workspaceId);
+    return service.propose(input.goalId, input.spec, goal.workflowBootstrap);
   });
   server.handle(goalActionRpc, async (input) => {
     const { store: state, goals: service } = requireState();
@@ -753,8 +779,9 @@ export default function contribute(server: PluginServerContext) {
       if (!current || current.clarificationRequestId !== requestId || ["awaiting-confirmation", "rejected", "canceled"].includes(current.status)) return;
       if (response.kind === "proposal") {
         const next = transitionGoal(current, { type: "set", status: "awaiting-confirmation" });
-        next.pendingSpec = response.spec;
-        next.goalUnderstanding = { restatement: response.restatement, spec: response.spec, assumptions: response.assumptions };
+        const proposedSpec = current.workflowBootstrap ? workflowBootstrapSpec() : response.spec;
+        next.pendingSpec = proposedSpec;
+        next.goalUnderstanding = { restatement: response.restatement, spec: proposedSpec, assumptions: response.assumptions };
         const committed = await state.compareAndSwap<GoalRecord>("goals", goalId, (stored) => stored?.status === "clarifying" && stored.clarificationRequestId === requestId, {
           ...next,
           clarificationPhase: "ready",
@@ -901,7 +928,7 @@ export default function contribute(server: PluginServerContext) {
     const checkpoints = new ExecutionCheckpointService({ store: store! });
     const executor = new PaseoExecutor({ paseo: paseo!, checkpoint: asCheckpointStore(checkpoints), beforeAgentLaunch: async goal => {
       if (goal.kind === "rsi") await requireRsiApproval(goal);
-    }, memoryContext: async (workspaceId, goal, run) => {
+    }, workflowGate: requireWorkflowReady, memoryContext: async (workspaceId, goal, run) => {
       const memories = await retrieveMemories({
         store: memoryStore, workspaceId, ...memoryTaskSignals(goal),
         globalMemoryMode: (host.globalMemoryMode as "off" | "read-only" | "propose" | undefined) ?? "read-only",
