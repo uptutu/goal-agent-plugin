@@ -3,10 +3,11 @@ import { join } from "node:path";
 
 import type { EventRow, EvidenceRow, ExecutionRow, GoalSnapshot, LessonRow, NightlyReportRow, ProposalRow, RunSummary } from "../shared/snapshot";
 import type { ProjectSummary } from "../shared/project";
-import type { ClarificationMessage, ClarificationQuestionnaire, ClarificationAnswer, GoalUnderstanding } from "../shared/model";
+import type { ClarificationMessage, ClarificationQuestionnaire, ClarificationAnswer, GoalRecord, GoalUnderstanding } from "../shared/model";
 import { goalDisplayTitle } from "../shared/goal-title";
 import { RsiPolicySchema, type MaintenanceRun, type MemoryRecord, type PolicySuggestion, type RsiOpportunity, type RsiPolicy, type RsiReport, type SkillProposal } from "../shared/rsi-model";
 import { DomainError } from "./errors";
+import { hasConfirmedDeliveryRecoverySource } from "./goals/recovery-eligibility";
 
 /**
  * The daemon sets PASEO_HOME for plugin processes, so the plugin reads the same
@@ -44,6 +45,10 @@ type StoredGoal = {
   spec?: {
     goal?: string;
     title?: string;
+    acceptanceCriteria?: Array<{
+      id: string; description: string; kind: "objective_gate" | "red" | "break" | "independent_review" | "real_use";
+      command?: string[]; required?: boolean; baselineExpectedExitCode?: number; baselineExpectedOutput?: string;
+    }>;
     acceptance_criteria?: Array<{
       id: string;
       criterion: string;
@@ -70,9 +75,19 @@ type StoredGoal = {
   riskLevel?: "low" | "medium" | "high";
   kind?: "product" | "rsi" | "maintenance";
   mergedAt?: string;
+  archivedAt?: string;
+  deletedAt?: string;
   resumeStatus?: string;
   blockedReason?: string;
   humanStopped?: boolean;
+  recoveryRequest?: {
+    id: string;
+    action: "continue" | "retry-implementation" | "retry-verification" | "retry-delivery";
+    sourceRunId?: string;
+    targetRunId: string;
+    requestedAt: string;
+    specHash?: string;
+  };
   createdAt?: string;
   provider?: string;
 };
@@ -188,9 +203,12 @@ export function readSnapshot(options: SnapshotOptions): GoalSnapshot {
     kind: goal.kind ?? "product",
     mergedAt: goal.mergedAt ?? null,
     resumeStatus: goal.resumeStatus ?? null,
+    archivedAt: goal.archivedAt ?? null,
+    deletedAt: goal.deletedAt ?? null,
     blockedReason: goal.blockedReason ?? null,
     humanStopped: goal.humanStopped ?? false,
     provider: goal.provider,
+    recoveryRequest: goal.recoveryRequest,
   }));
 
   // Goals are the ownership root. Goal-owned rows (executions, evidence, legacy run evidence) join
@@ -244,7 +262,56 @@ export function readSnapshot(options: SnapshotOptions): GoalSnapshot {
   })();
 
   const evidence = ownedByVisibleGoal(readJsonDir<EvidenceRow>(join(home, "evidence")));
-  const executions = ownedByVisibleGoal(readJsonDir<ExecutionRow>(join(home, "runs")));
+  const effects = ownedByVisibleGoal(readJsonDir<{
+    goalId: string;
+    kind: string;
+    status: string;
+    sha?: string;
+    prNumber?: number;
+    reconciliation?: { result?: string };
+  }>(join(home, "effects")));
+  const recoveryEvidence = readJsonDir<EvidenceRow & { runId: string }>(join(home, "evidence"));
+  const recoveryGoals = readJsonDir<StoredGoal>(join(home, "goals")).map(goal => ({
+    id: goal.id,
+    kind: goal.kind ?? "product",
+    spec: goal.spec?.acceptanceCriteria ? {
+      acceptanceCriteria: goal.spec.acceptanceCriteria.map(criterion => ({
+        id: criterion.id,
+        description: criterion.description,
+        kind: criterion.kind,
+        required: criterion.required ?? true,
+        command: criterion.command ?? [],
+        expectedExitCode: 0,
+        requiredArtifacts: [],
+        appliesToPaths: [],
+        baselineExpectedExitCode: criterion.baselineExpectedExitCode,
+        baselineExpectedOutput: criterion.baselineExpectedOutput,
+      })),
+    } : undefined,
+    acceptance: (goal.spec?.acceptance_criteria ?? []).map(criterion => ({
+      id: criterion.id,
+      description: criterion.criterion,
+      kind: criterion.verification?.kind === "llm_review" ? "independent_review" as const : "objective_gate" as const,
+      command: [],
+      expectedExitCode: 0,
+      requiredArtifacts: [],
+      appliesToPaths: [],
+      required: true,
+    })),
+  } as unknown as GoalRecord));
+  const executions = ownedByVisibleGoal(readJsonDir<ExecutionRow & {
+    baseSha?: string | null;
+    verificationEvidenceIds?: string[];
+  }>(join(home, "runs")).map(run => ({
+    ...run,
+    specHash: run.specHash ?? null,
+    recoveryDeliveryAvailable: hasConfirmedDeliveryRecoverySource(
+      recoveryGoals.find(goal => goal.id === run.goalId) ?? { id: run.goalId, acceptance: [], spec: undefined } as unknown as GoalRecord,
+      run,
+      effects.filter(effect => effect.goalId === run.goalId),
+      recoveryEvidence,
+    ),
+  })));
   const lessons = ownedByWorkspace(readJsonDir<LessonRow & WorkspaceScoped>(join(home, "lessons")));
   const nightlyReports = ownedByWorkspace(readJsonDir<NightlyReportRow & WorkspaceScoped>(join(home, "nightly")));
   const events = ownedEvents(readJsonDir<EventRow>(join(home, "events")));

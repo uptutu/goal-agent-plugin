@@ -2,11 +2,13 @@ import { Icon } from "@getpaseo/plugin/client/ui";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import type { GoalSnapshot } from "../shared/snapshot";
+import { goalBucket } from "../shared/goal-organization";
 import { SectionHeader, StageSpine, StatusBadge } from "./components";
-import { executionStepLabel, getGoalProgress, goalStatusLabel, isWaitingForPerson, selectCurrentGoal } from "./goal-view";
+import { executionStepLabel, formatEvidenceStatus, getGoalProgress, goalStatusLabel, isWaitingForPerson, selectCurrentGoal } from "./goal-view";
 import { formatDateTime, useMessages } from "./messages";
 import { formatRsiStatus } from "./rsi-view";
 import type { GoalAgentTheme } from "./theme";
+import { goalAttemptEvidence } from "./goal-attempt-evidence";
 
 type ViewId = "overview" | "goals" | "execution" | "evidence" | "learning" | "settings";
 
@@ -27,7 +29,7 @@ type ViewId = "overview" | "goals" | "execution" | "evidence" | "learning" | "se
  * the scoped snapshot. Where the prototype shows a number the plugin has no real value for, the
  * cell shows an explicit empty state instead of a placeholder.
  */
-export function OverviewView({ data, theme, mode, automationMode, vetoWindowMinutes, rsiCooldownMinutes, onOpenGoal, onOpenView }: {
+export function OverviewView({ data, theme, mode, automationMode, vetoWindowMinutes, rsiCooldownMinutes, onOpenGoal, onSelectGoal, onOpenView }: {
   data: GoalSnapshot;
   theme: GoalAgentTheme;
   mode: "wide" | "tablet" | "compact" | "mobile";
@@ -35,13 +37,17 @@ export function OverviewView({ data, theme, mode, automationMode, vetoWindowMinu
   vetoWindowMinutes: number | null;
   rsiCooldownMinutes: number | null;
   onOpenGoal: (goalId: string) => void;
+  onSelectGoal: (goalId: string) => void;
   onOpenView: (view: ViewId) => void;
 }) {
   const { t, locale } = useMessages();
   const styles = createStyles(theme, mode);
-  const waiting = data.goals.filter((goal) => isWaitingForPerson(goal.status));
-  const currentGoal = selectCurrentGoal(data.goals);
-  const currentRun = currentGoal ? [...data.executions].filter((run) => run.goalId === currentGoal.id).sort((a, b) => b.attempt - a.attempt)[0] : undefined;
+  const currentGoals = data.goals.filter((goal) => goalBucket(goal) === "current");
+  const waiting = currentGoals.filter((goal) => isWaitingForPerson(goal.status));
+  const currentGoal = selectCurrentGoal(currentGoals);
+  const attemptEvidence = currentGoal ? goalAttemptEvidence(currentGoal.id, data.executions, data.evidence) : null;
+  const currentRun = attemptEvidence?.current?.run;
+  const failureEvidence = attemptEvidence?.current?.evidence.filter((item) => item.status !== "passed").slice(0, 3) ?? [];
 
   const goalStatus = currentGoal ? goalStatusLabel(currentGoal.status, t) : null;
   const rsiStatus = data.rsiState.lastStatus ?? "idle";
@@ -125,13 +131,27 @@ export function OverviewView({ data, theme, mode, automationMode, vetoWindowMinu
                   <Text style={styles.ghostButtonText}>{t("pages.goals.openGoal")}</Text>
                 </Pressable>
               </View>
-              <View style={styles.spineWrap}>
-                <StageSpine status={currentGoal.status} theme={theme} compact={mode === "mobile"} />
-              </View>
+              {!["paused", "canceled", "failed", "blocked", "verification-failed", "review-failed"].includes(currentGoal.status) ? (
+                <View style={styles.spineWrap}><StageSpine status={currentGoal.status} theme={theme} compact={mode === "mobile"} /></View>
+              ) : null}
+              {["failed", "blocked", "verification-failed", "review-failed"].includes(currentGoal.status) ? (
+                <View style={[styles.failureCard, { borderColor: theme.colors.danger, backgroundColor: withAlpha(theme.colors.danger, 0.08) }]}>
+                  <Text style={[styles.failureTitle, { color: theme.colors.danger }]}>{t("goals.failureAtStage", { stage: currentRun ? executionStepLabel(currentRun.currentStep, t) : goalStatusLabel(currentGoal.status, t) })}</Text>
+                  <Text style={[styles.meta, { color: theme.colors.text }]}>{currentRun?.stopReason ?? currentGoal.blockedReason ?? t("goals.failureReasonUnavailable")}</Text>
+                  {currentRun?.headSha ? <Text style={[styles.meta, { color: theme.colors.muted }]}>{t("goals.savedCommit", { sha: currentRun.headSha.slice(0, 12) })}</Text> : null}
+                  {currentRun?.worktreePath ? <Text style={[styles.meta, { color: theme.colors.muted }]}>{t("goals.savedWorktree", { path: currentRun.worktreePath })}</Text> : null}
+                  {failureEvidence.map((item) => <Text key={item.id} style={[styles.meta, { color: theme.colors.muted }]}>{t("goals.savedEvidence", { label: item.label, status: formatEvidenceStatus(item.status, t), reason: item.reason ?? item.summary })}</Text>)}
+                  <Pressable accessibilityRole="button" onPress={() => { onSelectGoal(currentGoal.id); onOpenView("execution"); }} style={[styles.ghostButton, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
+                    <Text style={styles.ghostButtonText}>{t("goals.reviewSavedWork")}</Text>
+                  </Pressable>
+                </View>
+              ) : null}
               <View style={[styles.agentStrip, { borderColor: theme.colors.border, backgroundColor: theme.colors.control }]}>
-                <View style={[styles.pulse, { backgroundColor: theme.colors.accent }]} />
+                {!["paused", "canceled"].includes(currentGoal.status) ? <View style={[styles.pulse, { backgroundColor: theme.colors.accent }]} /> : null}
                 <View style={styles.agentCopy}>
-                  <Text style={styles.agentTitle}>{currentRun ? executionStepLabel(currentRun.currentStep, t) : t("overview.waitingForScheduler")}</Text>
+                  <Text style={styles.agentTitle}>{["paused", "canceled"].includes(currentGoal.status)
+                    ? goalStatusLabel(currentGoal.status, t)
+                    : currentRun ? executionStepLabel(currentRun.currentStep, t) : t("overview.waitingForScheduler")}</Text>
                   <Text style={styles.meta}>
                     {currentRun?.worktreePath ?? t("overview.noWorktree")}
                     {currentRun?.headSha ? ` · ${currentRun.headSha.slice(0, 12)}` : ""}
@@ -147,12 +167,12 @@ export function OverviewView({ data, theme, mode, automationMode, vetoWindowMinu
             </View>
           )}
 
-          <SectionHeader title={t("nav.goals")} detail={t("overview.total", { count: data.goals.length })} theme={theme} />
+          <SectionHeader title={t("nav.goals")} detail={t("overview.total", { count: currentGoals.length })} theme={theme} />
           <View style={[styles.panel, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
-            {data.goals.length === 0 ? (
+            {currentGoals.length === 0 ? (
               <Text style={[styles.emptyLine, { color: theme.colors.muted }]}>{t("overview.goalsDetail")}</Text>
             ) : null}
-            {data.goals.map((goal) => <GoalRow key={goal.id} goal={goal} onOpen={() => onOpenGoal(goal.id)} theme={theme} styles={styles} />)}
+            {currentGoals.map((goal) => <GoalRow key={goal.id} goal={goal} onOpen={() => onOpenGoal(goal.id)} theme={theme} styles={styles} />)}
           </View>
         </View>
 
@@ -290,9 +310,11 @@ function GoalRow({ goal, onOpen, theme, styles }: {
       </View>
       <View style={styles.goalRowBadge}><StatusBadge status={goal.status} theme={theme} /></View>
       <View style={styles.progressCol}>
-        <View style={[styles.progressTrack, { backgroundColor: theme.colors.border }]}>
-          <View style={[styles.progressFill, { backgroundColor: tone, width: `${Math.max(progress, 4)}%` }]} />
-        </View>
+        {!["paused", "canceled", "failed", "blocked", "verification-failed", "review-failed"].includes(goal.status) ? (
+            <View style={[styles.progressTrack, { backgroundColor: theme.colors.border }]}>
+            <View style={[styles.progressFill, { backgroundColor: tone, width: `${progress}%` }]} />
+          </View>
+        ) : <Text style={styles.meta}>{goalStatusLabel(goal.status, t)}</Text>}
       </View>
       <View style={styles.rowEnd}>
         <Text style={styles.meta}>{t("overview.openGoal")}</Text>
@@ -339,6 +361,8 @@ function createStyles(theme: GoalAgentTheme, mode: "wide" | "tablet" | "compact"
     heroTitle: { color: theme.colors.text, fontSize: 18, fontWeight: "600", lineHeight: 25 },
     heroSummary: { color: theme.colors.muted, fontSize: 12, lineHeight: 20 },
     spineWrap: { paddingHorizontal: mobile ? 10 : 20, paddingTop: 4, paddingBottom: mobile ? 16 : 20 },
+    failureCard: { marginHorizontal: mobile ? 12 : 20, marginBottom: 16, borderWidth: StyleSheet.hairlineWidth, borderRadius: 11, padding: 14, gap: 8 },
+    failureTitle: { fontSize: 13, fontWeight: "600" },
     agentStrip: { borderTopWidth: StyleSheet.hairlineWidth, padding: mobile ? 12 : 16, flexDirection: "row", alignItems: "center", gap: 12 },
     pulse: { width: 8, height: 8, borderRadius: 4 },
     agentCopy: { flex: 1, gap: 4, minWidth: 0 },

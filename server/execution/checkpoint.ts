@@ -35,6 +35,8 @@ export type ExecutionCheckpoint = {
   plannerAgentId?: string;
   /** Implementation agent, created after the plan is accepted. */
   implementationAgentId?: string;
+  pendingAgentLaunch?: "planner" | "implementation";
+  pendingAgentLaunchReason?: string;
   /**
    * Launch settings of the run. A resumed implementation has to start with the same provider and
    * model as the interrupted one, and the catalog may have changed in the meantime.
@@ -53,6 +55,8 @@ export type ExecutionCheckpointUpdate = {
   worktreePath?: string;
   plannerAgentId?: string;
   implementationAgentId?: string;
+  pendingAgentLaunch?: "planner" | "implementation" | null;
+  pendingAgentLaunchReason?: string | null;
   providerLaunch?: AgentLaunch;
   memoryInjection?: PendingMemoryInjection | null;
   stage?: ExecutionCheckpoint["stage"];
@@ -93,23 +97,52 @@ export class ExecutionCheckpointService {
       worktreePath: update.worktreePath ?? existing?.worktreePath,
       plannerAgentId: update.plannerAgentId ?? existing?.plannerAgentId,
       implementationAgentId: update.implementationAgentId ?? existing?.implementationAgentId,
+      pendingAgentLaunch: update.pendingAgentLaunch === null ? undefined : update.pendingAgentLaunch ?? existing?.pendingAgentLaunch,
+      pendingAgentLaunchReason: update.pendingAgentLaunchReason === null ? undefined : update.pendingAgentLaunchReason ?? existing?.pendingAgentLaunchReason,
       providerLaunch: update.providerLaunch ?? existing?.providerLaunch,
       memoryInjection: update.memoryInjection === undefined ? existing?.memoryInjection : update.memoryInjection,
       stage: update.stage ?? existing?.stage ?? "planning",
       updatedAt: this.now(),
     };
+    const latestRun = await this.options.store.read<WorkflowRun>("runs", run.id);
     const persistedRun = {
       ...run,
+      ...(latestRun ? {
+        status: latestRun.status,
+        currentStep: latestRun.currentStep,
+        stopReason: latestRun.stopReason,
+        finishedAt: latestRun.finishedAt,
+      } : {}),
       ...(checkpoint.ownerWorkspaceId ? { ownerWorkspaceId: checkpoint.ownerWorkspaceId } : {}),
       ...(checkpoint.executionWorkspaceId ? { workspaceId: checkpoint.executionWorkspaceId } : {}),
       ...(checkpoint.worktreePath ? { worktreePath: checkpoint.worktreePath } : {}),
     };
+    const persistRun = async () => {
+      for (let attempt = 0; attempt < 10; attempt++) {
+        const latestRun = await this.options.store.read<WorkflowRun>("runs", run.id);
+      const preserveLifecycle = latestRun && (latestRun.finishedAt
+        || ["paused", "canceled", "rejected", "blocked", "failed", "merged"].includes(latestRun.status));
+        const candidate = {
+          ...persistedRun,
+        ...(preserveLifecycle ? {
+            status: latestRun.status,
+            currentStep: latestRun.currentStep,
+            stopReason: latestRun.stopReason,
+            finishedAt: latestRun.finishedAt,
+          } : {}),
+        };
+        const saved = await this.options.store.compareAndSwap<WorkflowRun>("runs", run.id,
+          current => JSON.stringify(current) === JSON.stringify(latestRun), candidate);
+        if (saved) return;
+      }
+      throw new Error(`Run ${run.id} changed repeatedly while its checkpoint was being recorded`);
+    };
     if (update.memoryInjection === null && existing?.memoryInjection) {
-      await this.options.store.write("runs", run.id, persistedRun);
+      await persistRun();
       await this.options.store.write(EXECUTION_CHECKPOINT_COLLECTION, checkpoint.runId, checkpoint);
     } else {
       await this.options.store.write(EXECUTION_CHECKPOINT_COLLECTION, checkpoint.runId, checkpoint);
-      await this.options.store.write("runs", run.id, persistedRun);
+      await persistRun();
     }
     return checkpoint;
   }

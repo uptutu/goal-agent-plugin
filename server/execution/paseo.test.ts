@@ -18,8 +18,8 @@ function fakePaseo(status = "idle") {
   const wait = vi.fn().mockResolvedValueOnce({ status: "idle", final: null, error: null, lastMessage: JSON.stringify({ steps: [{ id: "s1", title: "Build", outcome: "Works", dependsOn: [], acceptanceIds: ["ac1"], stopCondition: "fail" }] }) }).mockResolvedValue({ status, final: null, error: null, lastMessage: "done" });
   const workspace = { id: "ws1", directory: "/repo-a/.worktrees/goal_1", agents: { create: vi.fn().mockResolvedValue({ id: "agent1", waitForFinish: wait, refresh: vi.fn().mockResolvedValue({ agent: { status: "idle" } }), lastUsage: null }) } };
   return {
-    workspaces: { create: vi.fn().mockResolvedValue(workspace), archive: vi.fn() },
-    agents: { create: vi.fn() },
+    workspaces: { create: vi.fn().mockResolvedValue(workspace), ref: vi.fn().mockReturnValue(workspace), archive: vi.fn(), list: vi.fn().mockResolvedValue({ entries: [] }) },
+    agents: { create: vi.fn(), ref: vi.fn() },
     providers: { waitForReady: vi.fn().mockResolvedValue({ entries: [{ provider: "custom", label: "Custom", status: "ready", enabled: true, models: [{ id: "model/with/slash", label: "Model", isSelectable: true }] }] }) },
     config: { get: vi.fn().mockResolvedValue({ config: { agentProfiles: [] } }) },
     workspace,
@@ -27,6 +27,30 @@ function fakePaseo(status = "idle") {
 }
 
 describe("PaseoExecutor", () => {
+  it("does not create a workspace after a stop request", async () => {
+    const paseo = fakePaseo();
+    const executor = new PaseoExecutor({ paseo: paseo as never, command, isStopped: async () => true });
+    await expect(executor.startRun(workspaceA, goalA, makeRun())).rejects.toThrow(/paused, canceled, or rejected/i);
+    expect(paseo.workspaces.create).not.toHaveBeenCalled();
+    expect(paseo.workspace.agents.create).not.toHaveBeenCalled();
+  });
+  it("clears a durable launch intent when cancellation proves create was never called", async () => {
+    const paseo = fakePaseo();
+    let stopped = false;
+    const updates: ExecutionCheckpointUpdate[] = [];
+    const checkpoint = {
+      record: vi.fn(async (_run: WorkflowRun, update: ExecutionCheckpointUpdate) => {
+        updates.push(update);
+        if (update.pendingAgentLaunch === "planner") stopped = true;
+      }),
+      get: vi.fn(async () => null),
+    };
+    const run = makeRun();
+    const executor = new PaseoExecutor({ paseo: paseo as never, command, checkpoint, isStopped: async () => stopped });
+    await expect(executor.startRun(workspaceA, goalA, run)).rejects.toThrow(/paused, canceled, or rejected/i);
+    expect(paseo.workspace.agents.create).not.toHaveBeenCalled();
+    expect(updates.at(-1)).toMatchObject({ pendingAgentLaunch: null, pendingAgentLaunchReason: null });
+  });
   it("checks workflow readiness before creating an execution worktree", async () => {
     const paseo = fakePaseo();
     const workflowGate = vi.fn(async () => { throw new Error("Initialize the project workflow"); });
@@ -209,10 +233,115 @@ describe("PaseoExecutor", () => {
     const updates: ExecutionCheckpointUpdate[] = [];
     const checkpoint = { record: vi.fn(async (_run: WorkflowRun, update: ExecutionCheckpointUpdate) => { updates.push(update); }), get: vi.fn(async () => null) };
     await new PaseoExecutor({ paseo: paseo as never, command, checkpoint }).startRun(workspaceA, goalA, makeRun());
-    expect(updates.map((update) => update.stage)).toEqual(["planning", "planning", "implementing"]);
+    expect(updates.map((update) => update.stage)).toEqual(["planning", "planning", "planning", "planning", "implementing", "implementing", "implementing"]);
     expect(updates[0]).toMatchObject({ executionWorkspaceId: "ws1", worktreePath: "/repo-a/.worktrees/goal_1" });
-    expect(updates[1]).toMatchObject({ plannerAgentId: "agent1" });
-    expect(updates[2]).toMatchObject({ plannerAgentId: "agent1", implementationAgentId: "agent1" });
+    expect(updates[1]).toMatchObject({ pendingAgentLaunch: "planner" });
+    expect(updates[2]).toMatchObject({ plannerAgentId: "agent1", pendingAgentLaunch: null });
+    expect(updates[4]).toMatchObject({ pendingAgentLaunch: "implementation" });
+    expect(updates[5]).toMatchObject({ implementationAgentId: "agent1", pendingAgentLaunch: null });
+  });
+
+  it("archives a late Agent returned after cancellation before launching another stage", async () => {
+    const paseo = fakePaseo();
+    let stopped = false;
+    let signalCreate!: () => void;
+    let resolveCreate!: (agent: unknown) => void;
+    const updates: ExecutionCheckpointUpdate[] = [];
+    const checkpoint = {
+      record: vi.fn(async (_run: WorkflowRun, update: ExecutionCheckpointUpdate) => { updates.push(update); }),
+      get: vi.fn(async () => null),
+    };
+    const creating = new Promise<void>(resolve => { signalCreate = resolve; });
+    const pendingAgent = new Promise(resolve => { resolveCreate = resolve; });
+    const lateAgent = {
+      id: "late_planner",
+      refresh: vi.fn(async () => ({ agent: { status: "idle" } })),
+      archive: vi.fn(async () => {}),
+      waitForFinish: vi.fn(),
+    };
+    paseo.workspace.agents.create.mockImplementationOnce(() => {
+      signalCreate();
+      return pendingAgent as never;
+    });
+    const executor = new PaseoExecutor({
+      paseo: paseo as never, command, isStopped: async () => stopped,
+      checkpoint,
+    });
+    const execution = executor.startRun(workspaceA, goalA, makeRun());
+    await creating;
+    stopped = true;
+    resolveCreate(lateAgent);
+    await expect(execution).rejects.toThrow(/paused, canceled, or rejected/i);
+    expect(lateAgent.archive).toHaveBeenCalledOnce();
+    expect(paseo.workspace.agents.create).toHaveBeenCalledOnce();
+    expect(updates.at(-1)).toMatchObject({ plannerAgentId: lateAgent.id, pendingAgentLaunch: null });
+  });
+  it("persists a late Agent identity and stop uncertainty while retaining launch intent", async () => {
+    const paseo = fakePaseo();
+    let stopped = false;
+    let signalCreate!: () => void;
+    let resolveCreate!: (agent: unknown) => void;
+    const updates: ExecutionCheckpointUpdate[] = [];
+    const checkpoint = {
+      record: vi.fn(async (_run: WorkflowRun, update: ExecutionCheckpointUpdate) => { updates.push(update); }),
+      get: vi.fn(async () => null),
+    };
+    const lateAgent = {
+      id: "late_live_agent",
+      refresh: vi.fn(async () => ({ agent: { status: "running" } })),
+      archive: vi.fn(async () => { throw new Error("stop network unavailable"); }),
+      waitForFinish: vi.fn(),
+    };
+    const creating = new Promise<void>(resolve => { signalCreate = resolve; });
+    const pendingAgent = new Promise(resolve => { resolveCreate = resolve; });
+    paseo.workspace.agents.create.mockImplementationOnce(() => { signalCreate(); return pendingAgent as never; });
+    const executor = new PaseoExecutor({
+      paseo: paseo as never, command, checkpoint, isStopped: async () => stopped,
+    });
+    const execution = executor.startRun(workspaceA, goalA, makeRun());
+    await creating;
+    stopped = true;
+    resolveCreate(lateAgent);
+    await expect(execution).rejects.toMatchObject({ code: "EFFECT_UNKNOWN" });
+    expect(updates.at(-1)).toMatchObject({
+      plannerAgentId: lateAgent.id,
+      pendingAgentLaunchReason: expect.stringContaining("stop network unavailable"),
+    });
+    expect(updates.at(-1)?.pendingAgentLaunch).not.toBeNull();
+  });
+
+  it("keeps an unresolved launch intent when saving a created Agent handle fails", async () => {
+    const paseo = fakePaseo();
+    const snapshots: ExecutionCheckpointUpdate[] = [];
+    let failedHandleWrite = false;
+    const implementationAgent = {
+      id: "implementation_live",
+      refresh: vi.fn(async () => ({ agent: { status: "running" } })),
+      archive: vi.fn(async () => {}),
+      waitForFinish: vi.fn(),
+    };
+    paseo.workspace.agents.create.mockImplementationOnce(async () => ({
+      id: "planner",
+      waitForFinish: vi.fn().mockResolvedValue({
+        status: "idle",
+        lastMessage: JSON.stringify({ steps: [{ id: "s1", title: "Build", outcome: "Works", dependsOn: [], acceptanceIds: ["ac1"], stopCondition: "fail" }] }),
+      }),
+    } as never));
+    paseo.workspace.agents.create.mockImplementationOnce(async () => implementationAgent as never);
+    const checkpoint = {
+      record: vi.fn(async (_run: WorkflowRun, update: ExecutionCheckpointUpdate) => {
+        if (update.implementationAgentId && !failedHandleWrite) {
+          failedHandleWrite = true;
+          throw new Error("checkpoint handle write failed");
+        }
+        snapshots.push(update);
+      }),
+      get: vi.fn(async () => null),
+    };
+    await expect(new PaseoExecutor({ paseo: paseo as never, command, checkpoint }).startRun(workspaceA, goalA, makeRun()))
+      .rejects.toThrow(/may still be writing/i);
+    expect(implementationAgent.archive).toHaveBeenCalledOnce();
+    expect(snapshots).toContainEqual(expect.objectContaining({ pendingAgentLaunch: "implementation" }));
   });
 
   it("re-attaches to the implementation agent of an interrupted run", async () => {
@@ -231,6 +360,107 @@ describe("PaseoExecutor", () => {
     expect(agents.ref).toHaveBeenCalledWith("agent_impl");
     expect(paseo.workspace.agents.create).not.toHaveBeenCalled();
     expect(result.status).toBe("idle");
+  });
+  it("continues a paused run with a new task after confirming the old session stopped", async () => {
+    const paseo = fakePaseo();
+    const oldAgent = {
+      id: "agent_old",
+      refresh: vi.fn().mockResolvedValue({ agent: { status: "idle" } }),
+      waitForFinish: vi.fn(),
+      archive: vi.fn(),
+    };
+    const agents = (paseo as unknown as { agents: { ref: (id: string) => unknown } }).agents;
+    agents.ref = vi.fn().mockReturnValue(oldAgent);
+    const workspaces = (paseo as unknown as { workspaces: { ref: (id: string) => unknown } }).workspaces;
+    workspaces.ref = vi.fn().mockReturnValue(paseo.workspace);
+    const checkpoint = {
+      record: vi.fn(async () => {}),
+      get: vi.fn(async (): Promise<ExecutionCheckpoint | null> => ({
+        schemaVersion: 1, runId: "r1", goalId: goalA.id, implementationAgentId: "agent_old",
+        providerLaunch: { provider: "custom/model" }, stage: "implementing",
+        executionWorkspaceId: "ws1", worktreePath: "/repo-a/.worktrees/goal_1",
+        updatedAt: "2026-12-01T01:00:00.000Z",
+      })),
+    };
+    const run = {
+      ...makeRun(), status: "paused", stopReason: "Goal paused",
+      agentIds: ["agent_old"], workspaceId: "ws1", worktreePath: "/repo-a/.worktrees/goal_1",
+      ownerWorkspaceId: projectScope("proj_a"), plan: [{ id: "s1" }],
+    } as unknown as WorkflowRun;
+    const result = await new PaseoExecutor({
+      paseo: paseo as never, command, checkpoint, workspaceFor: async () => workspaceA,
+    }).resumeRun(goalA, run);
+    expect(result.status).toBe("idle");
+    expect(paseo.workspace.agents.create).toHaveBeenCalledTimes(1);
+    expect(paseo.workspace.agents.create.mock.calls[0][0].prompt).toContain("keep the code that is already there");
+    expect(run.agentIds).toEqual(["agent_old", "agent1"]);
+    expect(oldAgent.waitForFinish).not.toHaveBeenCalled();
+  });
+  it("does not start a second task when the previous session state is unknown", async () => {
+    const paseo = fakePaseo();
+    const oldAgent = {
+      id: "agent_old",
+      refresh: vi.fn().mockRejectedValue(new Error("Paseo unavailable")),
+      waitForFinish: vi.fn(),
+      archive: vi.fn(),
+    };
+    const agents = (paseo as unknown as { agents: { ref: (id: string) => unknown } }).agents;
+    agents.ref = vi.fn().mockReturnValue(oldAgent);
+    const checkpoint = {
+      record: vi.fn(async () => {}),
+      get: vi.fn(async (): Promise<ExecutionCheckpoint | null> => ({
+        schemaVersion: 1, runId: "r1", goalId: goalA.id, implementationAgentId: "agent_old",
+        providerLaunch: { provider: "custom/model" }, stage: "implementing",
+        executionWorkspaceId: "ws1", worktreePath: "/repo-a/.worktrees/goal_1",
+        updatedAt: "2026-12-01T01:00:00.000Z",
+      })),
+    };
+    const run = {
+      ...makeRun(), status: "paused", stopReason: "Goal paused",
+      agentIds: ["agent_old"], workspaceId: "ws1", worktreePath: "/repo-a/.worktrees/goal_1",
+      ownerWorkspaceId: projectScope("proj_a"),
+    } as unknown as WorkflowRun;
+    await expect(new PaseoExecutor({
+      paseo: paseo as never, command, checkpoint, workspaceFor: async () => workspaceA,
+    }).resumeRun(goalA, run)).rejects.toThrow(/state.*cannot be confirmed/i);
+    expect(paseo.workspace.agents.create).not.toHaveBeenCalled();
+    expect(oldAgent.waitForFinish).not.toHaveBeenCalled();
+  });
+  it("reports an unconfirmed archive instead of swallowing it after pause", async () => {
+    vi.useFakeTimers();
+    try {
+      const paseo = fakePaseo();
+      const oldAgent = {
+        id: "agent_old",
+        refresh: vi.fn().mockResolvedValue({ agent: { status: "running" } }),
+        waitForFinish: vi.fn(() => new Promise(() => {})),
+        archive: vi.fn().mockRejectedValue(new Error("archive refused")),
+      };
+      const agents = (paseo as unknown as { agents: { ref: (id: string) => unknown } }).agents;
+      agents.ref = vi.fn().mockReturnValue(oldAgent);
+      const checkpoint = {
+        record: vi.fn(async () => {}),
+        get: vi.fn(async (): Promise<ExecutionCheckpoint | null> => ({
+          schemaVersion: 1, runId: "r1", goalId: goalA.id, implementationAgentId: "agent_old",
+          stage: "implementing", updatedAt: "2026-12-01T01:00:00.000Z",
+        })),
+      };
+      let stopChecks = 0;
+      const executor = new PaseoExecutor({
+        paseo: paseo as never, command, checkpoint,
+        isStopped: async () => ++stopChecks >= 2,
+      });
+      const run = { ...makeRun(), agentIds: ["agent_old"] } as WorkflowRun;
+      const result = executor.resumeRun(goalA, run);
+      const rejected = expect(result).rejects.toThrow(/could not confirm the old agent stopped/i);
+      for (let pass = 0; pass < 8; pass++) await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(1000);
+      await rejected;
+      expect(oldAgent.archive).toHaveBeenCalledTimes(1);
+      expect(paseo.workspace.agents.create).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   /**
@@ -267,7 +497,7 @@ describe("PaseoExecutor", () => {
       expect(paseo.workspace.agents.create).not.toHaveBeenCalled();
     }
     expect(agents.ref).toHaveBeenCalledWith("agent_plan");
-    expect(beforeAgentLaunch).toHaveBeenCalledWith(goalA);
+    expect(beforeAgentLaunch).toHaveBeenCalledWith(goalA, run);
     expect(run.plan).toHaveLength(1);
   });
 
@@ -350,5 +580,155 @@ describe("PaseoExecutor", () => {
     await new PaseoExecutor({ paseo: paseo as never, command, checkpoint, memoryContext, workspaceFor: async () => workspaceA }).resumeRun(goalA, run);
 
     expect(memoryContext).toHaveBeenCalledWith(projectScope("proj_a"), goalA, run);
+  });
+  it("accepts an original worktree owner only through a continuous retry lineage", async () => {
+    const paseo = fakePaseo();
+    const goal = { ...goalA, specHash: "spec_current", workspaceId: projectScope("proj_a") } as GoalRecord;
+    const root = {
+      ...makeRun(), id: "root_run", goalId: goal.id, specHash: goal.specHash,
+      ownerWorkspaceId: projectScope("proj_a"), workspaceId: "ws1", worktreePath: "/repo-a/.worktrees/goal_1",
+      agentIds: ["root_agent"],
+    } as WorkflowRun;
+    const source = {
+      ...root, id: "retry_one", attempt: 2, retryOfRunId: root.id, agentIds: ["retry_one_agent"],
+    } as WorkflowRun;
+    const target = {
+      ...root, id: "retry_two", attempt: 3, retryOfRunId: source.id, agentIds: [],
+    } as WorkflowRun;
+    const priorAgent = { id: "retry_one_agent", refresh: vi.fn(async () => ({ agent: { status: "idle" } })) };
+    (paseo as unknown as { agents: { ref: ReturnType<typeof vi.fn> } }).agents.ref = vi.fn(() => priorAgent);
+    (paseo as unknown as { workspaces: { ref: ReturnType<typeof vi.fn> } }).workspaces.ref = vi.fn(() => paseo.workspace);
+    paseo.workspaces.list.mockResolvedValue({ entries: [{
+      id: "ws1", workspaceDirectory: "/repo-a/.worktrees/goal_1",
+      metadata: { goalId: goal.id, runId: root.id, ownerWorkspaceId: projectScope("proj_a"), specHash: goal.specHash },
+    }] } as never);
+    const result = await new PaseoExecutor({ paseo: paseo as never, command }).retryImplementation(
+      workspaceA, goal, source, target, "retry after failure", [source, root],
+    );
+    expect(result.status).toBe("idle");
+    expect(paseo.workspace.agents.create).toHaveBeenCalledOnce();
+    expect(paseo.workspaces.create).not.toHaveBeenCalled();
+  });
+  it("rejects a retry lineage that skips its declared parent", async () => {
+    const paseo = fakePaseo();
+    const goal = { ...goalA, specHash: "spec_current" } as GoalRecord;
+    const source = {
+      ...makeRun(), id: "retry_one", goalId: goal.id, specHash: goal.specHash,
+      retryOfRunId: "actual_parent", ownerWorkspaceId: projectScope("proj_a"),
+      workspaceId: "ws1", worktreePath: "/repo-a/.worktrees/goal_1", agentIds: [],
+    } as WorkflowRun;
+    const target = { ...source, id: "retry_two", retryOfRunId: source.id } as WorkflowRun;
+    await expect(new PaseoExecutor({ paseo: paseo as never, command }).retryImplementation(
+      workspaceA, goal, source, target, "retry", [source, { ...source, id: "invented_parent" }],
+    )).rejects.toMatchObject({ code: "EFFECT_UNKNOWN" });
+    expect(paseo.workspace.agents.create).not.toHaveBeenCalled();
+  });
+  it("checks old live sessions through consecutive retries and resumes after the host stops one", async () => {
+    const paseo = fakePaseo();
+    const goal = { ...goalA, specHash: "spec_current", workspaceId: projectScope("proj_a") } as GoalRecord;
+    const root = {
+      ...makeRun(), id: "root_run", goalId: goal.id, attempt: 1, status: "failed",
+      specHash: goal.specHash, ownerWorkspaceId: projectScope("proj_a"),
+      workspaceId: "ws1", worktreePath: "/repo-a/.worktrees/goal_1", agentIds: ["legacy_live"],
+    } as WorkflowRun;
+    const firstRetry = {
+      ...root, id: "retry_one", attempt: 2, retryOfRunId: root.id, agentIds: [],
+    } as WorkflowRun;
+    const secondRetry = {
+      ...root, id: "retry_two", attempt: 3, retryOfRunId: firstRetry.id, agentIds: [],
+    } as WorkflowRun;
+    const thirdRetry = {
+      ...root, id: "retry_three", attempt: 4, retryOfRunId: secondRetry.id, agentIds: [],
+    } as WorkflowRun;
+    const legacyAgent = { id: "legacy_live", refresh: vi.fn(async () => ({ agent: { status: "running" } })) };
+    (paseo.agents.ref as ReturnType<typeof vi.fn>).mockImplementation((id: string) => legacyAgent);
+    paseo.workspaces.list.mockResolvedValue({ entries: [{
+      id: "ws1", workspaceDirectory: "/repo-a/.worktrees/goal_1",
+      metadata: { goalId: goal.id, runId: root.id, ownerWorkspaceId: projectScope("proj_a"), specHash: goal.specHash },
+    }] } as never);
+    const executor = new PaseoExecutor({ paseo: paseo as never, command });
+
+    await expect(executor.retryImplementation(workspaceA, goal, root, firstRetry, "retry", [root]))
+      .rejects.toMatchObject({ code: "EFFECT_UNKNOWN" });
+    await expect(executor.retryImplementation(workspaceA, goal, firstRetry, secondRetry, "retry", [firstRetry, root]))
+      .rejects.toMatchObject({ code: "EFFECT_UNKNOWN" });
+    expect(paseo.workspace.agents.create).not.toHaveBeenCalled();
+
+    legacyAgent.refresh.mockResolvedValue({ agent: { status: "idle" } });
+    await expect(executor.retryImplementation(
+      workspaceA, goal, secondRetry, thirdRetry, "retry", [secondRetry, firstRetry, root],
+    )).resolves.toMatchObject({ status: "idle" });
+    expect(paseo.workspace.agents.create).toHaveBeenCalledOnce();
+  });
+  it("blocks an unknown pending launch instead of treating an old handle as its identity", async () => {
+    const paseo = fakePaseo();
+    const goal = { ...goalA, specHash: "spec_current" } as GoalRecord;
+    const source = {
+      ...makeRun(), specHash: goal.specHash, ownerWorkspaceId: projectScope("proj_a"),
+      workspaceId: "ws1", worktreePath: "/repo-a/.worktrees/goal_1", agentIds: [],
+    } as WorkflowRun;
+    const target = { ...source, id: "retry_target", retryOfRunId: source.id, agentIds: [] } as WorkflowRun;
+    const checkpoint = {
+      record: vi.fn(async () => {}),
+      get: vi.fn(async () => ({
+        schemaVersion: 1 as const, runId: source.id, goalId: goal.id, ownerWorkspaceId: source.ownerWorkspaceId,
+        executionWorkspaceId: source.workspaceId, worktreePath: source.worktreePath,
+        implementationAgentId: "stale_slot_agent", pendingAgentLaunch: "implementation" as const,
+        pendingAgentLaunchReason: "stop network unavailable", stage: "implementing" as const, updatedAt: "now",
+      })),
+    };
+    await expect(new PaseoExecutor({ paseo: paseo as never, command, checkpoint }).retryImplementation(
+      workspaceA, goal, source, target, "retry",
+    )).rejects.toMatchObject({ code: "EFFECT_UNKNOWN" });
+    expect(paseo.agents.ref).not.toHaveBeenCalled();
+    expect(paseo.workspace.agents.create).not.toHaveBeenCalled();
+  });
+  it("clears a known pending launch only after its matching session is confirmed stopped", async () => {
+    const paseo = fakePaseo();
+    const goal = { ...goalA, specHash: "spec_current" } as GoalRecord;
+    const source = {
+      ...makeRun(), specHash: goal.specHash, ownerWorkspaceId: projectScope("proj_a"),
+      workspaceId: "ws1", worktreePath: "/repo-a/.worktrees/goal_1", agentIds: [],
+    } as WorkflowRun;
+    const target = { ...source, id: "retry_target", retryOfRunId: source.id, agentIds: [] } as WorkflowRun;
+    const identifiedAgent = { id: "identified_agent", refresh: vi.fn(async () => ({ agent: { status: "idle" } })) };
+    (paseo.agents.ref as ReturnType<typeof vi.fn>).mockReturnValue(identifiedAgent);
+    const checkpoint = {
+      record: vi.fn(async () => {}),
+      get: vi.fn(async () => ({
+        schemaVersion: 1 as const, runId: source.id, goalId: goal.id, ownerWorkspaceId: source.ownerWorkspaceId,
+        executionWorkspaceId: source.workspaceId, worktreePath: source.worktreePath,
+        implementationAgentId: identifiedAgent.id, pendingAgentLaunch: "implementation" as const,
+        pendingAgentLaunchReason: `agent:${identifiedAgent.id}; stop network unavailable`,
+        stage: "implementing" as const, updatedAt: "now",
+      })),
+    };
+    await expect(new PaseoExecutor({ paseo: paseo as never, command, checkpoint }).retryImplementation(
+      workspaceA, goal, source, target, "retry",
+    )).resolves.toMatchObject({ status: "idle" });
+    expect(checkpoint.record).toHaveBeenCalledWith(source, expect.objectContaining({
+      pendingAgentLaunch: null, pendingAgentLaunchReason: null,
+    }));
+    expect(paseo.workspace.agents.create).toHaveBeenCalledOnce();
+  });
+  it.each(["ownerWorkspaceId", "specHash"] as const)("blocks a source worktree with conflicting %s metadata", async field => {
+    const paseo = fakePaseo();
+    const goal = { ...goalA, specHash: "spec_current", workspaceId: projectScope("proj_a") } as GoalRecord;
+    const source = {
+      ...makeRun(), goalId: goal.id, specHash: goal.specHash, ownerWorkspaceId: projectScope("proj_a"),
+      workspaceId: "ws1", worktreePath: "/repo-a/.worktrees/goal_1", agentIds: [],
+    } as WorkflowRun;
+    const target = { ...source, id: "retry_target", agentIds: [] } as WorkflowRun;
+    paseo.workspaces.list.mockResolvedValue({ entries: [{
+      id: "ws1", workspaceDirectory: "/repo-a/.worktrees/goal_1",
+      metadata: {
+        goalId: goal.id, runId: source.id, ownerWorkspaceId: projectScope("proj_a"), specHash: goal.specHash,
+        [field]: field === "ownerWorkspaceId" ? projectScope("proj_b") : "foreign_spec",
+      },
+    }] } as never);
+    await expect(new PaseoExecutor({ paseo: paseo as never, command }).retryImplementation(
+      workspaceA, goal, source, target, "retry",
+    )).rejects.toMatchObject({ code: "EFFECT_UNKNOWN" });
+    expect(paseo.workspace.agents.create).not.toHaveBeenCalled();
   });
 });

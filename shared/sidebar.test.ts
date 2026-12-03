@@ -9,7 +9,7 @@ describe("sidebar count contract", () => {
   });
 
   it("returns non-negative goal, proposal, and approval counts", () => {
-    const parsed = goalSidebarCountRpc.output.safeParse({ goals: 2, proposals: 1, approvals: 3 });
+    const parsed = goalSidebarCountRpc.output.safeParse({ goals: 2, current: 5, history: 3, trash: 1, proposals: 1, approvals: 3 });
     expect(parsed.success).toBe(true);
     expect(goalSidebarCountRpc.output.safeParse({ goals: -1, proposals: 0, approvals: 0 }).success).toBe(false);
   });

@@ -146,6 +146,14 @@ answer field. Answers are submitted together so the Agent is called once to prod
 understanding. The user can save answer drafts without calling the Agent, edit the restatement, assumptions,
 scope and acceptance criteria, and explicitly confirm before the specification hash is pinned and execution starts.
 
+Content presented for user answers, confirmation or approval must explain the concrete work and observable
+result in the user's language. Questionnaire choices, goal descriptions, acceptance criteria, plans, review
+explanations and RSI proposals use concise, self-contained sentences instead of unexplained milestone codes
+or script names. Agents resolve those names from repository evidence and disclose unresolved meanings as
+assumptions. Exact IDs, commands, paths and verification evidence remain in their structured fields.
+
+See [目标生命周期与恢复](docs/goal-lifecycle.md) for goal list organization, failure states and recovery behavior.
+
 ## Safety invariants
 
 - A Project is the management boundary: no RPC mutates a record another Project owns, and cross-Project

@@ -58,6 +58,17 @@ export const GoalUnderstandingSchema = z.object({
   restatement: z.string().min(1), spec: GoalSpecSchema, assumptions: z.array(z.string()),
 });
 export type GoalUnderstanding = z.infer<typeof GoalUnderstandingSchema>;
+export const GoalRecoveryActionSchema = z.enum(["continue", "retry-implementation", "retry-verification", "retry-delivery"]);
+export type GoalRecoveryAction = z.infer<typeof GoalRecoveryActionSchema>;
+export const GoalRecoveryRequestSchema = z.object({
+  id: z.string().min(1),
+  action: GoalRecoveryActionSchema,
+  sourceRunId: z.string().optional(),
+  targetRunId: z.string().min(1),
+  requestedAt: iso,
+  specHash: z.string().optional(),
+});
+export type GoalRecoveryRequest = z.infer<typeof GoalRecoveryRequestSchema>;
 export const ClarificationMessageSchema = z.object({
   id: z.string().min(1),
   role: z.enum(["user", "agent"]),
@@ -82,6 +93,19 @@ export const GoalRecordV1Schema = z.object({
   boundaries: z.object({ allowPaths: z.array(z.string()), forbidPaths: z.array(z.string()) }).default({ allowPaths: [], forbidPaths: [] }),
   riskLevel: z.enum(["low", "medium", "high"]).default("low"), createdBy: z.string().default("paseo-client"),
   createdAt: iso, confirmedAt: iso.optional(), pausedAt: iso.optional(), blockedReason: z.string().optional(),
+  archivedAt: iso.optional(), deletedAt: iso.optional(),
+  organizationTransition: z.object({
+    id: z.string().min(1),
+    action: z.enum(["archive", "trash", "restore"]),
+    at: iso,
+    result: z.string().optional(),
+  }).optional(),
+  stopTransition: z.object({
+    id: z.string().min(1),
+    action: z.enum(["cancel", "reject"]),
+    at: iso,
+    result: z.string().optional(),
+  }).optional(),
   mergedSha: z.string().optional(), mergedAt: iso.optional(), mergeReadyAt: iso.optional(), humanStopped: z.boolean().default(false),
   resumeStatus: GoalStatusSchema.optional(), pendingSpec: GoalSpecSchema.optional(),
   clarificationAnswers: z.array(z.string()).default([]), lastClarificationAnswer: z.string().optional(),
@@ -98,7 +122,18 @@ export const GoalRecordV1Schema = z.object({
   summary: z.string().optional(),
   /** This maintenance Goal initializes missing project workflow files only. */
   workflowBootstrap: z.boolean().optional(),
-  riskApproval: z.object({ decision: z.enum(["approve", "reject"]), reason: z.string(), at: iso }).optional(),
+  riskApproval: z.object({
+    decision: z.enum(["approve", "reject"]),
+    reason: z.string(),
+    at: iso,
+    lockSnapshot: z.object({
+      executionId: z.string(), goalId: z.string(), step: z.string(), leaseExpiresAt: iso,
+      status: z.enum(["pending", "confirmed", "failed", "unknown"]),
+      nextAttemptAt: iso.optional(),
+      note: z.string().optional(),
+    }).nullable().optional(),
+  }).optional(),
+  recoveryRequest: GoalRecoveryRequestSchema.optional(),
 });
 export type GoalRecordV1 = z.infer<typeof GoalRecordV1Schema>;
 
@@ -145,6 +180,8 @@ export const WorkflowRunSchema = z.object({
   /** Management Workspace that owns this run; distinct from the ephemeral execution Worktree. Absent on pre-migration runs. */
   ownerWorkspaceId: z.string().optional(),
   agentIds: z.array(z.string()).default([]), currentStep: z.string().default("planning"),
+  retryOfRunId: z.string().optional(),
+  recoveryAction: GoalRecoveryActionSchema.optional(),
   startedAt: iso, finishedAt: iso.optional(), stopReason: z.string().optional(),
   plan: z.array(z.object({ id: z.string(), title: z.string(), outcome: z.string(), dependsOn: z.array(z.string()), acceptanceIds: z.array(z.string()), stopCondition: z.string() })).default([]),
   usage: z.object({ inputTokens: z.number().optional(), outputTokens: z.number().optional(), costUsd: z.number().optional() }).optional(),

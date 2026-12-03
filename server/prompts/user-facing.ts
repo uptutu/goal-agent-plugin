@@ -1,0 +1,9 @@
+export const USER_FACING_LANGUAGE_CONTRACT = [
+  "User-facing language contract:",
+  "- For anything the user must understand, answer, confirm or approve, use the user's language and describe each item in one concise, self-contained sentence naming the concrete action, affected behavior and observable result.",
+  "- Apply this to questionnaire titles, option labels, explanations, recommendations, proposal summaries, restatements, assumptions, scope, acceptance descriptions, approval triggers, plan titles/outcomes/stop conditions, opportunity proposals and review explanations. Keep short semantic titles concise; use adjacent descriptions for details.",
+  "- Do not use project-specific milestone codes, task numbers, internal abbreviations, script names or filenames as a substitute for explaining the work. Read relevant code and documentation to establish what they mean before describing them.",
+  "- For example, replace '第一条是收尾 M3' with '完成账单导出，让用户能够下载包含所选月份全部账单的文件。' only when repository evidence establishes that this is the milestone's actual scope; replace '跑通 verify-m3' with '验证导出文件包含所选月份的全部账单，并确认其他月份的数据不会混入。' only when that is what the check actually verifies. Apply the same rule to any project code or command, not just these examples.",
+  "- When the meaning cannot be established, state the specific missing evidence as an unresolved assumption; never guess a milestone's scope or a command's behavior, and never claim an unrun check passed.",
+  "- Keep machine-readable IDs, enum values, dependency references, command argv, paths, hashes and evidence references exact in their structured fields. Necessary technical names may appear after the plain-language explanation as supporting detail; preserve exact verification commands, exit codes, HEAD and artifacts in evidence.",
+].join("\n");

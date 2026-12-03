@@ -42,7 +42,7 @@ const QUESTIONNAIRE_PROTOCOL = [
 ].join("\n");
 
 /** A minimal, valid proposal. The agent copies the shape, not the content. */
-const PROPOSAL_EXAMPLE = '{"kind":"proposal","summary":"导出月度账本 CSV","restatement":"The ledger can be downloaded as a CSV file","spec":{"title":"Export the ledger as CSV","problem":"The ledger can only be read in the app","desiredOutcome":"A monthly CSV export of the ledger","nonGoals":[],"users":[],"constraints":[],"acceptanceCriteria":[{"id":"ac1","description":"The export test passes","kind":"objective_gate","command":["npm","test"],"expectedExitCode":0,"requiredArtifacts":[],"appliesToPaths":[],"required":true}],"allowedPaths":[],"forbiddenPaths":[],"requiredEvidence":[],"manualApprovalTriggers":[]},"assumptions":[]}';
+const PROPOSAL_EXAMPLE = '{"kind":"proposal","summary":"导出月度账本 CSV","restatement":"The ledger can be downloaded as a CSV file","spec":{"title":"Export the ledger as CSV","problem":"The ledger can only be read in the app","desiredOutcome":"A monthly CSV export of the ledger","nonGoals":[],"users":[],"constraints":[],"acceptanceCriteria":[{"id":"ac1","description":"The downloaded CSV contains every ledger entry for the selected month and excludes entries from other months.","kind":"objective_gate","command":["npm","test"],"expectedExitCode":0,"requiredArtifacts":[],"appliesToPaths":[],"required":true}],"allowedPaths":[],"forbiddenPaths":[],"requiredEvidence":[],"manualApprovalTriggers":[]},"assumptions":[]}';
 
 /** A minimal, valid option. */
 const OPTION_EXAMPLE = '{"id":"local","label":"Run it locally","benefits":"Fast feedback","costs":"No remote access","risks":"Limited evidence"}';

@@ -45,4 +45,15 @@ describe("requireWorkspaceRecord", () => {
     const record = await requireWorkspaceRecord<GoalRecord>(store, "goals", backfilled.id, "wks_a");
     expect(record.id).toBe("goal_v1");
   });
+
+  it("hides organized goals from normal RPCs while allowing organization actions", async () => {
+    const goal = GoalRecordSchema.parse({
+      ...(await goals.create({ workspaceId: "wks_a", rawInput: "Archived goal" })),
+      status: "failed",
+      archivedAt: clock(),
+    });
+    await store.write("goals", goal.id, goal);
+    await expect(requireWorkspaceRecord(store, "goals", goal.id, "wks_a")).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(await requireWorkspaceRecord<GoalRecord>(store, "goals", goal.id, "wks_a", { includeHidden: true })).toMatchObject({ archivedAt: clock() });
+  });
 });

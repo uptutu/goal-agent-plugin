@@ -22,6 +22,9 @@ import { ProjectPicker } from "./project-picker";
 import { useProjectSelection } from "./use-project-selection";
 import { clarificationPollInterval } from "./clarification-state";
 import { ProjectWorkflowCard } from "./project-workflow-card";
+import { visibleGoals } from "./goal-list";
+import { goalAttemptEvidence } from "./goal-attempt-evidence";
+import { selectCurrentGoal } from "./goal-view";
 
 type ViewId = "overview" | "goals" | "execution" | "evidence" | "learning" | "settings";
 
@@ -82,10 +85,17 @@ export function GoalAgentScreen({ theme, layout, i18n }: PluginScreenProps & { i
   const data = query.data;
   const projectTitle = selection.project?.title ?? scope ?? t("projects.noneSelected");
 
-  const navCounts = useMemo(() => ({
-    goals: data?.goals.length ?? 0,
-    evidence: data ? data.evidence.filter((item) => item.required && item.status !== "passed").length : 0,
-  }), [data]);
+  const navCounts = useMemo(() => {
+    if (!data) return { goals: 0, evidence: 0 };
+    const selectedGoal = data.goals.find((goal) => goal.id === selectedGoalId) ?? selectCurrentGoal(data.goals);
+    const currentEvidence = selectedGoal
+      ? goalAttemptEvidence(selectedGoal.id, data.executions, data.evidence).current?.evidence ?? []
+      : [];
+    return {
+      goals: visibleGoals(data.goals).length,
+      evidence: currentEvidence.filter((item) => item.required && item.status !== "passed").length,
+    };
+  }, [data, selectedGoalId]);
 
   const showSidebar = !usesBottomBar(mode);
   const railMode = usesIconRail(mode);
@@ -164,6 +174,7 @@ export function GoalAgentScreen({ theme, layout, i18n }: PluginScreenProps & { i
                   vetoWindowMinutes={selection.config?.vetoWindowMinutes ?? null}
                   rsiCooldownMinutes={selection.config?.rsiCooldownMinutes ?? null}
                   onOpenGoal={openGoal}
+                  onSelectGoal={setSelectedGoalId}
                   onOpenView={setView}
                 />
               ) : view === "goals" ? (

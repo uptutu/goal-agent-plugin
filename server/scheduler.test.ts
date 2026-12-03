@@ -211,6 +211,40 @@ describe("Scheduler", () => {
     expect(run).not.toHaveBeenCalled();
   });
 
+  it("does not schedule a stale recovery request after a later pause or cancellation", async () => {
+    await seedWorkspace(SCOPE_A);
+    const run = vi.fn();
+    for (const status of ["paused", "canceled"] as const) {
+      const goal = await seedGoal(`goal_stopped_recovery_${status}`, status, SCOPE_A);
+      await store.write("goals", goal.id, {
+        ...goal,
+        recoveryRequest: {
+          id: `retry_${status}`, action: "retry-implementation", sourceRunId: "old_run",
+          targetRunId: `attempt_${status}`, requestedAt: now(),
+        },
+      });
+    }
+    const scheduler = new Scheduler({ store, services: { run }, now });
+    await scheduler.tick();
+    await scheduler.stop();
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("does not dispatch archived or trashed Goals, including a Goal hidden in the queue", async () => {
+    await seedWorkspace(SCOPE_A);
+    const archived = await seedGoal("goal_archived", "failed", SCOPE_A);
+    const trashed = await seedGoal("goal_trashed", "canceled", SCOPE_A);
+    await store.write("goals", archived.id, { ...archived, archivedAt: now() });
+    await store.write("goals", trashed.id, { ...trashed, deletedAt: now() });
+    const run = vi.fn();
+    const scheduler = new Scheduler({ store, services: { run }, now });
+    await scheduler.tick();
+    await scheduler.stop();
+    expect(run).not.toHaveBeenCalled();
+    expect(await store.read("locks", archived.id)).toBeNull();
+    expect(await store.read("locks", trashed.id)).toBeNull();
+  });
+
   /**
    * Execution stays globally serial: repositories, ports, databases, and verification
    * environments of two Projects must never be used at the same time.
@@ -298,6 +332,51 @@ describe("Scheduler", () => {
     const lock = await store.read<ExecutionLock>("locks", goal.id);
     expect(lock?.status).toBe("failed");
     expect(Date.parse(lock!.leaseExpiresAt)).toBeLessThanOrEqual(Date.parse(now()));
+  });
+
+  it("records a scheduler exception against the active run without overwriting a concurrent pause", async () => {
+    await seedWorkspace(SCOPE_A);
+    const goal = await seedGoal("goal_a", "ready", SCOPE_A);
+    const runService = vi.fn(async () => {
+      await store.write("runs", "run_a", {
+        schemaVersion: 1, id: "run_a", goalId: goal.id, attempt: 1,
+        status: "running", agentIds: [], plan: [], currentStep: "planning", startedAt: now(),
+      });
+      await store.write("goals", goal.id, { ...goal, status: "paused", pausedAt: now() });
+      throw new Error("late provider failure");
+    });
+    const scheduler = new Scheduler({ store, services: { run: runService }, now });
+    await scheduler.tick();
+    await scheduler.stop();
+    expect(await store.read<GoalRecord>("goals", goal.id)).toMatchObject({ status: "paused" });
+    const pausedRun = await store.read<{ status: string; stopReason: string; finishedAt?: string }>("runs", "run_a");
+    expect(pausedRun).toMatchObject({ status: "paused", stopReason: "Goal paused" });
+    expect(pausedRun).not.toHaveProperty("finishedAt");
+  });
+
+  it("keeps an unconfirmed late Agent stop unfinished and records its known handle", async () => {
+    await seedWorkspace(SCOPE_A);
+    const goal = await seedGoal("goal_unknown_stop", "ready", SCOPE_A);
+    const runService = vi.fn(async () => {
+      await store.write("runs", "run_unknown", {
+        schemaVersion: 1, id: "run_unknown", goalId: goal.id, attempt: 1,
+        status: "canceled", agentIds: [], plan: [], currentStep: "implement",
+        startedAt: now(), finishedAt: now(), stopReason: "Goal canceled",
+      });
+      await store.write("goals", goal.id, { ...goal, status: "canceled" });
+      throw Object.assign(new Error("Late Agent late_agent could not be confirmed stopped (stop network unavailable)"), { code: "EFFECT_UNKNOWN" });
+    });
+    const scheduler = new Scheduler({ store, services: { run: runService }, now });
+    await scheduler.tick();
+    await scheduler.stop();
+
+    expect(await store.read<GoalRecord>("goals", goal.id)).toMatchObject({ status: "canceled" });
+    expect(await store.read<{
+      status: string; stopReason: string; finishedAt?: string; agentIds?: string[];
+    }>("runs", "run_unknown")).toMatchObject({
+      status: "canceled", stopReason: expect.stringContaining("stop network unavailable"), agentIds: ["late_agent"],
+    });
+    expect(await store.read("runs", "run_unknown")).not.toHaveProperty("finishedAt");
   });
 
   /**

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Effect, GoalRecord, WorkflowRun } from "../shared/model";
 import type { GitDelivery, GitHubDelivery } from "./delivery";
+import { DomainError } from "./errors";
 import { transitionGoal } from "./goals/lifecycle";
 import type { ExecutionLock } from "./scheduler";
 import { StateStore } from "./state/store";
@@ -21,6 +22,12 @@ export type RecoveryInput = {
    */
   deliveries: (goalId: string) => Promise<RecoveryDeliveries>;
   now: () => string;
+};
+export type GoalEffectReconciliation = {
+  goalId: string;
+  confirmed: string[];
+  verifiedAbsent: string[];
+  blocked: Array<{ effectId: string; kind: Effect["kind"]; reason: string }>;
 };
 export type RecoveryReport = {
   recoveredLeases: number;
@@ -59,18 +66,24 @@ function latestReviewedSha(runs: WorkflowRun[]): string | undefined {
  */
 function runOfMerge(runs: WorkflowRun[], sha?: string): WorkflowRun[] {
   const sorted = [...runs].sort((a, b) => b.attempt - a.attempt);
-  if (sha) return sorted.filter((run) => run.headSha === sha);
+  if (sha) {
+    const matching = sorted.find((run) => run.headSha === sha);
+    return matching ? [matching] : [];
+  }
   const newest = sorted.find((run) => run.headSha) ?? sorted[0];
   return newest ? [newest] : [];
 }
 
 /** Writes a Goal only when it can still change. A paused or settled Goal is left alone. */
 async function setGoalStatus(store: StateStore, goal: GoalRecord, status: GoalRecord["status"]): Promise<GoalRecord | undefined> {
-  if (TERMINAL_GOAL_STATUSES.includes(goal.status)) return undefined;
-  if (goal.status === status) return goal;
+  const current = await store.read<GoalRecord>("goals", goal.id);
+  if (!current || current.archivedAt || current.deletedAt || TERMINAL_GOAL_STATUSES.includes(current.status)) return undefined;
+  if (current.status === status) return current;
   try {
-    const next = transitionGoal(goal, { type: "set", status });
-    await store.write("goals", goal.id, next);
+    const next = transitionGoal(current, { type: "set", status });
+    const saved = await store.compareAndSwap<GoalRecord>("goals", current.id,
+      stored => stored !== null && JSON.stringify(stored) === JSON.stringify(current), next);
+    if (!saved) return undefined;
     return next;
   } catch {
     return undefined;
@@ -79,10 +92,12 @@ async function setGoalStatus(store: StateStore, goal: GoalRecord, status: GoalRe
 
 /** Blocks a Goal that needs a person. A Goal that cannot change any more is never blocked. */
 async function blockGoal(store: StateStore, goal: GoalRecord, reason: string): Promise<boolean> {
-  if (TERMINAL_GOAL_STATUSES.includes(goal.status)) return false;
+  const current = await store.read<GoalRecord>("goals", goal.id);
+  if (!current || current.archivedAt || current.deletedAt || TERMINAL_GOAL_STATUSES.includes(current.status)) return false;
   try {
-    await store.write("goals", goal.id, transitionGoal(goal, { type: "block", reason }));
-    return true;
+    const next = transitionGoal(current, { type: "block", reason });
+    return await store.compareAndSwap<GoalRecord>("goals", current.id,
+      stored => stored !== null && JSON.stringify(stored) === JSON.stringify(current), next);
   } catch {
     return false;
   }
@@ -107,8 +122,11 @@ function planToMerging(goal: GoalRecord): GoalRecord | undefined {
 /** Marks the runs of a settled merge. The reviewed commit names the run that carried it. */
 async function markRunsMerged(store: StateStore, runs: WorkflowRun[], sha: string | undefined, mergedAt: string): Promise<void> {
   for (const run of runOfMerge(runs, sha)) {
-    if (run.status === "merged") continue;
-    await store.write("runs", run.id, { ...run, status: "merged", finishedAt: mergedAt });
+    const current = await store.read<WorkflowRun>("runs", run.id);
+    if (!current || current.goalId !== run.goalId || current.status === "merged" || current.finishedAt) continue;
+    await store.compareAndSwap<WorkflowRun>("runs", current.id,
+      stored => stored !== null && JSON.stringify(stored) === JSON.stringify(current),
+      { ...current, status: "merged", finishedAt: mergedAt });
   }
 }
 
@@ -143,7 +161,10 @@ async function reconcilePush(effect: Effect, runs: WorkflowRun[], git: GitDelive
   try {
     remote = await git.remoteHead(effect.branch);
   } catch (error) {
-    if (/not found/i.test(describe(error))) return { status: "pending", reason: `Branch ${effect.branch} is not on the remote yet` };
+    if (error instanceof DomainError && error.code === "EFFECT_UNKNOWN"
+      && error.message === `Remote branch not found: ${effect.branch}`) {
+      return { status: "pending", reason: `Branch ${effect.branch} is not on the remote yet` };
+    }
     return { status: "unknown", reason: `Cannot read the remote branch ${effect.branch}: ${describe(error)}` };
   }
   if (remote !== expected) return { status: "unknown", reason: `Remote branch ${effect.branch} carries ${remote}, not the reviewed ${expected}` };
@@ -164,12 +185,13 @@ async function reconcilePr(effect: Effect, runs: WorkflowRun[], github: GitHubDe
       : [];
   if (!details.length) {
     if (!effect.branch && !effect.prNumber) return { status: "unknown", reason: "The pending pull request names neither a number nor a branch" };
-    return { status: "pending", reason: "The pull request does not exist yet" };
+    if (effect.prNumber) return { status: "unknown", reason: `Pull request #${effect.prNumber} could not be confirmed absent` };
+    return { status: "pending", reason: "A successful branch query found no pull request" };
   }
   const match = details.find((pr) => pr.exists && pr.headSha === expected);
   if (match) return { status: "confirmed", effect: { ...effect, status: "confirmed", prNumber: match.number, sha: expected }, reviewedSha: expected };
   const carried = details.find((pr) => pr.exists);
-  if (!carried) return { status: "pending", reason: "The pull request cannot be read yet" };
+  if (!carried) return { status: "unknown", reason: `The pull request query returned no readable state for #${details[0].number}` };
   return { status: "unknown", reason: `Pull request #${carried.number} carries ${carried.headSha ?? "another commit"}, not the reviewed ${expected}` };
 }
 
@@ -205,6 +227,83 @@ async function reconcileEffect(effect: Effect, runs: WorkflowRun[], git: GitDeli
 }
 
 /**
+ * Reconciles one Goal's remote effects before an explicit retry.
+ *
+ * This function only reads GitHub and the remote branch. A pending effect that is confirmed
+ * absent is marked failed so the retry request can safely proceed; an effect that exists is
+ * confirmed; any mismatch or unreadable remote stays unknown and is returned as a concrete
+ * blocker. It never pushes, opens a PR, or merges.
+ */
+export async function reconcileGoalEffects(input: {
+  store: StateStore;
+  goalId: string;
+  deliveries: (goalId: string) => Promise<RecoveryDeliveries>;
+  now?: () => string;
+}): Promise<GoalEffectReconciliation> {
+  const now = input.now ?? (() => new Date().toISOString());
+  const goal = await input.store.read<GoalRecord>("goals", input.goalId);
+  if (!goal?.workspaceId) throw new Error("Cannot reconcile effects without a workspace-owned Goal");
+  const result: GoalEffectReconciliation = { goalId: goal.id, confirmed: [], verifiedAbsent: [], blocked: [] };
+  const effects = (await input.store.list<Effect>("effects")).filter(effect =>
+    effect.goalId === goal.id && (effect.status === "pending" || effect.status === "unknown"));
+  const runs = (await input.store.list<WorkflowRun>("runs")).filter(run => run.goalId === goal.id);
+  for (const effect of effects) {
+    try {
+      const { git, github, baseBranch } = await input.deliveries(goal.id);
+      const reconciled = await reconcileEffect(effect, runs, git, github, baseBranch);
+      if (reconciled.status === "confirmed") {
+        const saved = await input.store.compareAndSwap<Effect>("effects", effect.id,
+          current => current !== null && JSON.stringify(current) === JSON.stringify(effect), reconciled.effect);
+        if (!saved) {
+          result.blocked.push({ effectId: effect.id, kind: effect.kind, reason: "GOAL_CHANGED: effect changed during remote reconciliation" });
+          continue;
+        }
+        result.confirmed.push(effect.id);
+        if (effect.kind === "merge") await applyConfirmedEffect(input.store, goal, reconciled.effect, runs, reconciled.reviewedSha, now);
+        continue;
+      }
+      if (reconciled.status === "pending") {
+        const absent = { ...effect, status: "failed" as const, reconciliation: { result: "verified-absent", at: now(), reason: reconciled.reason } };
+        const saved = await input.store.compareAndSwap<Effect>("effects", effect.id,
+          current => current !== null && JSON.stringify(current) === JSON.stringify(effect), absent);
+        if (!saved) {
+          result.blocked.push({ effectId: effect.id, kind: effect.kind, reason: "GOAL_CHANGED: effect changed during remote reconciliation" });
+          continue;
+        }
+        result.verifiedAbsent.push(effect.id);
+        continue;
+      }
+      const unknown = { ...effect, status: "unknown" as const };
+      const saved = await input.store.compareAndSwap<Effect>("effects", effect.id,
+        current => current !== null && JSON.stringify(current) === JSON.stringify(effect), unknown);
+      if (!saved) {
+        result.blocked.push({ effectId: effect.id, kind: effect.kind, reason: "GOAL_CHANGED: effect changed during remote reconciliation" });
+        continue;
+      }
+      result.blocked.push({ effectId: effect.id, kind: effect.kind, reason: reconciled.reason });
+    } catch (error) {
+      const reason = describe(error);
+      const unknown = { ...effect, status: "unknown" as const };
+      const saved = await input.store.compareAndSwap<Effect>("effects", effect.id,
+        current => current !== null && JSON.stringify(current) === JSON.stringify(effect), unknown);
+      result.blocked.push({
+        effectId: effect.id,
+        kind: effect.kind,
+        reason: saved ? reason : "GOAL_CHANGED: effect changed during remote reconciliation",
+      });
+    }
+  }
+  for (const blocker of result.blocked) {
+    await input.store.appendEvent({
+      schemaVersion: 1, id: `recovery_effect_unresolved_${randomUUID()}`, at: now(), actor: "system",
+      action: "recovery.effect.explicit-unresolved", goalId: goal.id, result: "unknown",
+      details: { effectId: blocker.effectId, kind: blocker.kind, reason: blocker.reason },
+    });
+  }
+  return result;
+}
+
+/**
  * Applies an effect that is confirmed: the Goal moves on, and the run that carried the
  * reviewed commit is settled even when the crash happened before the run was updated.
  */
@@ -212,16 +311,19 @@ async function applyConfirmedEffect(store: StateStore, goal: GoalRecord, effect:
   if (effect.kind === "merge") {
     const sha = effect.sha;
     if (!sha) return;
-    const mergedAt = goal.status === "merged" ? goal.mergedAt ?? now() : now();
-    const merging = planToMerging(goal);
-    if (merging) {
+    const current = await store.read<GoalRecord>("goals", goal.id);
+    const mergedAt = current?.status === "merged" ? current.mergedAt ?? now() : now();
+    const merging = current && !current.archivedAt && !current.deletedAt ? planToMerging(current) : undefined;
+    if (merging && current) {
       const merged = transitionGoal(merging, { type: "merge", sha });
       merged.mergedAt = mergedAt;
-      await store.write("goals", goal.id, merged);
+      await store.compareAndSwap<GoalRecord>("goals", goal.id,
+        stored => stored !== null && JSON.stringify(stored) === JSON.stringify(current), merged);
     }
     // The run that carried the reviewed commit is settled even when the Goal was already
     // merged: the crash happened between the merge and the run update.
-    await markRunsMerged(store, runs, reviewedSha, mergedAt);
+    const currentRuns = (await store.list<WorkflowRun>("runs")).filter(run => run.goalId === goal.id);
+    await markRunsMerged(store, currentRuns, reviewedSha, mergedAt);
     return;
   }
   if (effect.kind === "pr") {
@@ -314,6 +416,21 @@ export async function recoverState({ store, deliveries, now }: RecoveryInput): P
       // next normal tick.
       await store.write("locks", lock.goalId, { ...lock, leaseExpiresAt: now() });
     }
+  }
+  for (const goal of await store.list<GoalRecord>("goals")) {
+    if (!goal.workspaceId || !["paused", "canceled", "rejected", "blocked", "failed"].includes(goal.status)) continue;
+    const run = (await store.list<WorkflowRun>("runs"))
+      .filter(item => item.goalId === goal.id && !item.finishedAt)
+      .sort((left, right) => right.attempt - left.attempt)[0];
+    if (!run) continue;
+    const reason = goal.blockedReason ?? `Goal ${goal.status}`;
+    const resumableStop = goal.status === "paused" || goal.status === "blocked" && /permission/i.test(reason);
+    const settled = { ...run, status: goal.status, stopReason: reason };
+    if (!resumableStop) settled.finishedAt = now();
+    else delete settled.finishedAt;
+    await store.compareAndSwap<WorkflowRun>("runs", run.id,
+      current => current?.goalId === goal.id && !current.finishedAt,
+      settled);
   }
   return report;
 }

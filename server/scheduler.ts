@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { GoalRecordSchema, type GoalRecord } from "../shared/model";
+import { GoalRecordSchema, type GoalRecord, type WorkflowRun } from "../shared/model";
 import { transitionGoal } from "./goals/lifecycle";
 import { StateStore } from "./state/store";
 
@@ -61,7 +61,11 @@ type ProjectEntry = { scope: string; paused?: boolean };
  * `merging` is dispatchable for the same reason: a Goal that died between "the merge was
  * decided" and "the merge effect was recorded" has to be noticed and continued.
  */
-const ACTIVE_GOAL_STATUSES = new Set(["approved", "ready", "pr-open", "running", "reviewing", "verifying", "merging"]);
+const ACTIVE_GOAL_STATUSES = new Set(["approved", "ready", "planning", "pr-open", "running", "reviewing", "verifying", "merging"]);
+const isDispatchable = (goal: GoalRecord): boolean =>
+  !goal.archivedAt && !goal.deletedAt
+  && !["paused", "canceled", "rejected", "blocked", "failed", "merged"].includes(goal.status)
+  && (ACTIVE_GOAL_STATUSES.has(goal.status) || Boolean(goal.recoveryRequest));
 
 export class Scheduler {
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -187,7 +191,7 @@ export class Scheduler {
     } catch {
       return { ok: false, goal: stored };
     }
-    if (!ACTIVE_GOAL_STATUSES.has(goal.status)) return { ok: false, goal };
+    if (!isDispatchable(goal) || goal.archivedAt || goal.deletedAt) return { ok: false, goal };
     if (goal.workspaceId !== workspaceId) return { ok: false, goal };
     // The lock has to still be the one this dispatch owns. A recovery that reclaimed it, or a
     // person that released the Goal, means the dispatch is no longer the owner of the Goal.
@@ -226,7 +230,7 @@ export class Scheduler {
   private async settleGoal(goal: GoalRecord, lock: ExecutionLock): Promise<void> {
     const current = await this.store.read<GoalRecord>("goals", goal.id);
     const settled: ExecutionLock = { ...lock, status: "confirmed", leaseExpiresAt: this.now() };
-    if (current && ACTIVE_GOAL_STATUSES.has(current.status)) {
+    if (current && isDispatchable(current) && !current.archivedAt && !current.deletedAt) {
       settled.nextAttemptAt = new Date(Date.parse(this.now()) + this.retryMs).toISOString();
     }
     await this.writeLock(goal.id, settled);
@@ -237,13 +241,35 @@ export class Scheduler {
     // run that no longer exists.
     await this.writeLock(goal.id, { ...lock, status: "failed", leaseExpiresAt: this.now() });
     const current = await this.store.read<GoalRecord>("goals", goal.id);
-    if (!current) return;
-    if (["paused", "canceled", "rejected", "merged", "failed", "blocked"].includes(current.status)) return;
-    try {
-      await this.store.write("goals", goal.id, transitionGoal(current, { type: "fail", reason: String(error) }));
-    } catch {
-      // The Goal reached a terminal state on its own; the lock is released either way.
+    if (current && !["paused", "canceled", "rejected", "merged", "failed", "blocked"].includes(current.status)) {
+      try {
+        const failed = transitionGoal(current, { type: "fail", reason: String(error) });
+        await this.store.compareAndSwap<GoalRecord>("goals", goal.id,
+          stored => stored?.status === current.status && stored.revision === current.revision,
+          failed);
+      } catch {
+        // A concurrent stop owns the Goal state; the lock is released either way.
+      }
     }
+    const runs = (await this.store.list<WorkflowRun>("runs"))
+      .filter(run => run.goalId === goal.id).sort((left, right) => right.attempt - left.attempt);
+    const run = runs[0];
+    const uncertainStop = (error as { code?: string })?.code === "EFFECT_UNKNOWN";
+    if (!run || run.finishedAt && !uncertainStop) return;
+    const settledGoal = await this.store.read<GoalRecord>("goals", goal.id);
+    const stopped = settledGoal && ["paused", "canceled", "rejected", "blocked", "failed"].includes(settledGoal.status);
+    const reason = uncertainStop ? String(error) : stopped ? settledGoal.blockedReason ?? `Goal ${settledGoal.status}` : String(error);
+    const finishedAt = uncertainStop || settledGoal?.status === "paused" || settledGoal?.status === "blocked" && /permission/i.test(settledGoal.blockedReason ?? "")
+      ? undefined
+      : this.now();
+    const settledRun = { ...run, status: stopped ? settledGoal!.status : "failed", stopReason: reason };
+    const knownAgentId = reason.match(/(?:Late )?Agent ([^\s]+)/)?.[1];
+    if (knownAgentId) settledRun.agentIds = [...new Set([...(settledRun.agentIds ?? []), knownAgentId])];
+    if (finishedAt) settledRun.finishedAt = finishedAt;
+    else delete settledRun.finishedAt;
+    await this.store.compareAndSwap("runs", run.id,
+      (stored: WorkflowRun | null) => stored?.goalId === goal.id && (!stored.finishedAt || uncertainStop),
+      settledRun);
   }
 
   /**
@@ -272,7 +298,7 @@ export class Scheduler {
       const activeGoalIds = new Set<string>();
       for (const goal of goals) {
         if (goal.workspaceId) workspaceByGoal.set(goal.id, goal.workspaceId);
-        if (ACTIVE_GOAL_STATUSES.has(goal.status)) activeGoalIds.add(goal.id);
+        if (isDispatchable(goal)) activeGoalIds.add(goal.id);
       }
       const availability = new Map<string, boolean>();
       const executable = new Map<string, boolean>();
@@ -292,7 +318,7 @@ export class Scheduler {
         return result;
       };
       for (const stored of goals) {
-        if (!ACTIVE_GOAL_STATUSES.has(stored.status)) continue;
+        if (!isDispatchable(stored) || stored.archivedAt || stored.deletedAt) continue;
         const goal = GoalRecordSchema.parse(stored);
         const workspaceId = goal.workspaceId;
         // Unmapped Goals (no Workspace owner, or no persisted Workspace config) are skipped

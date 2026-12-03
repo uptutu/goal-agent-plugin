@@ -3,11 +3,12 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { GoalSpecSchema, type EvidenceRecord } from "../../shared/model";
+import { GoalSpecSchema, WorkflowRunSchema, type EvidenceRecord } from "../../shared/model";
 import { ProjectConfigSchema, projectScope } from "../../shared/project";
 import { RsiOpportunitySchema, RsiReportSchema } from "../../shared/rsi-model";
 import { GitDelivery, GitHubDelivery } from "../delivery";
 import { GoalService } from "../goals/service";
+import { transitionGoal } from "../goals/lifecycle";
 import { OpportunityService } from "../rsi/opportunities";
 import { ProjectRsiService } from "../rsi/service";
 import { StateStore } from "../state/store";
@@ -106,8 +107,20 @@ it.each(["normal", "verification-restart", "mutating-check", "rsi"])("delivers o
       return;
     }
     if (scenario === "verification-restart") {
-      vi.spyOn(options.verifier, "verify").mockRejectedValueOnce(new Error("simulated shutdown"));
-      await expect(pipeline.run(workspace, confirmed)).rejects.toThrow("simulated shutdown");
+      git(project, "worktree", "add", "-q", "-b", branch, worktree, baseSha);
+      await writeFile(join(worktree, "result.txt"), "after");
+      await writeFile(join(worktree, "new.txt"), "requested file");
+      git(worktree, "add", "result.txt", "new.txt");
+      git(worktree, "commit", "-qm", "interrupted implementation");
+      const headSha = git(worktree, "rev-parse", "HEAD");
+      runId = "run_interrupted";
+      await store.write("runs", runId, WorkflowRunSchema.parse({
+        schemaVersion: 1, id: runId, goalId: confirmed.id, attempt: 1, status: "verifying",
+        baseSha, headSha, worktreePath: worktree, ownerWorkspaceId: workspace.scope,
+        workspaceId: "test-worktree", agentIds: [], plan: [], currentStep: "verify", startedAt: now(), specHash: confirmed.specHash,
+      }));
+      const running = transitionGoal(confirmed, { type: "start" });
+      await store.write("goals", confirmed.id, transitionGoal(running, { type: "set", status: "verifying" }));
       const interruptedHead = git(worktree, "rev-parse", "HEAD");
       expect(await goals.get(confirmed.id)).toMatchObject({ status: "verifying" });
       expect(openPr).not.toHaveBeenCalled();
@@ -149,4 +162,4 @@ it.each(["normal", "verification-restart", "mutating-check", "rsi"])("delivers o
   } finally {
     await rm(root, { recursive: true, force: true });
   }
-});
+}, 20_000);

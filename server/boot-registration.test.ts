@@ -1,15 +1,17 @@
-import { mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { PaseoApi } from "./paseo-types";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import contribute from "../index.server";
-import { GoalRecordSchema, type GoalRecord } from "../shared/model";
+import { GoalRecordSchema, GoalSpecSchema, type GoalRecord, type WorkflowRun } from "../shared/model";
 import { Scheduler } from "./scheduler";
 import { StateStore } from "./state/store";
 import * as projectMigration from "./projects/migration";
 import * as workspaceMigration from "./state/workspace-migration";
+import { USER_FACING_LANGUAGE_CONTRACT } from "./prompts/user-facing";
+import { PaseoExecutor } from "./execution/paseo";
 
 type Hook = (input: unknown, context: { paseo: PaseoApi }) => Promise<void>;
 
@@ -760,6 +762,146 @@ describe("Workspace-scoped runtime gates", () => {
     workspaceDefaults: { provider: "codex/gpt-5.4", verificationProfile: "default", automationMode: "observe", nightlyTime: "03:00", timezone: "UTC", vetoWindowMinutes: 60, mergeMethod: "squash", rsiCooldownMinutes: 60, rsiPolicy: {} },
   });
 
+  it("wires run authorization into the real executor and rejects a superseded attempt", async () => {
+    const root = await mkdtemp(join(tmpdir(), "boot-run-authorization-"));
+    await mkdir(join(root, "docs"));
+    await Promise.all([
+      writeFile(join(root, "AGENTS.md"), "workflow"),
+      writeFile(join(root, "LESSONS.md"), "lessons"),
+      writeFile(join(root, "docs/code-standards.md"), "standards"),
+    ]);
+    const { handled, hooks, server } = countingHarness({
+      ...hostValues(root),
+      workspaceDefaults: {
+        provider: "codex/gpt-5.4", automationMode: "auto-low-risk", nightlyTime: "03:00",
+        timezone: "UTC", vetoWindowMinutes: 0, mergeMethod: "squash", rsiCooldownMinutes: 60,
+      },
+    });
+    const runGatePaseo = {
+      ...paseo,
+      projects: { list: async () => ({ projects: [{ ...paseoProject, projectRootPath: root }] }) },
+      workspaces: {
+        ...paseo.workspaces,
+        list: async () => ({ entries: [{ ...paseoWorkspace, workspaceDirectory: root, projectRootPath: root }], pageInfo: { nextCursor: null } }),
+        create: vi.fn(async () => ({
+          id: "execution_ws", directory: root,
+          agents: { create: vi.fn(async () => ({ id: "agent", refresh: async () => ({ agent: { status: "idle" } }), archive: vi.fn() })) },
+        })),
+      },
+    } as unknown as PaseoApi;
+    const dispose = contribute(server);
+    let store: StateStore | undefined;
+    let authorize: ((goalId: string, runId: string) => Promise<void>) | undefined;
+    let checkedSuperseded!: () => void;
+    const supersededChecked = new Promise<void>(resolve => { checkedSuperseded = resolve; });
+    const resume = vi.spyOn(PaseoExecutor.prototype, "resumeRun").mockImplementation(async function (this: PaseoExecutor, goal, run) {
+      authorize = (this as unknown as {
+        options: { assertMayContinue?: (goalId: string, runId: string) => Promise<void> };
+      }).options.assertMayContinue;
+      if (!authorize || !store) throw new Error("The runtime did not wire run authorization");
+      await authorize(goal.id, run.id);
+      await store.write("runs", "newer_attempt", {
+        ...run, id: "newer_attempt", attempt: run.attempt + 1, status: "running", finishedAt: undefined,
+      });
+      await expect(authorize(goal.id, run.id)).rejects.toMatchObject({ code: "GOAL_CHANGED" });
+      checkedSuperseded();
+      return { status: "error", workspaceId: run.workspaceId ?? "execution_ws", agentId: "agent", error: "superseded" };
+    });
+    try {
+      const select = handled.get("goal-agent.project.select") as (input: { workspaceId: string }, context: { paseo: PaseoApi }) => Promise<unknown>;
+      await select({ workspaceId: "project:v1:proj_1" }, { paseo: runGatePaseo });
+      store = new StateStore(root);
+      const goal = GoalRecordSchema.parse({
+        schemaVersion: 2, id: "goal_run_gate", workspaceId: "project:v1:proj_1", status: "running",
+        rawInput: "Continue", specHash: "spec_run_gate",
+        spec: GoalSpecSchema.parse({
+          title: "Continue", problem: "Interrupted", desiredOutcome: "Finish", nonGoals: [], users: [],
+          constraints: [], acceptanceCriteria: [{ id: "ac1", description: "Finish", kind: "objective_gate" }],
+          allowedPaths: [], forbiddenPaths: [], requiredEvidence: [], manualApprovalTriggers: [],
+        }),
+        createdAt: "2026-12-03T00:00:00.000Z",
+      });
+      await store.write("goals", goal.id, goal);
+      await store.write("runs", "current_attempt", {
+        schemaVersion: 1, id: "current_attempt", goalId: goal.id, attempt: 1, status: "running",
+        currentStep: "implement", startedAt: "2026-12-03T00:00:00.000Z",
+        specHash: goal.specHash, ownerWorkspaceId: goal.workspaceId, agentIds: [], plan: [],
+      } satisfies WorkflowRun);
+      const settingsRead = handled.get("goal-agent.settings.read") as (input: Record<string, never>, context: { paseo: PaseoApi }) => Promise<{ revision: string }>;
+      const settingsSave = handled.get("goal-agent.settings.save") as (input: { revision: string; values: Record<string, unknown> }, context: { paseo: PaseoApi }) => Promise<unknown>;
+      const settings = await settingsRead({}, { paseo: runGatePaseo });
+      await settingsSave({
+        revision: settings.revision,
+        values: {
+          stateDir: root,
+          defaultBranch: "main",
+          workspaceDefaults: {
+            provider: "codex/gpt-5.4", verificationProfile: "default", automationMode: "auto-low-risk",
+            nightlyTime: "03:00", timezone: "UTC", vetoWindowMinutes: 0, mergeMethod: "squash",
+            rsiCooldownMinutes: 60, rsiPolicy: {},
+          },
+        },
+      }, { paseo: runGatePaseo });
+      await vi.waitFor(() => expect(resume).toHaveBeenCalledOnce(), { timeout: 1_000 });
+      await supersededChecked;
+    } finally {
+      resume.mockRestore();
+      await dispose();
+    }
+  }, 10_000);
+
+  it("rejects retry-delivery through the actual RPC when required acceptance evidence is missing", async () => {
+    const root = await mkdtemp(join(tmpdir(), "boot-recovery-evidence-"));
+    const { handled, hooks, server } = countingHarness(hostValues(root));
+    contribute(server);
+    await hooks[0]({}, { paseo: {
+      ...paseo,
+      projects: { ...paseo.projects, list: async () => ({ projects: [{ ...paseoProject, projectRootPath: root }] }) },
+    } as unknown as PaseoApi });
+    const scope = "project:v1:proj_1";
+    const select = handled.get("goal-agent.project.select") as (input: { workspaceId: string }) => Promise<{ revision: string }>;
+    const selection = await select({ workspaceId: scope });
+    const save = handled.get("goal-agent.project-settings.save") as (input: { workspaceId: string; revision: string; values: Record<string, unknown> }) => Promise<unknown>;
+    await save({ workspaceId: scope, revision: selection.revision, values: { automationMode: "propose" } });
+
+    const store = new StateStore(root);
+    const spec = GoalSpecSchema.parse({
+      title: "Export", problem: "Missing export", desiredOutcome: "CSV",
+      nonGoals: [], users: [], constraints: [], allowedPaths: [], forbiddenPaths: [],
+      requiredEvidence: ["test"], manualApprovalTriggers: [],
+      acceptanceCriteria: [{
+        id: "ac1", description: "Tests pass", kind: "objective_gate", command: ["npm", "test"],
+      }],
+    });
+    const goal = GoalRecordSchema.parse({
+      schemaVersion: 2, id: "goal_recovery_evidence", workspaceId: scope, status: "failed",
+      rawInput: "Export", spec, specHash: "current-spec", createdAt: "2026-12-03T00:00:00.000Z",
+    });
+    const headSha = "a".repeat(40);
+    await store.write("goals", goal.id, goal);
+    await store.write("runs", "source", {
+      schemaVersion: 1, id: "source", goalId: goal.id, attempt: 1, status: "failed", currentStep: "pr",
+      startedAt: "2026-12-03T00:00:00.000Z", finishedAt: "2026-12-03T00:05:00.000Z",
+      specHash: goal.specHash, headSha, baseSha: "b".repeat(40), worktreePath: root,
+      verificationEvidenceIds: ["review"],
+    });
+    await store.write("effects", "push", {
+      schemaVersion: 1, id: "push", goalId: goal.id, kind: "push", status: "confirmed", sha: headSha,
+    });
+    await store.write("evidence", "review", {
+      schemaVersion: 1, id: "review", goalId: goal.id, runId: "source", kind: "review", label: "Independent review",
+      status: "passed", summary: "review passed", observedSha: headSha, required: true, createdAt: "2026-12-03T00:05:00.000Z",
+    });
+    const recover = handled.get("goal-agent.goal.recover") as (input: {
+      workspaceId: string; goalId: string; action: "retry-delivery"; requestId: string; sourceRunId: string;
+    }) => Promise<unknown>;
+
+    await expect(recover({
+      workspaceId: scope, goalId: goal.id, action: "retry-delivery", requestId: "missing_acceptance", sourceRunId: "source",
+    })).rejects.toMatchObject({ code: "INVALID_TRANSITION" });
+    expect(await store.read<GoalRecord>("goals", goal.id)).not.toHaveProperty("recoveryRequest");
+  });
+
   it("rejects goal.create for a paused workspace", async () => {
     const root = await mkdtemp(join(tmpdir(), "boot-ws-"));
     const { handled, hooks, server } = countingHarness(hostValues(root));
@@ -891,7 +1033,7 @@ describe("Workspace-scoped runtime gates", () => {
       status: "clarifying",
       clarificationPhase: "understanding",
       questionnaireAnswers: [{ questionId: "q1", selectedOptionIds: ["json"] }],
-      revision: 1,
+      revision: 2,
     });
     expect(result.provider).toBe(requestedProvider === "automatic" ? undefined : requestedProvider);
     expect(result.blockedReason).toBeUndefined();
@@ -900,7 +1042,7 @@ describe("Workspace-scoped runtime gates", () => {
       status: "awaiting-confirmation",
       clarificationPhase: "ready",
       questionnaireAnswers: [{ questionId: "q1", selectedOptionIds: ["json"] }],
-      revision: 1,
+      revision: 3,
     }));
     expect(createAgent).toHaveBeenCalledOnce();
     expect(createAgent).toHaveBeenCalledWith(expect.objectContaining({ config: expect.objectContaining({ provider: "custom/model/4" }) }));
@@ -932,6 +1074,110 @@ describe("Workspace-scoped runtime gates", () => {
     const save = handled.get("goal-agent.project-settings.save") as (input: { workspaceId: string; revision: string; values: Record<string, unknown> }) => Promise<unknown>;
     await save({ workspaceId: goal.workspaceId!, revision: selection.revision, values: { automationMode: "propose", paused: true } });
     await expect(retry({ workspaceId: goal.workspaceId!, goalId: goal.id, provider: "codex/gpt-5.4" })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+  });
+
+  it("legacy resume RPC cannot bypass recovery run bindings", async () => {
+    const root = await mkdtemp(join(tmpdir(), "boot-legacy-resume-binding-"));
+    const { handled, hooks, server } = countingHarness(hostValues(root));
+    contribute(server);
+    await hooks[0]({}, { paseo });
+    await (handled.get("goal-agent.project.select") as (input: { workspaceId: string }) => Promise<unknown>)({
+      workspaceId: "project:v1:proj_1",
+    });
+
+    const store = new StateStore(root);
+    const goal = GoalRecordSchema.parse({
+      schemaVersion: 2,
+      id: "goal_legacy_resume",
+      workspaceId: "project:v1:proj_1",
+      status: "paused",
+      resumeStatus: "running",
+      rawInput: "Continue only through recovery",
+      specHash: "current-spec",
+      createdAt: "2026-12-03T00:00:00.000Z",
+    });
+    await store.write("goals", goal.id, goal);
+    await store.write("runs", "old-run", {
+      id: "old-run",
+      goalId: goal.id,
+      attempt: 1,
+      status: "failed",
+      specHash: "stale-spec",
+      currentStep: "implement",
+      startedAt: "2026-12-03T00:00:00.000Z",
+      finishedAt: "2026-12-03T00:01:00.000Z",
+    });
+
+    const action = handled.get("goal-agent.goal.action") as (input: {
+      workspaceId: string;
+      goalId: string;
+      action: "resume";
+    }) => Promise<GoalRecord>;
+    await expect(action({ workspaceId: goal.workspaceId!, goalId: goal.id, action: "resume" }))
+      .rejects.toMatchObject({ code: "INVALID_TRANSITION" });
+    expect(await store.read<GoalRecord>("goals", goal.id)).toMatchObject({ status: "paused", resumeStatus: "running" });
+  });
+
+  it("risk approval records a decision without bypassing recovery bindings", async () => {
+    const root = await mkdtemp(join(tmpdir(), "boot-risk-approval-"));
+    const { handled, hooks, server } = countingHarness(hostValues(root));
+    contribute(server);
+    await hooks[0]({}, { paseo });
+    await (handled.get("goal-agent.project.select") as (input: { workspaceId: string }) => Promise<unknown>)({
+      workspaceId: "project:v1:proj_1",
+    });
+
+    const store = new StateStore(root);
+    const goal = GoalRecordSchema.parse({
+      schemaVersion: 2,
+      id: "goal_risk_binding",
+      workspaceId: "project:v1:proj_1",
+      status: "blocked",
+      resumeStatus: "running",
+      rawInput: "Continue only with the confirmed specification",
+      specHash: "current-spec",
+      createdAt: "2026-12-03T00:00:00.000Z",
+    });
+    const lock = {
+      executionId: "old-run",
+      goalId: goal.id,
+      step: "run",
+      leaseExpiresAt: "2099-01-01T00:00:00.000Z",
+      status: "confirmed",
+    };
+    await store.write("goals", goal.id, goal);
+    await store.write("runs", "old-run", {
+      id: "old-run",
+      goalId: goal.id,
+      attempt: 1,
+      status: "failed",
+      specHash: "stale-spec",
+      currentStep: "implement",
+      startedAt: "2026-12-03T00:00:00.000Z",
+      finishedAt: "2026-12-03T00:01:00.000Z",
+    });
+    await store.write("locks", goal.id, lock);
+
+    const approveRisk = handled.get("goal-agent.goal.approve-risk") as (input: {
+      workspaceId: string;
+      goalId: string;
+      decision: "approve" | "reject";
+      reason: string;
+    }) => Promise<GoalRecord>;
+    const approved = await approveRisk({
+      workspaceId: goal.workspaceId!,
+      goalId: goal.id,
+      decision: "approve",
+      reason: "Reviewed risk",
+    });
+
+    expect(approved).toMatchObject({
+      status: "blocked",
+      resumeStatus: "running",
+      riskApproval: { decision: "approve", reason: "Reviewed risk" },
+    });
+    expect(await store.read("locks", goal.id)).toEqual(lock);
+    expect(await store.read<GoalRecord>("goals", goal.id)).toMatchObject({ status: "blocked" });
   });
 
   it("rejects approving an RSI opportunity on a paused workspace", async () => {
@@ -978,7 +1224,7 @@ describe("Workspace-scoped runtime gates", () => {
       }],
     };
     const answers = [{ questionId: "q1", selectedOptionIds: ["small"], customResponse: "", skipped: false }];
-    const cases: Array<{ name: string; goal: GoalRecord; invoke: (handled: ReturnType<typeof countingHarness>["handled"]) => Promise<unknown> }> = [
+    const cases: Array<{ name: string; goal: GoalRecord; invoke: (handled: ReturnType<typeof countingHarness>["handled"]) => Promise<unknown>; resolves?: boolean }> = [
       {
         name: "answer",
         goal: GoalRecordSchema.parse({ schemaVersion: 2, id: "goal_answer", workspaceId: "project:v1:proj_1", status: "clarifying", rawInput: "Clarify", createdAt: "2026-12-01T00:00:00.000Z", clarificationPhase: "answering" }),
@@ -993,6 +1239,7 @@ describe("Workspace-scoped runtime gates", () => {
         name: "risk approval",
         goal: GoalRecordSchema.parse({ schemaVersion: 2, id: "goal_risk", workspaceId: "project:v1:proj_1", status: "blocked", resumeStatus: "clarifying", rawInput: "Clarify", createdAt: "2026-12-01T00:00:00.000Z", questionnaire, questionnaireAnswers: answers, clarificationPhase: "answering" }),
         invoke: (handled) => (handled.get("goal-agent.goal.approve-risk") as (input: unknown) => Promise<unknown>)({ workspaceId: "project:v1:proj_1", goalId: "goal_risk", decision: "approve", reason: "Reviewed" }),
+        resolves: true,
       },
     ];
 
@@ -1016,7 +1263,14 @@ describe("Workspace-scoped runtime gates", () => {
       await wsSave({ workspaceId: "project:v1:proj_1", revision: selection.revision, values: { paused: true } });
       await new StateStore(root).write("goals", testCase.goal.id, testCase.goal);
 
-      await expect(testCase.invoke(handled), testCase.name).rejects.toMatchObject({ code: "INVALID_INPUT" });
+      if (testCase.resolves) {
+        await expect(testCase.invoke(handled), testCase.name).resolves.toMatchObject({
+          status: "blocked",
+          riskApproval: { decision: "approve", reason: "Reviewed" },
+        });
+      } else {
+        await expect(testCase.invoke(handled), testCase.name).rejects.toMatchObject({ code: "INVALID_INPUT" });
+      }
       expect(createAgent, `${testCase.name} must not create an Agent`).not.toHaveBeenCalled();
     }
   });
@@ -1062,6 +1316,7 @@ describe("Workspace-scoped runtime gates", () => {
 
     if (mode === "read-only") {
       expect(createAgent).toHaveBeenCalledWith(expect.objectContaining({ config: { provider: "codex/gpt-5.4", modeId: "read-only" } }));
+      expect(createAgent).toHaveBeenCalledWith(expect.objectContaining({ prompt: expect.stringContaining(USER_FACING_LANGUAGE_CONTRACT) }));
     } else {
       expect(createAgent).not.toHaveBeenCalled();
     }

@@ -45,8 +45,13 @@ export function transitionGoal(goal: GoalRecord, event: GoalEvent): GoalRecord {
     return next;
   }
   if (event.type === "reject" || event.type === "cancel") {
+    if (goal.status === "canceled" || goal.status === "rejected") return goal;
     if (goal.status === "merged") throw new DomainError("INVALID_TRANSITION", "Merged goals cannot be changed");
     next.status = event.type === "reject" ? "rejected" : "canceled";
+    const stoppedWithoutRecoverableStage = ["blocked", "failed", "paused"].includes(goal.status);
+    const resumeStatus = stoppedWithoutRecoverableStage ? goal.resumeStatus : goal.status;
+    if (resumeStatus) next.resumeStatus = resumeStatus;
+    else delete next.resumeStatus;
     return next;
   }
   if (event.type === "merge") {

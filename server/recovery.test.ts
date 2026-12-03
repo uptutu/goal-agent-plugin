@@ -3,9 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { StateStore } from "./state/store";
-import { recoverState } from "./recovery";
+import { reconcileGoalEffects, recoverState } from "./recovery";
+import { DomainError } from "./errors";
 import { workspaceStateKey } from "./workspaces/key";
-import type { Effect } from "../shared/model";
+import type { Effect, GoalRecord, WorkflowRun } from "../shared/model";
 
 function effect(status: Effect["status"], kind: Effect["kind"]): Effect {
   return { schemaVersion: 1, id: "effect_1", goalId: "goal_1", kind, status, branch: "goal/goal_1", prNumber: 42 };
@@ -26,6 +27,124 @@ function githubMock(overrides: Record<string, unknown> = {}) {
 const staticDeliveries = (git: unknown, github: unknown) => (async () => ({ git, github })) as never;
 
 describe("recovery", () => {
+  it("does not reopen a PR effect when inspecting its known number returns UNKNOWN", async () => {
+    const store = new StateStore(await mkdtemp(join(tmpdir(), "recovery-")));
+    await store.write("goals", "goal_1", workspaceGoal({ status: "failed" }));
+    await store.write("effects", "effect_1", { ...effect("pending", "pr"), sha: "a".repeat(40) });
+    await store.write("runs", "run_1", run({ headSha: "a".repeat(40) }));
+    const github = githubMock({
+      inspectPr: vi.fn().mockResolvedValue({ exists: false, state: "UNKNOWN" }),
+    });
+
+    const result = await reconcileGoalEffects({
+      store, goalId: "goal_1", deliveries: staticDeliveries({}, github), now: () => "2026-12-03T10:00:00.000Z",
+    });
+
+    expect(result.verifiedAbsent).toEqual([]);
+    expect(result.blocked).toEqual([expect.objectContaining({ effectId: "effect_1" })]);
+    expect(await store.read("effects", "effect_1")).toMatchObject({ status: "unknown" });
+  });
+
+  it("keeps a push effect unknown when remote access reports repository not found", async () => {
+    const store = new StateStore(await mkdtemp(join(tmpdir(), "recovery-")));
+    await store.write("goals", "goal_1", workspaceGoal({ status: "failed" }));
+    await store.write("effects", "effect_1", effect("pending", "push"));
+    await store.write("runs", "run_1", run({ headSha: "a".repeat(40) }));
+    const git = {
+      remoteHead: vi.fn().mockRejectedValue(new DomainError("VERIFICATION_FAILED", "Repository not found")),
+    };
+
+    const result = await reconcileGoalEffects({
+      store, goalId: "goal_1", deliveries: staticDeliveries(git, {}), now: () => "2026-12-03T10:00:00.000Z",
+    });
+
+    expect(result.verifiedAbsent).toEqual([]);
+    expect(result.blocked).toEqual([expect.objectContaining({ effectId: "effect_1", reason: expect.stringContaining("Repository not found") })]);
+    expect(await store.read("effects", "effect_1")).toMatchObject({ status: "unknown" });
+  });
+
+  it("marks a push absent only when ls-remote successfully reports no branch", async () => {
+    const store = new StateStore(await mkdtemp(join(tmpdir(), "recovery-")));
+    await store.write("goals", "goal_1", workspaceGoal({ status: "failed" }));
+    await store.write("effects", "effect_1", effect("pending", "push"));
+    await store.write("runs", "run_1", run({ headSha: "a".repeat(40) }));
+    const git = {
+      remoteHead: vi.fn().mockRejectedValue(new DomainError("EFFECT_UNKNOWN", "Remote branch not found: goal/goal_1")),
+    };
+
+    const result = await reconcileGoalEffects({
+      store, goalId: "goal_1", deliveries: staticDeliveries(git, {}), now: () => "2026-12-03T10:00:00.000Z",
+    });
+
+    expect(result.verifiedAbsent).toEqual(["effect_1"]);
+    expect(result.blocked).toEqual([]);
+    expect(await store.read("effects", "effect_1")).toMatchObject({
+      status: "failed", reconciliation: { result: "verified-absent" },
+    });
+  });
+
+  it("preserves a concurrent pause when explicit reconciliation confirms a merge", async () => {
+    const store = new StateStore(await mkdtemp(join(tmpdir(), "recovery-")));
+    const goal = workspaceGoal({ status: "merging" });
+    await store.write("goals", "goal_1", goal);
+    await store.write("effects", "effect_1", effect("unknown", "merge"));
+    await store.write("runs", "run_1", run({ headSha: "a".repeat(40) }));
+    let finishInspection!: () => void;
+    let inspectionStarted!: () => void;
+    const started = new Promise<void>(resolve => { inspectionStarted = resolve; });
+    const release = new Promise<void>(resolve => { finishInspection = resolve; });
+    const github = githubMock({
+      inspectPr: vi.fn(async () => {
+        inspectionStarted();
+        await release;
+        return { exists: true, state: "MERGED", headSha: "a".repeat(40), mergedSha: "b".repeat(40) };
+      }),
+    });
+    const reconciliation = reconcileGoalEffects({
+      store, goalId: goal.id, deliveries: staticDeliveries({}, github), now: () => "2026-12-03T10:00:00.000Z",
+    });
+    await started;
+    await store.write("goals", goal.id, { ...goal, status: "paused", pausedAt: "2026-12-03T10:00:00.000Z" });
+    finishInspection();
+
+    const result = await reconciliation;
+
+    expect(result.confirmed).toEqual(["effect_1"]);
+    expect(await store.read<GoalRecord>("goals", goal.id)).toMatchObject({ status: "paused" });
+    expect(await store.read("effects", "effect_1")).toMatchObject({ status: "confirmed", sha: "b".repeat(40) });
+  });
+
+  it("does not overwrite a new canonical effect when stale remote reconciliation finishes", async () => {
+    const store = new StateStore(await mkdtemp(join(tmpdir(), "recovery-")));
+    await store.write("goals", "goal_1", workspaceGoal({ status: "failed" }));
+    await store.write("effects", "effect_1", { ...effect("pending", "push"), runId: "run_1", sha: "a".repeat(40) });
+    await store.write("runs", "run_1", run({ headSha: "a".repeat(40) }));
+    let finishRemoteRead!: () => void;
+    let remoteReadStarted!: () => void;
+    const started = new Promise<void>(resolve => { remoteReadStarted = resolve; });
+    const release = new Promise<void>(resolve => { finishRemoteRead = resolve; });
+    const git = {
+      remoteHead: vi.fn(async () => {
+        remoteReadStarted();
+        await release;
+        return "a".repeat(40);
+      }),
+    };
+    const reconciliation = reconcileGoalEffects({
+      store, goalId: "goal_1", deliveries: staticDeliveries(git, {}), now: () => "2026-12-03T10:00:00.000Z",
+    });
+    await started;
+    const replacement = { ...effect("pending", "push"), runId: "run_2", sha: "c".repeat(40) };
+    await store.write("effects", "effect_1", replacement);
+    finishRemoteRead();
+
+    const result = await reconciliation;
+
+    expect(result.confirmed).toEqual([]);
+    expect(result.blocked).toEqual([expect.objectContaining({ reason: expect.stringContaining("GOAL_CHANGED") })]);
+    expect(await store.read("effects", "effect_1")).toEqual(replacement);
+  });
+
   it("confirms a push that succeeded before a crash", async () => {
     const store = new StateStore(await mkdtemp(join(tmpdir(), "recovery-")));
     await store.write("goals", "goal_1", workspaceGoal({ status: "running" }));
@@ -126,6 +245,17 @@ describe("recovery", () => {
     await store.write("runs", "run_1", run({ attempt: 1, id: "run_1", headSha: "a".repeat(40) }));
     await store.write("runs", "run_2", run({ attempt: 2, id: "run_2", headSha: "c".repeat(40) }));
     const github = githubMock({ inspectPr: vi.fn().mockResolvedValue({ exists: true, state: "MERGED", headSha: "c".repeat(40), mergedSha: "b".repeat(40) }) });
+    await recoverState({ store, deliveries: staticDeliveries({}, github), now: () => "2026-12-01T00:00:00.000Z" });
+    expect(await store.read("runs", "run_2")).toMatchObject({ status: "merged" });
+    expect(await store.read("runs", "run_1")).toMatchObject({ status: "verifying" });
+  });
+  it("settles only the newest attempt when retries share the reviewed commit", async () => {
+    const store = new StateStore(await mkdtemp(join(tmpdir(), "recovery-")));
+    await store.write("goals", "goal_1", workspaceGoal({ status: "merging" }));
+    await store.write("effects", "effect_1", effect("unknown", "merge"));
+    await store.write("runs", "run_1", run({ attempt: 1, id: "run_1", headSha: "a".repeat(40) }));
+    await store.write("runs", "run_2", run({ attempt: 2, id: "run_2", headSha: "a".repeat(40) }));
+    const github = githubMock({ inspectPr: vi.fn().mockResolvedValue({ exists: true, state: "MERGED", headSha: "a".repeat(40), mergedSha: "b".repeat(40) }) });
     await recoverState({ store, deliveries: staticDeliveries({}, github), now: () => "2026-12-01T00:00:00.000Z" });
     expect(await store.read("runs", "run_2")).toMatchObject({ status: "merged" });
     expect(await store.read("runs", "run_1")).toMatchObject({ status: "verifying" });
@@ -331,6 +461,18 @@ describe("recovery", () => {
     expect(report.recoveredLeases).toBe(1);
     expect(await store.read("locks", "goal_1")).toMatchObject({ status: "unknown", leaseExpiresAt: "2026-12-01T01:00:00.000Z" });
     expect(await store.list("events")).toContainEqual(expect.objectContaining({ action: "recovery.execution.interrupted", goalId: "goal_1" }));
+  });
+
+  it("settles an unfinished run when recovery finds its Goal already stopped", async () => {
+    const store = new StateStore(await mkdtemp(join(tmpdir(), "recovery-")));
+    await store.write("goals", "goal_1", workspaceGoal({ status: "canceled" }));
+    await store.write("runs", "run_1", {
+      schemaVersion: 1, id: "run_1", goalId: "goal_1", attempt: 1,
+      status: "running", agentIds: [], plan: [], currentStep: "implement", startedAt: "2026-12-01T00:00:00.000Z",
+    });
+    await recoverState({ store, deliveries: staticDeliveries({}, {}), now: () => "2026-12-01T01:00:00.000Z" });
+    expect(await store.read<WorkflowRun>("runs", "run_1"))
+      .toMatchObject({ status: "canceled", stopReason: "Goal canceled", finishedAt: "2026-12-01T01:00:00.000Z" });
   });
 
   it("never lets a settled Goal hold its Project with an hour-long lease", async () => {

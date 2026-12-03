@@ -1,5 +1,6 @@
 import { en } from "./locales/console";
 import type { Translate } from "./messages";
+import { goalBucket } from "../shared/goal-organization";
 
 export { isWaitingForPerson } from "../shared/sidebar";
 
@@ -40,7 +41,7 @@ const statusMeta: Record<string, Omit<GoalStatusMeta, "label"> & { label: Status
 export const goalStages = ["clarify", "spec", "execute", "verify", "review", "merge"] as const;
 
 export function getGoalStatusMeta(status: string, t?: Translate): GoalStatusMeta {
-  if (!Object.hasOwn(statusMeta, status)) return { label: status.replaceAll("-", " "), tone: "neutral", stage: 0 };
+  if (!Object.hasOwn(statusMeta, status)) return { label: t ? t("goals.statusUnknown") : "Unknown status", tone: "neutral", stage: 0 };
   const meta = statusMeta[status];
   return { ...meta, label: t ? t(`status.${meta.label}`) : en.status[meta.label] };
 }
@@ -50,11 +51,17 @@ export function goalStatusLabel(status: string, t: Translate): string {
 }
 
 export function executionStepLabel(step: string, t: Translate): string {
-  return Object.hasOwn(en.executionStep, step) ? t(`executionStep.${step as keyof typeof en.executionStep}`) : step;
+  return Object.hasOwn(en.executionStep, step) ? t(`executionStep.${step as keyof typeof en.executionStep}`) : t("goals.executionStageUnknown");
 }
 
 export function getGoalProgress(status: string): number {
+  if (["paused", "canceled", "failed", "blocked", "verification-failed", "review-failed"].includes(status)) return 0;
   return getGoalStatusMeta(status).stage / goalStages.length;
+}
+
+export function cancellationDisplayState(status: string, latestRun: { finishedAt: string | null } | null): "stopping" | "stopped" | null {
+  if (status !== "canceled") return null;
+  return latestRun && !latestRun.finishedAt ? "stopping" : "stopped";
 }
 
 export function canConfirm(goal: { status: string }): boolean {
@@ -67,9 +74,10 @@ export function formatEvidenceStatus(status: string, t?: Translate): string {
   return t ? t(`status.${key}`) : en.status[key];
 }
 
-export function selectCurrentGoal<T extends { id: string; status: string; createdAt: string | null }>(goals: T[]): T | null {
-  const active = goals.filter((goal) => ["running", "verifying", "reviewing", "pr-open", "merging"].includes(goal.status));
-  const waiting = goals.filter((goal) => ["awaiting-confirmation", "blocked", "failed"].includes(goal.status));
-  const pool = active.length > 0 ? active : waiting.length > 0 ? waiting : goals;
+export function selectCurrentGoal<T extends { id: string; status: string; createdAt: string | null; archivedAt?: string | null; deletedAt?: string | null }>(goals: T[]): T | null {
+  const current = goals.filter((goal) => goalBucket(goal) === "current");
+  const active = current.filter((goal) => ["running", "verifying", "reviewing", "pr-open", "merging"].includes(goal.status));
+  const waiting = current.filter((goal) => ["awaiting-confirmation", "blocked", "failed"].includes(goal.status));
+  const pool = active.length > 0 ? active : waiting.length > 0 ? waiting : current;
   return [...pool].sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""))[0] ?? null;
 }

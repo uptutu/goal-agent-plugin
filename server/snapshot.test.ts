@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { readSnapshot } from "./snapshot";
 import { ProjectSummarySchema, projectScope } from "../shared/project";
+import { recoveryActions } from "../shared/goal-recovery";
+import { goalSnapshotRpc } from "../shared/snapshot";
 
 const SCOPE_A = projectScope("proj_a");
 const SCOPE_B = projectScope("proj_b");
@@ -26,10 +28,10 @@ async function dualReadState(): Promise<{ root: string; globalRoot: string }> {
   await mkdir(join(root, "goal-runs", "run_b"), { recursive: true });
   await mkdir(join(globalRoot, "memories"));
 
-  await writeFile(join(root, "goals", "g_a.json"), JSON.stringify({ id: "g_a", status: "merged", workspaceId: SCOPE_A, mergedSha: "abc123", rawInput: "Alpha goal", provider: "custom/model/4" }));
+  await writeFile(join(root, "goals", "g_a.json"), JSON.stringify({ id: "g_a", status: "merged", workspaceId: SCOPE_A, mergedSha: "abc123", rawInput: "Alpha goal", provider: "custom/model/4", archivedAt: "2026-12-03T00:00:00.000Z", resumeStatus: "merging" }));
   await writeFile(join(root, "goals", "g_b.json"), JSON.stringify({ id: "g_b", status: "running", workspaceId: SCOPE_B, rawInput: "Beta goal" }));
 
-  await writeFile(join(root, "runs", "r_a.json"), JSON.stringify({ id: "r_a", goalId: "g_a", attempt: 1, status: "failed", currentStep: "verify", startedAt: "2026-12-01T00:00:00.000Z" }));
+  await writeFile(join(root, "runs", "r_a.json"), JSON.stringify({ id: "r_a", goalId: "g_a", attempt: 1, status: "failed", currentStep: "verify", startedAt: "2026-12-01T00:00:00.000Z", finishedAt: "2026-12-03T00:05:00.000Z", stopReason: "verification failed", headSha: "a".repeat(40), baseSha: "b".repeat(40), worktreePath: "/repo/.worktrees/r_a", verificationEvidenceIds: ["e_a"] }));
   await writeFile(join(root, "runs", "r_b.json"), JSON.stringify({ id: "r_b", goalId: "g_b", attempt: 1, status: "verification-failed", currentStep: "verify", startedAt: "2026-12-01T00:00:00.000Z" }));
 
   await writeFile(join(root, "evidence", "e_a.json"), JSON.stringify({ id: "e_a", goalId: "g_a", runId: "r_a", kind: "review", label: "tests", status: "not_run", summary: "not run" }));
@@ -71,6 +73,7 @@ describe("workspace-scoped snapshot", () => {
     const snapshot = readSnapshot({ stateDir: root, workspaceId: SCOPE_A });
     expect(snapshot.goals).toHaveLength(1);
     expect(snapshot.goals[0]?.provider).toBe("custom/model/4");
+    expect(snapshot.goals[0]).toMatchObject({ archivedAt: "2026-12-03T00:00:00.000Z", deletedAt: null, resumeStatus: "merging" });
     const goals = snapshot.goals.every((goal) => goal.workspaceId === SCOPE_A);
     expect(goals).toBe(true);
     expect(snapshot.rsiReports).toHaveLength(1);
@@ -97,12 +100,135 @@ describe("workspace-scoped snapshot", () => {
     const { root } = await dualReadState();
     const snapshot = readSnapshot({ stateDir: root, workspaceId: SCOPE_A });
     expect(snapshot.executions.map((run) => run.id)).toEqual(["r_a"]);
+    expect(snapshot.executions[0]).toMatchObject({ finishedAt: "2026-12-03T00:05:00.000Z", stopReason: "verification failed" });
+    expect(snapshot.executions[0]?.recoveryDeliveryAvailable).toBe(false);
     expect(snapshot.evidence.map((item) => item.id)).toEqual(["e_a"]);
     expect(snapshot.runs.map((run) => run.goalId)).toEqual(["g_a"]);
     const other = readSnapshot({ stateDir: root, workspaceId: SCOPE_B });
     expect(other.executions.map((run) => run.id)).toEqual(["r_b"]);
     expect(other.evidence.map((item) => item.id)).toEqual(["e_b"]);
     expect(other.runs.map((run) => run.goalId)).toEqual(["g_b"]);
+  });
+
+  it("preserves execution specHash through snapshot RPC parsing for recovery decisions", async () => {
+    const root = await mkdtemp(join(tmpdir(), "snapshot-recovery-rpc-"));
+    await mkdir(join(root, "goals"));
+    await mkdir(join(root, "runs"));
+    await mkdir(join(root, "evidence"));
+    const specHash = "confirmed-spec-hash";
+    await writeFile(join(root, "goals", "g_a.json"), JSON.stringify({
+      id: "g_a", status: "failed", workspaceId: SCOPE_A, rawInput: "Alpha goal", specHash,
+    }));
+    await writeFile(join(root, "runs", "r_a.json"), JSON.stringify({
+      id: "r_a", goalId: "g_a", attempt: 1, status: "failed", currentStep: "implement",
+      startedAt: "2026-12-03T00:00:00.000Z", finishedAt: "2026-12-03T00:05:00.000Z",
+      headSha: "a".repeat(40), specHash,
+    }));
+
+    const parsed = goalSnapshotRpc.output.parse(readSnapshot({ stateDir: root, workspaceId: SCOPE_A }));
+    const goal = parsed.goals.find((item) => item.id === "g_a")!;
+    const execution = parsed.executions.find((item) => item.id === "r_a")!;
+
+    expect(execution.specHash).toBe(specHash);
+    expect(recoveryActions(goal, execution)).toContainEqual(expect.objectContaining({
+      action: "retry-implementation",
+      available: true,
+    }));
+  });
+
+  it("offers delivery verification for a reviewed push with a pending PR effect", async () => {
+    const { root } = await dualReadState();
+    await mkdir(join(root, "effects"));
+    await writeFile(join(root, "goals", "g_a.json"), JSON.stringify({
+      id: "g_a", status: "failed", workspaceId: SCOPE_A, rawInput: "Alpha goal",
+      spec: {
+        acceptanceCriteria: [{
+          id: "ac1", description: "Tests pass", kind: "objective_gate", command: ["npm", "test"],
+          expectedExitCode: 0, requiredArtifacts: [], appliesToPaths: [], required: true,
+        }],
+      },
+    }));
+    await writeFile(join(root, "runs", "r_a.json"), JSON.stringify({
+      id: "r_a", goalId: "g_a", attempt: 1, status: "failed", currentStep: "review",
+      startedAt: "2026-12-03T00:00:00.000Z", finishedAt: "2026-12-03T00:05:00.000Z",
+      stopReason: "verification failed", headSha: "a".repeat(40), baseSha: "b".repeat(40),
+      worktreePath: "/repo/.worktrees/r_a", verificationEvidenceIds: ["e_a", "e_review", "e_optional", "e_test"],
+    }));
+    await writeFile(join(root, "evidence", "e_a.json"), JSON.stringify({
+      id: "e_a", goalId: "g_a", runId: "r_a", kind: "review", label: "tests",
+      status: "passed", summary: "passed", observedSha: "a".repeat(40),
+    }));
+    await writeFile(join(root, "evidence", "e_review.json"), JSON.stringify({
+      id: "e_review", goalId: "g_a", runId: "r_a", kind: "review", label: "Independent review",
+      status: "passed", summary: "review passed", observedSha: "a".repeat(40),
+    }));
+    await writeFile(join(root, "evidence", "e_optional.json"), JSON.stringify({
+      id: "e_optional", goalId: "g_a", runId: "r_a", kind: "command", label: "optional",
+      status: "not_run", required: false, summary: "optional check unavailable",
+    }));
+    await writeFile(join(root, "evidence", "e_test.json"), JSON.stringify({
+      id: "e_test", goalId: "g_a", runId: "r_a", kind: "command", criterionId: "ac1",
+      label: "Tests", status: "passed", required: true, observedSha: "a".repeat(40), summary: "passed",
+    }));
+    await writeFile(join(root, "effects", "push.json"), JSON.stringify({
+      id: "g_a-push", goalId: "g_a", kind: "push", status: "confirmed", sha: "a".repeat(40),
+    }));
+    await writeFile(join(root, "effects", "pr.json"), JSON.stringify({
+      id: "g_a-pr", goalId: "g_a", kind: "pr", status: "pending", sha: "a".repeat(40),
+    }));
+    const snapshot = readSnapshot({ stateDir: root, workspaceId: SCOPE_A });
+    expect(snapshot.executions[0]?.recoveryDeliveryAvailable).toBe(true);
+  });
+
+  it("does not expose delivery retry when required acceptance evidence is absent", async () => {
+    const { root } = await dualReadState();
+    await mkdir(join(root, "effects"));
+    await writeFile(join(root, "goals", "g_a.json"), JSON.stringify({
+      id: "g_a", status: "failed", workspaceId: SCOPE_A, rawInput: "Alpha goal",
+      spec: {
+        acceptanceCriteria: [{
+          id: "ac1", description: "Tests pass", kind: "objective_gate", command: ["npm", "test"],
+          expectedExitCode: 0, requiredArtifacts: [], appliesToPaths: [], required: true,
+        }],
+      },
+    }));
+    await writeFile(join(root, "runs", "r_a.json"), JSON.stringify({
+      id: "r_a", goalId: "g_a", attempt: 1, status: "failed", currentStep: "pr-open",
+      startedAt: "2026-12-03T00:00:00.000Z", finishedAt: "2026-12-03T00:05:00.000Z",
+      headSha: "a".repeat(40), baseSha: "b".repeat(40), worktreePath: "/repo/.worktrees/r_a",
+      verificationEvidenceIds: ["e_review"],
+    }));
+    await writeFile(join(root, "evidence", "e_review.json"), JSON.stringify({
+      id: "e_review", goalId: "g_a", runId: "r_a", kind: "review", label: "Independent review",
+      status: "passed", summary: "review passed", observedSha: "a".repeat(40),
+    }));
+    await writeFile(join(root, "effects", "push.json"), JSON.stringify({
+      id: "g_a-push", goalId: "g_a", kind: "push", status: "confirmed", sha: "a".repeat(40),
+    }));
+
+    const snapshot = readSnapshot({ stateDir: root, workspaceId: SCOPE_A });
+    expect(snapshot.executions[0]?.recoveryDeliveryAvailable).toBe(false);
+  });
+
+  it("does not offer delivery retry from verification even when a push is confirmed", async () => {
+    const { root } = await dualReadState();
+    await mkdir(join(root, "effects"));
+    await writeFile(join(root, "runs", "r_a.json"), JSON.stringify({
+      id: "r_a", goalId: "g_a", attempt: 1, status: "failed", currentStep: "verify",
+      startedAt: "2026-12-03T00:00:00.000Z", finishedAt: "2026-12-03T00:05:00.000Z",
+      headSha: "a".repeat(40), baseSha: "b".repeat(40), worktreePath: "/repo/.worktrees/r_a",
+      verificationEvidenceIds: ["e_review"],
+    }));
+    await writeFile(join(root, "evidence", "e_review.json"), JSON.stringify({
+      id: "e_review", goalId: "g_a", runId: "r_a", kind: "review", label: "Independent review",
+      status: "passed", summary: "review passed", observedSha: "a".repeat(40),
+    }));
+    await writeFile(join(root, "effects", "push.json"), JSON.stringify({
+      id: "g_a-push", goalId: "g_a", kind: "push", status: "confirmed", sha: "a".repeat(40),
+    }));
+
+    const snapshot = readSnapshot({ stateDir: root, workspaceId: SCOPE_A });
+    expect(snapshot.executions[0]?.recoveryDeliveryAvailable).toBe(false);
   });
 
   it("keeps goalless Workspace-owned events in the scoped read", async () => {

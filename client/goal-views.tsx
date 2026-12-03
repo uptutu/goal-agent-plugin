@@ -1,12 +1,14 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { useEffect, useState } from "react";
 
 import type { GoalSnapshot } from "../shared/snapshot";
 import type { GoalSpec } from "../shared/model";
 import { shortGoalId } from "../shared/goal-title";
 import { goalActionRpc } from "../shared/rpc";
+import { canOrganizeGoal, goalBucket } from "../shared/goal-organization";
 import { EmptyState, SectionHeader, StatusBadge } from "./components";
 import { GoalEvidence } from "./goal-composer";
 import { GoalWorkspace } from "./goal-workspace";
@@ -14,6 +16,10 @@ import { executionStepLabel, formatEvidenceStatus, getGoalStatusMeta, selectCurr
 import { formatDateTime, useMessages } from "./messages";
 import { formatRsiStatus } from "./rsi-view";
 import type { GoalAgentTheme } from "./theme";
+import { filterGoals, goalsInBucket, type GoalListBucket } from "./goal-list";
+import { GoalOrganizationControls } from "./goal-organization-controls";
+import { goalAttemptEvidence } from "./goal-attempt-evidence";
+import { GoalRecoveryControls } from "./goal-recovery-controls";
 
 type ViewId = "overview" | "goals" | "execution" | "evidence" | "learning" | "settings";
 
@@ -36,17 +42,51 @@ type SharedProps = {
  */
 export function GoalsView({ data, theme, mode, selectedGoalId, onSelectGoal, onChanged }: SharedProps) {
   const { t } = useMessages();
-  const selected = data.goals.find((goal) => goal.id === selectedGoalId) ?? data.goals[0];
+  const [bucket, setBucket] = useState<GoalListBucket>(() => {
+    const selectedGoal = data.goals.find((goal) => goal.id === selectedGoalId);
+    return selectedGoal ? goalBucket(selectedGoal) : "current";
+  });
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("all");
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const actionRpc = useRpc(goalActionRpc);
+  const client = useQueryClient();
+  const toast = useToast();
   const styles = createStyles(theme, mode);
   const singleColumn = mode === "compact" || mode === "mobile";
-  if (!selected) {
-    return (
-      <View style={styles.page}>
-        <PageHead title={t("pages.goals.title")} description={t("pages.goals.description")} theme={theme} styles={styles} />
-        <EmptyState title={t("overview.noGoalsYet")} detail={t("goals.noGoalsDescription")} theme={theme} />
-      </View>
-    );
-  }
+  const bucketGoals = goalsInBucket(data.goals, bucket);
+  const statuses = [...new Set(bucketGoals.map((goal) => goal.status))].sort();
+  const filteredGoals = filterGoals(bucketGoals, search, status);
+  const selected = filteredGoals.find((goal) => goal.id === selectedGoalId) ?? filteredGoals[0];
+  useEffect(() => {
+    if (selected && selected.id !== selectedGoalId) onSelectGoal(selected.id);
+  }, [onSelectGoal, selected?.id, selectedGoalId]);
+  const selectedForBulk = bucketGoals.filter((goal) => selectedIds.includes(goal.id));
+  const bulkActions = (["archive", "trash"] as const).filter((action) => selectedForBulk.length > 0 && selectedForBulk.every((goal) => canOrganizeGoal(goal, action)));
+  const bulk = useMutation({
+    mutationFn: async (action: "archive" | "trash") => {
+      await Promise.all(selectedForBulk.map((goal) => {
+        if (!canOrganizeGoal(goal, action)) return Promise.reject(new Error(t("goals.actionUnavailable")));
+        return goal.workspaceId
+          ? actionRpc({ workspaceId: goal.workspaceId, goalId: goal.id, action })
+          : Promise.reject(new Error(t("goals.noProjectOwner")));
+      }));
+    },
+    onSuccess: (_result, action) => {
+      setSelectedIds([]);
+      toast.show(t(action === "archive" ? "goals.archived" : "goals.trashed"), { variant: "success" });
+    },
+    onError: (error) => toast.error(String(error)),
+    onSettled: () => {
+      onChanged();
+      void client.invalidateQueries({ queryKey: ["goal-agent"] });
+    },
+  });
+  const bucketTabs = [
+    { id: "current" as const, label: "goals.currentGoals" as const },
+    { id: "history" as const, label: "goals.historyGoals" as const },
+    { id: "trash" as const, label: "goals.trashGoals" as const },
+  ];
   return (
     <View style={styles.page}>
       <PageHead title={t("pages.goals.title")} description={t("pages.goals.description")} theme={theme} styles={styles} />
@@ -55,30 +95,54 @@ export function GoalsView({ data, theme, mode, selectedGoalId, onSelectGoal, onC
           <View style={styles.indexHead}>
             <Text style={[styles.panelTitle, { color: theme.colors.text }]}>{t("pages.goals.allGoals")}</Text>
             <View style={styles.spacer} />
-            <Text style={[styles.meta, { color: theme.colors.muted }]}>{data.goals.length}</Text>
+            <Text style={[styles.meta, { color: theme.colors.muted }]}>{filteredGoals.length}</Text>
           </View>
-          {data.goals.map((goal) => {
+          <View style={styles.bucketTabs} accessibilityRole="tablist">
+            {bucketTabs.map((item) => (
+              <Pressable key={item.id} accessibilityRole="tab" accessibilityState={{ selected: bucket === item.id }} onPress={() => { setBucket(item.id); setStatus("all"); setSelectedIds([]); }} style={[styles.bucketTab, { borderColor: bucket === item.id ? theme.colors.accent : theme.colors.border, backgroundColor: bucket === item.id ? theme.colors.control : "transparent" }]}>
+                <Text style={[styles.meta, { color: bucket === item.id ? theme.colors.text : theme.colors.muted }]}>{t(item.label)} · {goalsInBucket(data.goals, item.id).length}</Text>
+              </Pressable>
+            ))}
+          </View>
+          <TextInput value={search} onChangeText={setSearch} placeholder={t("goals.searchGoals")} placeholderTextColor={theme.colors.muted} accessibilityLabel={t("goals.searchGoals")} style={[styles.goalSearch, { color: theme.colors.text, borderColor: theme.colors.border, backgroundColor: theme.colors.control }]} />
+          <View style={styles.filterRow} accessibilityLabel={t("goals.filterByStatus")}>
+            <Pressable accessibilityRole="button" accessibilityState={{ selected: status === "all" }} onPress={() => setStatus("all")} style={[styles.filterChip, { borderColor: status === "all" ? theme.colors.accent : theme.colors.border }]}><Text style={[styles.meta, { color: theme.colors.text }]}>{t("goals.allStatuses")}</Text></Pressable>
+            {statuses.map((item) => <Pressable key={item} accessibilityRole="button" accessibilityState={{ selected: status === item }} onPress={() => setStatus(item)} style={[styles.filterChip, { borderColor: status === item ? theme.colors.accent : theme.colors.border }]}><Text style={[styles.meta, { color: theme.colors.text }]}>{getGoalStatusMeta(item, t).label}</Text></Pressable>)}
+          </View>
+          {selectedIds.length > 0 ? (
+            <View style={styles.bulkActions}>
+              <Text style={[styles.meta, { color: theme.colors.muted }]}>{t("goals.selectedCount", { count: selectedForBulk.length })}</Text>
+              {bulkActions.map((action) => <Pressable key={action} accessibilityRole="button" disabled={bulk.isPending} onPress={() => bulk.mutate(action)}><Text style={{ color: action === "trash" ? theme.colors.danger : theme.colors.accent }}>{t(action === "archive" ? "goals.archiveSelected" : "goals.trashSelected")}</Text></Pressable>)}
+              <Pressable accessibilityRole="button" onPress={() => setSelectedIds([])}><Text style={{ color: theme.colors.muted }}>{t("goals.clearSelection")}</Text></Pressable>
+            </View>
+          ) : null}
+          {filteredGoals.length === 0 ? <Text style={[styles.emptyLine, { color: theme.colors.muted }]}>{t(bucket === "current" && data.goals.length === 0 ? "goals.noCurrentGoals" : "goals.noGoalsInView")}</Text> : null}
+          {filteredGoals.map((goal) => {
             const status = getGoalStatusMeta(goal.status, t);
             return (
-            <Pressable
-              key={goal.id}
-              accessibilityRole="button"
-              accessibilityState={{ selected: goal.id === selected.id }}
-              onPress={() => onSelectGoal(goal.id)}
-              style={[styles.indexItem, { backgroundColor: goal.id === selected.id ? theme.colors.control : "transparent", borderColor: goal.id === selected.id ? theme.colors.border : "transparent" }]}
-            >
-              <Text numberOfLines={2} style={[styles.indexTitle, { color: theme.colors.text }]}>{goal.title}</Text>
-              <View style={styles.indexMeta}>
-                <View style={[styles.dot, { backgroundColor: theme.colors[status.tone === "neutral" ? "muted" : status.tone] }]} />
-                <Text style={[styles.meta, { color: theme.colors.muted }]}>{status.label} · r{goal.specRevision}</Text>
+            <View key={goal.id} style={[styles.indexItem, { backgroundColor: goal.id === selected?.id ? theme.colors.control : "transparent", borderColor: goal.id === selected?.id ? theme.colors.border : "transparent" }]}>
+              <View style={styles.goalIndexRow}>
+                <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: selectedIds.includes(goal.id) }} accessibilityLabel={t("goals.selectGoal", { title: goal.title })} onPress={() => setSelectedIds((ids) => ids.includes(goal.id) ? ids.filter((id) => id !== goal.id) : [...ids, goal.id])} style={[styles.selectGoalButton, { borderColor: selectedIds.includes(goal.id) ? theme.colors.accent : theme.colors.border, backgroundColor: selectedIds.includes(goal.id) ? theme.colors.accent : "transparent" }]}>
+                  {selectedIds.includes(goal.id) ? <Icon name="Check" size={13} color={theme.colors.onAccent} /> : null}
+                </Pressable>
+                <Pressable accessibilityRole="button" accessibilityState={{ selected: goal.id === selected?.id }} onPress={() => onSelectGoal(goal.id)} style={styles.goalIndexCopy}>
+                  <Text numberOfLines={2} style={[styles.indexTitle, { color: theme.colors.text }]}>{goal.title}</Text>
+                  <View style={styles.indexMeta}>
+                    <View style={[styles.dot, { backgroundColor: theme.colors[status.tone === "neutral" ? "muted" : status.tone] }]} />
+                    <Text style={[styles.meta, { color: theme.colors.muted }]}>{status.label} · r{goal.specRevision}</Text>
+                  </View>
+                </Pressable>
               </View>
-            </Pressable>
+              <GoalOrganizationControls goal={goal} theme={theme} onChanged={onChanged} compact />
+            </View>
             );
           })}
         </View>
-        <View nativeID="goal-agent-goal-detail" style={[styles.detailHost, singleColumn ? styles.fullWidth : styles.workspaceDetailColumn]}>
-          <GoalWorkspace key={selected.id} goal={selected} executions={data.executions} evidence={data.evidence} events={data.events} onChanged={onChanged} onRefresh={onChanged} theme={theme} mode={mode} cwd={data.project?.directory} />
-        </View>
+        {selected ? (
+          <View nativeID="goal-agent-goal-detail" style={[styles.detailHost, singleColumn ? styles.fullWidth : styles.workspaceDetailColumn]}>
+            <GoalWorkspace key={selected.id} goal={selected} executions={data.executions} evidence={data.evidence} events={data.events} onChanged={onChanged} onRefresh={onChanged} theme={theme} mode={mode} cwd={data.project?.directory} />
+          </View>
+        ) : null}
       </View>
     </View>
   );
@@ -93,29 +157,34 @@ export function GoalsView({ data, theme, mode, selectedGoalId, onSelectGoal, onC
  */
 export function ExecutionView({ data, theme, mode, selectedGoalId, onOpenGoal, onOpenView, onChanged }: SharedProps & { onOpenGoal: (goalId: string) => void; onOpenView: (view: ViewId) => void }) {
   const { t, locale } = useMessages();
-  const actionRpc = useRpc(goalActionRpc);
-  const client = useQueryClient();
-  const toast = useToast();
   const styles = createStyles(theme, mode);
   const singleColumn = mode === "compact" || mode === "mobile";
-  const action = useMutation({
-    // Scoped to the Goal's owning Project; unowned legacy Goals are rejected server-side.
-    mutationFn: (input: { goalId: string; action: "pause" | "resume" }) => {
-      const owner = data.goals.find((goal) => goal.id === input.goalId)?.workspaceId;
-      return owner ? actionRpc({ ...input, workspaceId: owner }) : Promise.reject(new Error(t("goals.noProjectOwner")));
-    },
-    onSuccess: () => { onChanged(); void client.invalidateQueries({ queryKey: ["goal-agent"] }); toast.show(t("goals.executionUpdated"), { variant: "success" }); },
-    onError: (error) => toast.error(String(error)),
-  });
-  const selectedGoal = data.goals.find((goal) => goal.id === selectedGoalId) ?? selectCurrentGoal(data.goals);
-  const runs = [...data.executions].filter((run) => !selectedGoal || run.goalId === selectedGoal.id).sort((a, b) => b.attempt - a.attempt);
+  const selectedGoal = data.goals.find((goal) => goal.id === selectedGoalId);
+  const runs = selectedGoal
+    ? [...data.executions].filter((run) => run.goalId === selectedGoal.id).sort((a, b) => b.attempt - a.attempt)
+    : [];
   const run = runs[0];
 
-  if (!run) {
+  if (!selectedGoal || !run) {
+    const missingGoal = !selectedGoal;
     return (
       <View style={styles.page}>
-        <PageHead title={t("pages.execution.title")} description={t("pages.execution.description")} theme={theme} styles={styles} />
-        <EmptyState title={t("pages.execution.noRun")} detail={t("pages.execution.noRunDetail")} theme={theme} />
+        <PageHead
+          title={t("pages.execution.title")}
+          description={t("pages.execution.description")}
+          theme={theme}
+          styles={styles}
+          actions={missingGoal ? (
+            <Pressable accessibilityRole="button" onPress={() => onOpenView("goals")} style={[styles.ghostButton, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
+              <Text style={styles.ghostButtonText}>{t("pages.execution.backToGoals")}</Text>
+            </Pressable>
+          ) : null}
+        />
+        <EmptyState
+          title={t(missingGoal ? "pages.execution.selectGoal" : "pages.execution.noRun")}
+          detail={t(missingGoal ? "pages.execution.selectGoalDetail" : "pages.execution.noRunDetail")}
+          theme={theme}
+        />
       </View>
     );
   }
@@ -133,11 +202,6 @@ export function ExecutionView({ data, theme, mode, selectedGoalId, onOpenGoal, o
             <Pressable accessibilityRole="button" onPress={() => onOpenView("goals")} style={[styles.ghostButton, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
               <Text style={styles.ghostButtonText}>{t("pages.execution.backToGoals")}</Text>
             </Pressable>
-            {selectedGoal && !["merged", "canceled", "rejected"].includes(selectedGoal.status) ? (
-              <Pressable accessibilityRole="button" disabled={action.isPending} onPress={() => action.mutate({ goalId: selectedGoal.id, action: selectedGoal.status === "paused" ? "resume" : "pause" })} style={[styles.ghostButton, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
-                <Text style={styles.ghostButtonText}>{t(selectedGoal.status === "paused" ? "goals.resumeExecution" : "goals.pauseExecution")}</Text>
-              </Pressable>
-            ) : null}
           </>
         )}
       />
@@ -150,6 +214,7 @@ export function ExecutionView({ data, theme, mode, selectedGoalId, onOpenGoal, o
               <View style={styles.spacer} />
               {run.headSha ? <Text style={[styles.sha, { color: theme.colors.muted }]}>{run.headSha.slice(0, 7)}</Text> : null}
             </View>
+            {selectedGoal ? <View style={styles.executionRecovery}><GoalRecoveryControls goal={selectedGoal} runs={runs} theme={theme} onChanged={onChanged} /></View> : null}
             {run.plan.length === 0 ? (
               <Text style={[styles.emptyLine, { color: theme.colors.muted }]}>{t("pages.execution.noPlan")}</Text>
             ) : run.plan.map((step, index) => (
@@ -226,16 +291,17 @@ export function ExecutionView({ data, theme, mode, selectedGoalId, onOpenGoal, o
  * table (check, status, bound HEAD, note). Every value comes from the Project's real evidence
  * rows; a check that did not run keeps its reason visible.
  */
-export function EvidenceView({ data, theme, mode, selectedGoalId, onOpenView }: SharedProps & { onOpenView: (view: ViewId) => void }) {
+export function EvidenceView({ data, theme, mode, selectedGoalId, onSelectGoal, onOpenView }: SharedProps & { onOpenView: (view: ViewId) => void }) {
   const { t } = useMessages();
   const styles = createStyles(theme, mode);
-  const items = data.evidence.filter((item) => !selectedGoalId || item.goalId === selectedGoalId);
+  const goal = data.goals.find((item) => item.id === selectedGoalId) ?? selectCurrentGoal(data.goals);
+  const attemptEvidence = goal ? goalAttemptEvidence(goal.id, data.executions, data.evidence) : null;
+  const items = attemptEvidence?.current?.evidence ?? [];
   const passed = items.filter((item) => item.status === "passed").length;
   const failed = items.filter((item) => item.status === "failed").length;
   const notRun = items.filter((item) => item.status === "not_run").length;
   const required = items.filter((item) => item.required).length;
   const blocked = items.some((item) => item.required && item.status !== "passed");
-  const goal = data.goals.find((item) => item.id === selectedGoalId) ?? selectCurrentGoal(data.goals);
   const summaryColumns = mode === "mobile" ? 1 : mode === "tablet" || mode === "compact" ? 2 : 4;
   return (
     <View style={styles.page}>
@@ -245,11 +311,18 @@ export function EvidenceView({ data, theme, mode, selectedGoalId, onOpenView }: 
         theme={theme}
         styles={styles}
         actions={(
-          <Pressable accessibilityRole="button" onPress={() => onOpenView("execution")} style={[styles.ghostButton, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
+          <Pressable accessibilityRole="button" onPress={() => { if (goal) onSelectGoal(goal.id); onOpenView("execution"); }} style={[styles.ghostButton, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
             <Text style={styles.ghostButtonText}>{t("pages.evidence.viewExecution")}</Text>
           </Pressable>
         )}
       />
+      {goal && attemptEvidence?.current ? (
+        <SectionHeader
+          title={t("goals.currentAttempt", { attempt: attemptEvidence.current.run.attempt })}
+          detail={goal.title}
+          theme={theme}
+        />
+      ) : null}
       <View nativeID="goal-agent-evidence-summary" style={[styles.evidenceSummary, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
         <Stat label={t("pages.evidence.passed")} value={passed} color={theme.colors.success} theme={theme} styles={styles} basis={summaryColumns} />
         <Stat label={t("pages.evidence.failed")} value={failed} color={theme.colors.danger} theme={theme} styles={styles} basis={summaryColumns} />
@@ -270,7 +343,9 @@ export function EvidenceView({ data, theme, mode, selectedGoalId, onOpenView }: 
           {/* The full id is the technical locator; a raw uuid in front of the title would cover
               the summary a person reads. */}
           <Text numberOfLines={1} style={[styles.panelTitle, { color: theme.colors.text, flex: 1 }]}>
-            {goal ? `${shortGoalId(goal.id)} · ${goal.title}` : t("pages.evidence.title")}
+            {goal
+              ? `${shortGoalId(goal.id)} · ${goal.title}${attemptEvidence?.current ? ` · ${t("goals.currentAttempt", { attempt: attemptEvidence.current.run.attempt })}` : ""}`
+              : t("pages.evidence.title")}
           </Text>
         </View>
         {items.length === 0 ? (
@@ -301,6 +376,24 @@ export function EvidenceView({ data, theme, mode, selectedGoalId, onOpenView }: 
           </>
         )}
       </View>
+      {attemptEvidence?.history.map(({ run, evidence: historicalItems }) => (
+        <View key={run.id} nativeID={`goal-agent-evidence-history-${run.id}`} style={[styles.panel, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
+          <View style={styles.panelHead}>
+            <Text style={[styles.panelTitle, { color: theme.colors.text }]}>
+              {t("goals.previousAttemptEvidence", { attempt: run.attempt })}
+            </Text>
+          </View>
+          {historicalItems.length === 0
+            ? <Text style={[styles.emptyLine, { color: theme.colors.muted }]}>{t("pages.evidence.noEvidence")}</Text>
+            : <GoalEvidence items={historicalItems} theme={theme} />}
+        </View>
+      ))}
+      {attemptEvidence?.unlinked.length ? (
+        <View style={[styles.panel, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
+          <View style={styles.panelHead}><Text style={[styles.panelTitle, { color: theme.colors.text }]}>{t("goals.unlinkedEvidence")}</Text></View>
+          <GoalEvidence items={attemptEvidence.unlinked} theme={theme} />
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -518,12 +611,22 @@ function createStyles(theme: GoalAgentTheme, mode: "wide" | "tablet" | "compact"
     workspaceDetailColumn: { flex: 1.7 },
     index: { width: "100%", borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, padding: 8, gap: 4 },
     indexHead: { flexDirection: "row", alignItems: "center", gap: 8, padding: 8 },
+    bucketTabs: { flexDirection: "row", flexWrap: "wrap", gap: 6, paddingHorizontal: 6, paddingVertical: 4 },
+    bucketTab: { minHeight: 40, borderWidth: StyleSheet.hairlineWidth, borderRadius: 9, paddingHorizontal: 9, justifyContent: "center" },
+    goalSearch: { minHeight: 42, borderWidth: StyleSheet.hairlineWidth, borderRadius: 9, paddingHorizontal: 10, marginHorizontal: 6 },
+    filterRow: { flexDirection: "row", flexWrap: "wrap", gap: 6, paddingHorizontal: 6, paddingVertical: 4 },
+    filterChip: { minHeight: 36, borderWidth: StyleSheet.hairlineWidth, borderRadius: 999, paddingHorizontal: 9, justifyContent: "center" },
+    bulkActions: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 12, paddingHorizontal: 8, paddingVertical: 8 },
     indexItem: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, padding: 12, gap: 8 },
+    goalIndexRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+    selectGoalButton: { width: 26, height: 26, borderWidth: 1, borderRadius: 6, alignItems: "center", justifyContent: "center" },
+    goalIndexCopy: { flex: 1, minWidth: 0, gap: 4 },
     indexTitle: { fontSize: 12, fontWeight: "600", lineHeight: 17 },
     indexMeta: { flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" },
     detailHost: { flex: 1, minWidth: 0, width: "100%" },
     // Execution (prototype `.execution-grid`).
     executionGrid: { gap: 20, alignItems: "flex-start" },
+    executionRecovery: { paddingHorizontal: 16, paddingBottom: 12 },
     executionMainColumn: { flex: 1.55 },
     executionSideColumn: { flex: 0.8 },
     step: { flexDirection: "row", gap: 11, padding: 16, borderTopWidth: StyleSheet.hairlineWidth, alignItems: "flex-start" },

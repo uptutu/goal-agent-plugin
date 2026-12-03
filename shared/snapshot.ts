@@ -65,9 +65,19 @@ export const GoalRowSchema = z.object({
   kind: z.enum(["product", "rsi", "maintenance"]).default("product"),
   mergedAt: z.string().nullable().default(null),
   resumeStatus: z.string().nullable().default(null),
+  archivedAt: z.string().nullable().default(null),
+  deletedAt: z.string().nullable().default(null),
   blockedReason: z.string().nullable().default(null),
   humanStopped: z.boolean().default(false),
   provider: z.string().optional(),
+  recoveryRequest: z.object({
+    id: z.string(),
+    action: z.enum(["continue", "retry-implementation", "retry-verification", "retry-delivery"]),
+    sourceRunId: z.string().optional(),
+    targetRunId: z.string(),
+    requestedAt: z.string(),
+    specHash: z.string().optional(),
+  }).optional(),
 });
 
 export const ProposalRowSchema = z.object({
@@ -111,14 +121,18 @@ export const LoopStatusSchema = z.object({
 export const EvidenceRowSchema = z.object({
   id: z.string(), goalId: z.string(), runId: z.string(), kind: z.string(), label: z.string(),
   status: z.enum(["passed", "failed", "not_run"]), summary: z.string(), reason: z.string().nullable().default(null),
-  required: z.boolean().default(true), observedSha: z.string().nullable().default(null), command: z.array(z.string()).nullable().default(null),
+  required: z.boolean().default(true), observedSha: z.string().nullable().default(null), criterionId: z.string().optional(),
+  command: z.array(z.string()).nullable().default(null),
 });
 // `ExecutionRow.workspaceId` is the ephemeral Paseo agent Workspace the run executed in —
 // NOT the goal-agent Workspace domain id. Executions are scoped through their owning Goal.
 export const ExecutionRowSchema = z.object({
   id: z.string(), goalId: z.string(), attempt: z.number(), status: z.string(), baseSha: z.string().nullable().default(null),
-  headSha: z.string().nullable().default(null), worktreePath: z.string().nullable().default(null), workspaceId: z.string().nullable().default(null),
+  headSha: z.string().nullable().default(null), specHash: z.string().nullable().optional(), worktreePath: z.string().nullable().default(null), workspaceId: z.string().nullable().default(null),
   agentIds: z.array(z.string()).default([]), currentStep: z.string(), startedAt: z.string(), finishedAt: z.string().nullable().default(null), stopReason: z.string().nullable().default(null),
+  retryOfRunId: z.string().nullable().default(null),
+  recoveryAction: z.enum(["continue", "retry-implementation", "retry-verification", "retry-delivery"]).nullable().default(null),
+  recoveryDeliveryAvailable: z.boolean().nullable().default(null),
   plan: z.array(z.object({ id: z.string(), title: z.string(), outcome: z.string(), dependsOn: z.array(z.string()), acceptanceIds: z.array(z.string()), stopCondition: z.string() })).default([]),
 });
 export const EventRowSchema = z.object({

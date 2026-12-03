@@ -29,7 +29,8 @@ describe("confirmed injection recovery", () => {
     });
     const run = WorkflowRunSchema.parse({
       schemaVersion: 1, id: "r1", goalId: goal.id, ownerWorkspaceId: scope,
-      workspaceId: "execution1", attempt: 1, status: "running", startedAt: now, specHash: goal.specHash,
+      workspaceId: "execution1", worktreePath: "/repo/.worktrees/goal-g1",
+      attempt: 1, status: "running", startedAt: now, specHash: goal.specHash,
       plan: [{ id: "step1", title: "Fix", outcome: "Works", dependsOn: [], acceptanceIds: [], stopCondition: "Failure" }],
     });
     await memoryStore.write(MemoryRecordSchema.parse({
@@ -39,7 +40,7 @@ describe("confirmed injection recovery", () => {
     const checkpoints = new ExecutionCheckpointService({ store });
     await checkpoints.record(run, {
       runId: run.id, goalId: goal.id, ownerWorkspaceId: scope, executionWorkspaceId: run.workspaceId,
-      providerLaunch: { provider: "custom/model" }, stage: "implementing",
+      worktreePath: run.worktreePath, providerLaunch: { provider: "custom/model" }, stage: "implementing",
     });
     const worker = {
       id: "worker1", waitForFinish: vi.fn(async () => ({ status: "idle", lastMessage: "done", error: null, final: null })),
@@ -64,14 +65,10 @@ describe("confirmed injection recovery", () => {
     const compareAndSwap = store.compareAndSwap.bind(store);
     const fault = vi.spyOn(store, "compareAndSwap").mockImplementation(async (...args) => {
       if (failure === "counter" && args[0] === "memories") throw new Error("Interrupted injection write");
-      return compareAndSwap(...args);
-    });
-    const write = store.write.bind(store);
-    const traceFault = vi.spyOn(store, "write").mockImplementation(async (...args) => {
-      if (failure === "trace" && args[0] === "runs" && (args[2] as WorkflowRun).memoryTrace?.entries.length) {
+      if (failure === "trace" && args[0] === "runs" && (args[3] as WorkflowRun).memoryTrace?.entries.length) {
         throw new Error("Interrupted injection write");
       }
-      return write(...args);
+      return compareAndSwap(...args);
     });
     await expect(new PaseoExecutor({
       paseo: paseo as never, checkpoint: asCheckpointStore(checkpoints), workspaceFor: async () => project, memoryContext,
@@ -83,16 +80,22 @@ describe("confirmed injection recovery", () => {
       memoryInjection: { entries: [{ memoryId: "m1", scope: "project", version: 1 }] },
     });
     fault.mockRestore();
-    traceFault.mockRestore();
     const persistedRun = await store.read<WorkflowRun>("runs", run.id);
     expect(persistedRun?.memoryTrace).toBeUndefined();
     const pendingCheckpoint = await checkpoints.get(run.id);
-    await store.write(EXECUTION_CHECKPOINT_COLLECTION, run.id, { ...pendingCheckpoint, ownerWorkspaceId: "project:v1:other" });
     const foreignRecovery = vi.fn(async () => {});
-    await expect(new PaseoExecutor({
-      paseo: paseo as never, checkpoint: asCheckpointStore(checkpoints), recoverMemoryInjection: foreignRecovery,
-    }).resumeRun(goal, persistedRun!)).rejects.toMatchObject({ code: "NOT_FOUND" });
-    expect(foreignRecovery).not.toHaveBeenCalled();
+    for (const [ownerWorkspaceId, expectedCode] of [
+      ["project:v1:foreign", "EFFECT_UNKNOWN"],
+      [undefined, "NOT_FOUND"],
+    ] as const) {
+      const conflictingCheckpoint = { ...pendingCheckpoint!, ownerWorkspaceId };
+      if (ownerWorkspaceId === undefined) delete conflictingCheckpoint.ownerWorkspaceId;
+      await store.write(EXECUTION_CHECKPOINT_COLLECTION, run.id, conflictingCheckpoint);
+      await expect(new PaseoExecutor({
+        paseo: paseo as never, checkpoint: asCheckpointStore(checkpoints), recoverMemoryInjection: foreignRecovery,
+      }).resumeRun(goal, persistedRun!)).rejects.toMatchObject({ code: expectedCode });
+      expect(foreignRecovery).not.toHaveBeenCalled();
+    }
     await store.write(EXECUTION_CHECKPOINT_COLLECTION, run.id, pendingCheckpoint);
     const restartedUsage = new MemoryUsageService({ store, memoryStore });
     const rebuild = vi.fn(async (): Promise<string> => { throw new Error("Context must not be rebuilt"); });

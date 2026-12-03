@@ -6,41 +6,35 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 
 
 import type { ExecutionRow, EventRow, EvidenceRow, GoalRow } from "../shared/snapshot";
 import type { GoalSpec } from "../shared/model";
-import { goalActionRpc, goalAnswerRpc } from "../shared/rpc";
+import { goalAnswerRpc } from "../shared/rpc";
 import { GoalDetail, GoalEvidence } from "./goal-composer";
-import { executionStepLabel } from "./goal-view";
+import { cancellationDisplayState, executionStepLabel } from "./goal-view";
 import { StatusBadge } from "./components";
 import type { GoalAgentTheme } from "./theme";
 import { GoalAlignment, GoalUnderstandingEditor } from "./goal-alignment-view";
 import { clarificationState } from "./clarification-state";
 import { automaticProvider } from "../shared/project";
 import { formatDateTime, useMessages } from "./messages";
+import { goalAttemptEvidence } from "./goal-attempt-evidence";
+import { GoalRecoveryControls } from "./goal-recovery-controls";
+import { GoalOrganizationControls } from "./goal-organization-controls";
 
 type Tab = "spec" | "conversation" | "activity";
 
 export function GoalWorkspace({ goal, executions, evidence, events, onChanged, onRefresh, theme, mode, cwd }: { goal: GoalRow; executions: ExecutionRow[]; evidence: EvidenceRow[]; events: EventRow[]; onChanged: () => void; onRefresh: () => void; theme: GoalAgentTheme; mode: "wide" | "tablet" | "compact" | "mobile"; cwd?: string }) {
   const { t, locale } = useMessages();
   const [tab, setTab] = useState<Tab>(goal.status === "clarifying" ? "conversation" : "spec");
-  const actionRpc = useRpc(goalActionRpc);
   const client = useQueryClient();
   const toast = useToast();
-  const canPause = ["approved", "ready", "running", "verifying", "reviewing", "pr-open", "paused"].includes(goal.status);
-  const pauseAction = useMutation({
-    mutationFn: () => goal.workspaceId
-      ? actionRpc({ workspaceId: goal.workspaceId, goalId: goal.id, action: goal.status === "paused" ? "resume" : "pause" })
-      : Promise.reject(new Error(t("goals.noProjectOwner"))),
-    onSuccess: () => {
-      onChanged();
-      void client.invalidateQueries({ queryKey: ["goal-agent"] });
-      toast.show(t("goals.updated"), { variant: "success" });
-    },
-    onError: (error) => toast.error(String(error)),
-  });
-  const goalRuns = executions.filter((run) => run.goalId === goal.id);
-  const goalEvidence = evidence.filter((item) => item.goalId === goal.id);
+  const attemptEvidence = goalAttemptEvidence(goal.id, executions, evidence);
+  const goalRuns = [attemptEvidence.current, ...attemptEvidence.history].flatMap((group) => group ? [group.run] : []);
+  const latestGoalRun = attemptEvidence.current?.run ?? null;
+  const cancellationState = cancellationDisplayState(goal.status, latestGoalRun);
+  const unlinkedEvidence = attemptEvidence.unlinked;
   const goalEvents = events.filter((event) => event.goalId === goal.id).sort((a, b) => b.at.localeCompare(a.at));
   const spec = (goal.spec ?? goal.pendingSpec) as GoalSpec | undefined;
   const clarification = clarificationState(goal);
+  const hidden = Boolean(goal.archivedAt || goal.deletedAt);
 
   return (
     <View style={[styles.workspace, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
@@ -56,18 +50,19 @@ export function GoalWorkspace({ goal, executions, evidence, events, onChanged, o
           {spec?.desiredOutcome ? <Text style={[styles.meta, { color: theme.colors.muted }]}>{spec.desiredOutcome}</Text> : null}
           {goal.provider && goal.provider !== automaticProvider ? <Text style={[styles.meta, { color: theme.colors.muted }]}>{t("goals.selectedProvider", { provider: goal.provider })}</Text> : null}
         </View>
-        <View style={styles.headerActions}>
-          {canPause ? (
-            <Pressable
-              accessibilityRole="button"
-              disabled={pauseAction.isPending}
-              onPress={() => pauseAction.mutate()}
-              style={[styles.headerButton, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}
-            >
-              <Text style={[styles.tabText, { color: theme.colors.text }]}>{t(goal.status === "paused" ? "goals.resume" : "goals.pause")}</Text>
-            </Pressable>
-          ) : null}
+      </View>
+      {cancellationState ? (
+        <View accessibilityLiveRegion="polite" style={[styles.phaseBanner, { borderColor: theme.colors.warning, backgroundColor: theme.colors.control }]}>
+          <Icon name={cancellationState === "stopping" ? "Info" : "CircleCheck"} size={18} color={theme.colors.warning} />
+          <View style={styles.phaseCopy}>
+            <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>{t(`goals.cancellation.${cancellationState}.title`)}</Text>
+            <Text style={[styles.meta, { color: theme.colors.muted }]}>{t(`goals.cancellation.${cancellationState}.detail`)}</Text>
+          </View>
         </View>
+      ) : null}
+      <View style={styles.recoveryPane}>
+        <GoalRecoveryControls goal={goal} runs={goalRuns} theme={theme} onChanged={onChanged} />
+        <GoalOrganizationControls goal={goal} theme={theme} onChanged={onChanged} />
       </View>
       <View style={[styles.tabs, { borderColor: theme.colors.border }]}>
         {(["spec", "conversation", "activity"] as const).map((item) => (
@@ -77,7 +72,7 @@ export function GoalWorkspace({ goal, executions, evidence, events, onChanged, o
         ))}
       </View>
       {clarification ? <ClarificationStatus goal={goal} phase={clarification.phase} busy={clarification.busy} tab={tab} onRefresh={onRefresh} onOpenTab={setTab} theme={theme} /> : null}
-      {tab === "spec" ? goal.status === "awaiting-confirmation" ? <GoalUnderstandingEditor goal={goal} onChanged={onChanged} onRework={() => setTab("conversation")} theme={theme} /> : (
+      {tab === "spec" ? goal.status === "awaiting-confirmation" && !hidden ? <GoalUnderstandingEditor goal={goal} onChanged={onChanged} onRework={() => setTab("conversation")} theme={theme} /> : (
         <View style={styles.specPane}>
           {!spec ? (
             <>
@@ -106,20 +101,42 @@ export function GoalWorkspace({ goal, executions, evidence, events, onChanged, o
           )}
         </View>
       ) : null}
-      {tab === "conversation" ? goal.status === "clarifying" && clarification?.phase === "answering" && goal.questionnaire ? <GoalAlignment goal={goal} onChanged={onChanged} theme={theme} /> : <ClarificationThread goal={goal} onChanged={onChanged} theme={theme} /> : null}
+      {tab === "conversation" ? goal.status === "clarifying" && clarification?.phase === "answering" && goal.questionnaire && !hidden ? <GoalAlignment goal={goal} onChanged={onChanged} theme={theme} /> : <ClarificationThread goal={goal} onChanged={onChanged} theme={theme} readOnly={hidden} /> : null}
       {tab === "activity" ? (
         <View style={styles.pane}>
           <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>{t("goals.runs")}</Text>
           {goalRuns.length === 0 ? <Text style={[styles.meta, { color: theme.colors.muted }]}>{t("goals.noRuns")}</Text> : null}
-          {goalRuns.map((run) => (
+          {goalRuns.map((run, index) => (
             <View key={run.id} style={[styles.row, { borderColor: theme.colors.border }]}>
-              <View style={styles.rowHeading}><Icon name="GitBranch" size={16} color={theme.colors.accent} /><Text style={[styles.rowTitle, { color: theme.colors.text }]}>{run.id}</Text><Text style={[styles.meta, { color: theme.colors.muted }]}>{t("overview.attempt", { attempt: run.attempt })}</Text></View>
+              <View style={styles.rowHeading}><Icon name="GitBranch" size={16} color={theme.colors.accent} /><Text style={[styles.rowTitle, { color: theme.colors.text }]}>{t(index === 0 ? "goals.currentAttempt" : "goals.previousAttempt", { attempt: run.attempt })}</Text><Text style={[styles.meta, { color: theme.colors.muted }]}>{t("overview.attempt", { attempt: run.attempt })}</Text></View>
               <Text style={[styles.meta, { color: theme.colors.muted }]}>{executionStepLabel(run.currentStep, t)} · {run.headSha?.slice(0, 12) ?? t("overview.noHead")}</Text>
+              {run.stopReason ? <Text style={[styles.meta, { color: theme.colors.muted }]}>{run.stopReason}</Text> : null}
+              <Text style={[styles.meta, { color: theme.colors.muted }]}>{run.finishedAt
+                ? formatDateTime(run.finishedAt, locale)
+                : goal.status === "canceled" && index === 0 ? t("goals.cancellation.stopping.title") : t("status.running")}</Text>
               {run.plan.map((step) => <Text key={step.id} style={[styles.meta, { color: theme.colors.muted }]}>• {step.title}</Text>)}
             </View>
           ))}
-          <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>{t("goals.evidence")}</Text>
-          <GoalEvidence items={goalEvidence} theme={theme} />
+          {latestGoalRun ? (
+            <>
+              <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>{t("goals.currentAttemptEvidence", { attempt: latestGoalRun.attempt })}</Text>
+              <GoalEvidence items={attemptEvidence.current?.evidence ?? []} theme={theme} />
+            </>
+          ) : null}
+          {attemptEvidence.history.map(({ run, evidence: runEvidence }) => {
+            return runEvidence.length > 0 ? (
+              <View key={run.id}>
+                <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>{t("goals.previousAttemptEvidence", { attempt: run.attempt })}</Text>
+                <GoalEvidence items={runEvidence} theme={theme} />
+              </View>
+            ) : null;
+          })}
+          {unlinkedEvidence.length > 0 ? (
+            <>
+              <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>{t("goals.unlinkedEvidence")}</Text>
+              <GoalEvidence items={unlinkedEvidence} theme={theme} />
+            </>
+          ) : null}
           <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>{t("goals.audit")}</Text>
           {goalEvents.length === 0 ? <Text style={[styles.meta, { color: theme.colors.muted }]}>{t("goals.noAuditEvents")}</Text> : null}
           {goalEvents.map((event) => (
@@ -168,14 +185,14 @@ function ClarificationStatus({ goal, phase, busy, tab, onRefresh, onOpenTab, the
   );
 }
 
-function ClarificationThread({ goal, onChanged, theme }: { goal: GoalRow; onChanged: () => void; theme: GoalAgentTheme }) {
+function ClarificationThread({ goal, onChanged, theme, readOnly = false }: { goal: GoalRow; onChanged: () => void; theme: GoalAgentTheme; readOnly?: boolean }) {
   const { t, locale } = useMessages();
   const answerRpc = useRpc(goalAnswerRpc);
   const client = useQueryClient();
   const toast = useToast();
   const [answer, setAnswer] = useState("");
   const clarification = clarificationState(goal);
-  const canAnswer = goal.status === "clarifying" && clarification?.phase === "answering";
+  const canAnswer = !readOnly && goal.status === "clarifying" && clarification?.phase === "answering";
   const answerKey = `${goal.id}:${goal.clarificationPhase}:${goal.clarificationMessages.length}`;
   const [submittedKey, setSubmittedKey] = useState<string | null>(null);
   const alreadySubmitted = submittedKey === answerKey;
@@ -232,12 +249,12 @@ function withAlpha(hex: string, alpha: number): string {
 
 const styles = StyleSheet.create({
   workspace: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, minWidth: 0, overflow: "hidden" },
+  recoveryPane: { paddingHorizontal: 16, paddingTop: 16, gap: 8 },
   header: { flexDirection: "row", alignItems: "flex-start", gap: 16, padding: 20, borderBottomWidth: StyleSheet.hairlineWidth },
   headerCopy: { flex: 1, gap: 6, minWidth: 0 },
   goalSymbol: { width: 38, height: 38, borderRadius: 10, alignItems: "center", justifyContent: "center" },
   kickerRow: { flexDirection: "row", gap: 8, alignItems: "center", flexWrap: "wrap" },
   riskBadge: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 2 },
-  headerActions: { flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" },
   headerButton: { minHeight: 44, borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, paddingHorizontal: 12, justifyContent: "center" },
   specPane: { padding: 20, gap: 20 },
   contractBanner: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 11, paddingVertical: 16, paddingHorizontal: 14, flexDirection: "row", alignItems: "center", gap: 11 },

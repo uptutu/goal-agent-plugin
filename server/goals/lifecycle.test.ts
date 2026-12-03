@@ -48,6 +48,23 @@ describe("transitionGoal", () => {
     expect(paused.status).toBe("paused");
     expect(transitionGoal(paused, { type: "resume" }).status).toBe("approved");
   });
+  it.each([
+    ["blocked", "running"],
+    ["failed", "verifying"],
+    ["paused", "planning"],
+  ] as const)("keeps the original resume stage when stopping %s", (status, resumeStatus) => {
+    const stopped = transitionGoal({ ...base, status, resumeStatus }, { type: "cancel" });
+    expect(stopped).toMatchObject({ status: "canceled", resumeStatus });
+  });
+  it.each(["running", "verifying", "reviewing", "pr-open"] as const)("uses the current %s stage instead of stale resumeStatus", (status) => {
+    const stopped = transitionGoal({ ...base, status, resumeStatus: "running" }, { type: "cancel" });
+    expect(stopped.resumeStatus).toBe(status);
+  });
+  it.each(["canceled", "rejected"] as const)("keeps repeated stop requests idempotent for %s goals", (status) => {
+    const terminal = { ...base, status, resumeStatus: "running" as const };
+    expect(transitionGoal(terminal, { type: "cancel" })).toBe(terminal);
+    expect(transitionGoal(terminal, { type: "reject" })).toBe(terminal);
+  });
   it.each(["merged", "paused", "canceled", "rejected", "failed"] as const)("does not block or fail a terminal/stopped %s goal", (status) => {
     expect(() => transitionGoal({ ...base, status }, { type: "block", reason: "x" })).toThrow(DomainError);
     expect(() => transitionGoal({ ...base, status }, { type: "fail", reason: "x" })).toThrow(DomainError);

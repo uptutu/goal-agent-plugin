@@ -211,6 +211,7 @@ describe("clarification runs in the background", () => {
       expect(paseo.createAgent).toHaveBeenCalledTimes(1);
       const stored = await store.read<GoalRecord>("goals", "goal_concurrent");
       expect([...(stored?.clarificationAnswers ?? [])].sort()).toEqual(["first", "second"]);
+      expect(stored?.revision).toBe(3);
     } finally {
       paseo.settle({ status: "idle", lastMessage: JSON.stringify({ kind: "questions", questions: ["Which scope?"] }) });
       await dispose();

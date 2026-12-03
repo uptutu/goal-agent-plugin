@@ -1,8 +1,8 @@
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
-import type { GoalSpec, StoredEvent } from "../../shared/model";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { GoalRecord, GoalSpec, StoredEvent } from "../../shared/model";
 import { GoalRecordSchema } from "../../shared/model";
 import { StateStore } from "../state/store";
 import { GoalService } from "./service";
@@ -71,16 +71,397 @@ describe("GoalService", () => {
     expect(reworked.questionnaire).toBeUndefined();
     await expect(service.confirm(goal.id, spec)).rejects.toThrow(/awaiting-confirmation/i);
   });
-  it("resumes a permission-blocked run and expires its old lease", async () => {
-    const goal = GoalRecordSchema.parse({ ...(await service.create({ workspaceId: "wks_a", rawInput: "Add export" })), status: "blocked", resumeStatus: "running" });
+  it("records risk approval without resuming execution or rewriting its lock", async () => {
+    const goal = GoalRecordSchema.parse({
+      ...(await service.create({ workspaceId: "wks_a", rawInput: "Add export" })),
+      status: "blocked",
+      resumeStatus: "running",
+      specHash: "new-spec",
+    });
     await store.write("goals", goal.id, goal);
-    await store.write("locks", goal.id, { executionId: "old", goalId: goal.id, step: "run", leaseExpiresAt: "2099-01-01T00:00:00.000Z", status: "confirmed" });
-    expect((await service.approveRisk(goal.id, "approve", "Handled in Paseo")).status).toBe("running");
-    expect(await store.read("locks", goal.id)).toMatchObject({ status: "unknown", leaseExpiresAt: "1970-01-01T00:00:00.000Z" });
+    const oldLock = { executionId: "old", goalId: goal.id, step: "run", leaseExpiresAt: "2099-01-01T00:00:00.000Z", status: "confirmed" as const };
+    await store.write("locks", goal.id, oldLock);
+    await store.write("runs", "old", {
+      id: "old", goalId: goal.id, attempt: 1, status: "failed", specHash: "old-spec",
+      currentStep: "implement", startedAt: clock(), finishedAt: clock(),
+    });
+    const approved = await service.approveRisk(goal.id, "approve", "Handled in Paseo");
+    expect(approved).toMatchObject({ status: "blocked", resumeStatus: "running", riskApproval: { decision: "approve" } });
+    expect(await store.read("locks", goal.id)).toEqual(oldLock);
+    expect(await store.read<GoalRecord>("goals", goal.id)).toMatchObject({ status: "blocked", riskApproval: { decision: "approve" } });
+  });
+  it("archives and restores a stopped goal without changing its execution status", async () => {
+    const created = await service.create({ workspaceId: "wks_a", rawInput: "Add export" });
+    const stopped = GoalRecordSchema.parse({ ...created, status: "failed", resumeStatus: "running" });
+    await store.write("goals", created.id, stopped);
+
+    const archived = await service.organize(created.id, "archive", "wks_a");
+    expect(archived).toMatchObject({ status: "failed", resumeStatus: "running", archivedAt: clock() });
+    expect(archived.deletedAt).toBeUndefined();
+    const repeated = await service.organize(created.id, "archive", "wks_a");
+    expect(repeated.revision).toBe(archived.revision);
+
+    const restored = await service.organize(created.id, "restore", "wks_a");
+    expect(restored).toMatchObject({ status: "failed", resumeStatus: "running" });
+    expect(restored.archivedAt).toBeUndefined();
+    expect(restored.deletedAt).toBeUndefined();
+  });
+  it("only trashes stopped goals and scopes organization to the owning project", async () => {
+    const running = GoalRecordSchema.parse({
+      ...(await service.create({ workspaceId: "wks_a", rawInput: "Running goal" })),
+      status: "running",
+    });
+    await store.write("goals", running.id, running);
+    await expect(service.organize(running.id, "trash", "wks_a")).rejects.toMatchObject({ code: "INVALID_TRANSITION" });
+    await expect(service.organize(running.id, "trash", "wks_b")).rejects.toMatchObject({ code: "NOT_FOUND" });
+
+    const canceled = GoalRecordSchema.parse({ ...running, status: "canceled", resumeStatus: "running" });
+    await store.write("goals", running.id, canceled);
+    const trashed = await service.organize(running.id, "trash", "wks_a");
+    expect(trashed).toMatchObject({ status: "canceled", resumeStatus: "running", deletedAt: clock() });
+    expect(trashed.archivedAt).toBeUndefined();
+  });
+  it.each(["archive", "trash", "restore"] as const)("repairs a failed %s audit by durable transition identity", async action => {
+    let now = "2026-12-03T00:00:00.000Z";
+    const timedService = new GoalService({ store, clock: () => now });
+    let goal = GoalRecordSchema.parse({
+      ...(await timedService.create({ workspaceId: "wks_a", rawInput: `${action} audit repair` })),
+      status: "failed",
+      resumeStatus: "verifying",
+    });
+    await store.write("goals", goal.id, goal);
+    if (action === "restore") {
+      goal = await timedService.organize(goal.id, "archive", "wks_a");
+    }
+
+    const compareAndSwap = store.compareAndSwap.bind(store);
+    let failAudit = true;
+    vi.spyOn(store, "compareAndSwap").mockImplementation(async (collection, id, matches, value) => {
+      if (collection === "events" && (value as StoredEvent).action === `goal.${action}` && failAudit) {
+        failAudit = false;
+        throw new Error("audit store unavailable");
+      }
+      return compareAndSwap(collection, id, matches, value);
+    });
+
+    await expect(timedService.organize(goal.id, action, "wks_a")).rejects.toThrow("audit store unavailable");
+    const persisted = await timedService.get(goal.id, "wks_a", { includeHidden: true });
+    expect(persisted.organizationTransition).toMatchObject({ action });
+    now = "2026-12-03T01:00:00.000Z";
+    await expect(timedService.organize(goal.id, action, "wks_a")).resolves.toMatchObject({
+      organizationTransition: persisted.organizationTransition,
+    });
+    const events = (await store.list<StoredEvent>("events")).filter(event => event.action === `goal.${action}`);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      at: persisted.organizationTransition?.at,
+      result: persisted.organizationTransition?.result,
+      details: { transitionId: persisted.organizationTransition?.id },
+    });
+  });
+  it("does not infer a missing organization audit from visibility or revision alone", async () => {
+    const goal = GoalRecordSchema.parse({
+      ...(await service.create({ workspaceId: "wks_a", rawInput: "Legacy archived goal" })),
+      status: "failed",
+      archivedAt: clock(),
+    });
+    await store.write("goals", goal.id, goal);
+
+    const result = await service.organize(goal.id, "archive", "wks_a");
+
+    expect(result.revision).toBe(goal.revision);
+    expect(result.organizationTransition).toBeUndefined();
+    expect((await store.list<StoredEvent>("events")).filter(event => event.action === "goal.archive")).toHaveLength(0);
+  });
+  it("repairs a pending organization audit before replacing its transition identity", async () => {
+    const goal = GoalRecordSchema.parse({
+      ...(await service.create({ workspaceId: "wks_a", rawInput: "Replace archive with trash" })),
+      status: "failed",
+    });
+    await store.write("goals", goal.id, goal);
+    const compareAndSwap = store.compareAndSwap.bind(store);
+    let failArchiveAudit = true;
+    vi.spyOn(store, "compareAndSwap").mockImplementation(async (collection, id, matches, value) => {
+      if (collection === "events" && (value as StoredEvent).action === "goal.archive" && failArchiveAudit) {
+        failArchiveAudit = false;
+        throw new Error("audit store unavailable");
+      }
+      return compareAndSwap(collection, id, matches, value);
+    });
+
+    await expect(service.organize(goal.id, "archive", "wks_a")).rejects.toThrow("audit store unavailable");
+    const archiveTransition = (await service.get(goal.id, "wks_a", { includeHidden: true })).organizationTransition;
+    await expect(service.organize(goal.id, "trash", "wks_a")).resolves.toMatchObject({ deletedAt: clock() });
+
+    const events = await store.list<StoredEvent>("events");
+    expect(events.filter(event => event.action === "goal.archive")).toMatchObject([
+      { details: { transitionId: archiveTransition?.id } },
+    ]);
+    expect(events.filter(event => event.action === "goal.trash")).toHaveLength(1);
+  });
+  it("keeps one stop audit identity across organization changes and preserves its first timestamp", async () => {
+    let now = "2026-12-03T00:00:00.000Z";
+    const timedService = new GoalService({ store, clock: () => now });
+    const goal = GoalRecordSchema.parse({
+      ...(await timedService.create({ workspaceId: "wks_a", rawInput: "Stop audit identity" })),
+      status: "failed",
+      resumeStatus: "verifying",
+    });
+    await store.write("goals", goal.id, goal);
+
+    const canceled = await timedService.cancel(goal.id);
+    const firstEvent = (await store.list<StoredEvent>("events")).find(event => event.action === "goal.cancel");
+    now = "2026-12-03T00:01:00.000Z";
+    await timedService.organize(goal.id, "archive", "wks_a");
+    await timedService.organize(goal.id, "restore", "wks_a");
+    const repeated = await timedService.cancel(goal.id);
+
+    expect(repeated.stopTransition).toEqual(canceled.stopTransition);
+    expect((await store.list<StoredEvent>("events")).filter(event => event.action === "goal.cancel")).toEqual([firstEvent]);
+    expect(firstEvent).toMatchObject({
+      at: "2026-12-03T00:00:00.000Z",
+      details: { transitionId: canceled.stopTransition?.id },
+    });
+  });
+  it("repairs the winning stop audit when a different stop action is retried", async () => {
+    let now = "2026-12-03T00:00:00.000Z";
+    const timedService = new GoalService({ store, clock: () => now });
+    const goal = GoalRecordSchema.parse({
+      ...(await timedService.create({ workspaceId: "wks_a", rawInput: "Repair winning stop" })),
+      status: "failed",
+    });
+    await store.write("goals", goal.id, goal);
+    const compareAndSwap = store.compareAndSwap.bind(store);
+    let failAudit = true;
+    vi.spyOn(store, "compareAndSwap").mockImplementation(async (collection, id, matches, value) => {
+      if (collection === "events" && (value as StoredEvent).action === "goal.cancel" && failAudit) {
+        failAudit = false;
+        throw new Error("audit store unavailable");
+      }
+      return compareAndSwap(collection, id, matches, value);
+    });
+
+    await expect(timedService.cancel(goal.id)).rejects.toThrow("audit store unavailable");
+    const winner = await timedService.get(goal.id);
+    now = "2026-12-03T01:00:00.000Z";
+    await expect(timedService.reject(goal.id)).resolves.toMatchObject({ status: "canceled" });
+
+    expect((await store.list<StoredEvent>("events")).filter(event => event.action === "goal.cancel")).toMatchObject([
+      { at: winner.stopTransition?.at, result: "canceled", details: { transitionId: winner.stopTransition?.id } },
+    ]);
+    expect((await store.list<StoredEvent>("events")).filter(event => event.action === "goal.reject")).toHaveLength(0);
+  });
+  it("repairs a restore audit with its original result after cancellation", async () => {
+    let now = "2026-12-03T00:00:00.000Z";
+    const timedService = new GoalService({ store, clock: () => now });
+    const created = await timedService.create({ workspaceId: "wks_a", rawInput: "Repair restore audit" });
+    const goal = GoalRecordSchema.parse({ ...created, status: "failed" });
+    await store.write("goals", goal.id, goal);
+    await timedService.organize(goal.id, "archive", "wks_a");
+    const compareAndSwap = store.compareAndSwap.bind(store);
+    let failAudit = true;
+    vi.spyOn(store, "compareAndSwap").mockImplementation(async (collection, id, matches, value) => {
+      if (collection === "events" && (value as StoredEvent).action === "goal.restore" && failAudit) {
+        failAudit = false;
+        throw new Error("audit store unavailable");
+      }
+      return compareAndSwap(collection, id, matches, value);
+    });
+
+    await expect(timedService.organize(goal.id, "restore", "wks_a")).rejects.toThrow("audit store unavailable");
+    const restored = await timedService.get(goal.id, "wks_a", { includeHidden: true });
+    now = "2026-12-03T01:00:00.000Z";
+    await timedService.cancel(goal.id);
+    await timedService.organize(goal.id, "restore", "wks_a");
+
+    expect((await store.list<StoredEvent>("events")).filter(event => event.action === "goal.restore")).toMatchObject([
+      { at: restored.organizationTransition?.at, result: "failed", details: { transitionId: restored.organizationTransition?.id } },
+    ]);
+  });
+  it.each(["pause", "cancel", "reject"] as const)("atomically invalidates a pending recovery request on %s", async action => {
+    const goal = GoalRecordSchema.parse({
+      ...(await service.create({ workspaceId: "wks_a", rawInput: `Stop pending recovery with ${action}` })),
+      status: "ready",
+      specHash: "spec-current",
+      recoveryRequest: {
+        id: `request_${action}`,
+        action: "retry-implementation",
+        sourceRunId: "run_old",
+        targetRunId: "run_new",
+        requestedAt: clock(),
+        specHash: "spec-current",
+      },
+    });
+    await store.write("goals", goal.id, goal);
+
+    const stopped = action === "pause"
+      ? await service.pause(goal.id)
+      : action === "cancel"
+        ? await service.cancel(goal.id)
+        : await service.reject(goal.id);
+
+    expect(stopped.revision).toBe(goal.revision + 1);
+    expect(stopped.recoveryRequest).toBeUndefined();
+    const persisted = await store.read<GoalRecord>("goals", goal.id);
+    expect(persisted?.revision).toBe(goal.revision + 1);
+    expect(persisted?.recoveryRequest).toBeUndefined();
+  });
+  it("rejects legacy resume for a goal with a stale execution run binding", async () => {
+    const goal = GoalRecordSchema.parse({
+      ...(await service.create({ workspaceId: "wks_a", rawInput: "Prevent legacy execution resume" })),
+      status: "paused",
+      resumeStatus: "running",
+      specHash: "current-spec",
+    });
+    await store.write("goals", goal.id, goal);
+    await store.write("runs", "stale-run", {
+      id: "stale-run",
+      goalId: goal.id,
+      attempt: 1,
+      status: "failed",
+      specHash: "old-spec",
+      currentStep: "implement",
+      startedAt: clock(),
+      finishedAt: clock(),
+    });
+
+    await expect(service.resume(goal.id)).rejects.toMatchObject({ code: "INVALID_TRANSITION" });
+    expect(await service.get(goal.id)).toMatchObject({ status: "paused", resumeStatus: "running" });
+  });
+  it("preserves the actual stage when a goal is canceled from paused", async () => {
+    const goal = GoalRecordSchema.parse({
+      ...(await service.create({ workspaceId: "wks_a", rawInput: "Pause and cancel" })),
+      status: "paused",
+      resumeStatus: "verifying",
+    });
+    await store.write("goals", goal.id, goal);
+    expect(await service.cancel(goal.id)).toMatchObject({ status: "canceled", resumeStatus: "verifying" });
+  });
+  it("does not rewrite revision or audit on a repeated cancellation", async () => {
+    const created = await service.create({ workspaceId: "wks_a", rawInput: "Cancel once" });
+    const stopped = GoalRecordSchema.parse({ ...created, status: "blocked", resumeStatus: "running" });
+    await store.write("goals", created.id, stopped);
+    const canceled = await service.cancel(created.id);
+    const repeated = await service.cancel(created.id);
+    expect(canceled).toMatchObject({ status: "canceled", resumeStatus: "running" });
+    expect(repeated.revision).toBe(canceled.revision);
+    expect((await store.list<StoredEvent>("events")).filter((event) => event.action === "goal.cancel")).toHaveLength(1);
+  });
+  it("does not let a stale resume overwrite a concurrent archive", async () => {
+    let allowReads: () => void = () => undefined;
+    const bothRead = new Promise<void>((resolve) => { allowReads = resolve; });
+    let goalReads = 0;
+    let goalId = "";
+    class ReadBarrierStore extends StateStore {
+      override async read<T>(collection: string, id: string): Promise<T | null> {
+        const value = await super.read<T>(collection, id);
+        if (collection === "goals" && id === goalId && goalReads < 2) {
+          goalReads += 1;
+          if (goalReads === 2) allowReads();
+          await bothRead;
+        }
+        return value;
+      }
+    }
+    const barrierStore = new ReadBarrierStore(store.root);
+    const barrierService = new GoalService({ store: barrierStore, clock });
+    const created = await barrierService.create({ workspaceId: "wks_a", rawInput: "Resume race" });
+    goalId = created.id;
+    const paused = GoalRecordSchema.parse({ ...created, status: "paused", resumeStatus: "approved" });
+    await barrierStore.write("goals", goalId, paused);
+
+    const results = await Promise.allSettled([
+      barrierService.resume(goalId),
+      barrierService.organize(goalId, "archive", "wks_a"),
+    ]);
+    const final = await barrierService.get(goalId, "wks_a", { includeHidden: true });
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    if (final.archivedAt) expect(final.status).toBe("paused");
+    else expect(final.status).toBe("approved");
+  });
+  it("rejects direct lifecycle execution on hidden goals", async () => {
+    const created = await service.create({ workspaceId: "wks_a", rawInput: "Hidden goal" });
+    const hidden = GoalRecordSchema.parse({ ...created, status: "paused", resumeStatus: "running", archivedAt: clock() });
+    await store.write("goals", created.id, hidden);
+    await expect(service.resume(created.id)).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(service.approveRisk(created.id, "approve", "resume")).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
   it("does not approve risk on a non-blocked goal", async () => {
     const goal = await service.create({ workspaceId: "wks_a", rawInput: "Add export" });
     await expect(service.approveRisk(goal.id, "approve", "looks safe")).rejects.toThrow(/blocked/i);
+  });
+  it("allows an explicit risk decision revision without resuming a blocked goal", async () => {
+    const goal = GoalRecordSchema.parse({
+      ...(await service.create({ workspaceId: "wks_a", rawInput: "Revise risk decision" })),
+      status: "blocked",
+      resumeStatus: "running",
+    });
+    await store.write("goals", goal.id, goal);
+
+    const rejected = await service.approveRisk(goal.id, "reject", "Needs another review");
+    const approved = await service.approveRisk(goal.id, "approve", "Reviewed the revised plan");
+
+    expect(rejected).toMatchObject({ status: "blocked", riskApproval: { decision: "reject" } });
+    expect(approved).toMatchObject({
+      status: "blocked",
+      resumeStatus: "running",
+      riskApproval: { decision: "approve", reason: "Reviewed the revised plan" },
+    });
+    expect((await store.list<StoredEvent>("events")).filter(event => event.action === "goal.approveRisk")).toHaveLength(2);
+  });
+  it("repairs a persisted risk approval audit without replacing execution state", async () => {
+    const goal = GoalRecordSchema.parse({
+      ...(await service.create({ workspaceId: "wks_a", rawInput: "Approve interrupted run" })),
+      status: "blocked",
+      resumeStatus: "running",
+    });
+    await store.write("goals", goal.id, goal);
+    const oldLock = { executionId: "expired", goalId: goal.id, step: "run", leaseExpiresAt: "1970-01-01T00:00:00.000Z", status: "unknown" as const };
+    await store.write("locks", goal.id, oldLock);
+    const compareAndSwap = store.compareAndSwap.bind(store);
+    vi.spyOn(store, "compareAndSwap").mockImplementation(async (collection, id, matches, value) => {
+      const saved = await compareAndSwap(collection, id, matches, value);
+      if (collection === "goals" && id === goal.id && (value as GoalRecord).riskApproval) {
+        await store.write("locks", goal.id, { ...oldLock, executionId: "scheduler-owned", status: "pending", leaseExpiresAt: "2099-01-01T00:00:00.000Z" });
+      }
+      return saved;
+    });
+
+    await expect(service.approveRisk(goal.id, "approve", "Reviewed")).resolves.toMatchObject({ status: "blocked", riskApproval: { decision: "approve" } });
+    await expect(service.approveRisk(goal.id, "approve", "Reviewed")).resolves.toMatchObject({ status: "blocked", riskApproval: { decision: "approve" } });
+    await expect(service.approveRisk(goal.id, "reject", "Reviewed")).resolves.toMatchObject({ status: "blocked", riskApproval: { decision: "reject" } });
+    expect(await store.read("locks", goal.id)).toMatchObject({ executionId: "scheduler-owned", status: "pending" });
+    expect(await service.get(goal.id)).toMatchObject({ status: "blocked", resumeStatus: "running" });
+    expect((await store.list<StoredEvent>("events")).filter(event => event.action === "goal.approveRisk")).toHaveLength(2);
+  });
+  it("repairs a stop audit event after its first append fails", async () => {
+    const goal = GoalRecordSchema.parse({
+      ...(await service.create({ workspaceId: "wks_a", rawInput: "Cancel audit repair" })),
+      status: "failed",
+      resumeStatus: "verifying",
+    });
+    await store.write("goals", goal.id, goal);
+    const compareAndSwap = store.compareAndSwap.bind(store);
+    let failStopAudit = true;
+    vi.spyOn(store, "compareAndSwap").mockImplementation(async (collection, id, matches, value) => {
+      if (collection === "events" && (value as StoredEvent).action === "goal.cancel" && failStopAudit) {
+        failStopAudit = false;
+        throw new Error("audit store unavailable");
+      }
+      return compareAndSwap(collection, id, matches, value);
+    });
+    await expect(service.cancel(goal.id)).rejects.toThrow("audit store unavailable");
+    expect(await service.cancel(goal.id)).toMatchObject({ status: "canceled", resumeStatus: "verifying" });
+    expect((await store.list<StoredEvent>("events")).filter(event => event.action === "goal.cancel")).toHaveLength(1);
+  });
+  it("lets concurrent stop requests return the winning state with one audit", async () => {
+    const created = await service.create({ workspaceId: "wks_a", rawInput: "Concurrent stop" });
+    const blocked = GoalRecordSchema.parse({ ...created, status: "blocked", resumeStatus: "running" });
+    await store.write("goals", created.id, blocked);
+    const outcomes = await Promise.all([service.cancel(created.id), service.reject(created.id)]);
+    expect(outcomes.every(goal => goal.status === outcomes[0]?.status)).toBe(true);
+    expect(["canceled", "rejected"]).toContain(outcomes[0]?.status);
+    expect((await store.list<StoredEvent>("events")).filter(event => ["goal.cancel", "goal.reject"].includes(event.action))).toHaveLength(1);
   });
   it("persists a batch draft without approving or invoking the agent", async () => {
     const goal = await service.create({ workspaceId: "wks_a", rawInput: "Add export" });
@@ -100,6 +481,24 @@ describe("GoalService", () => {
     expect(confirmed.assumptions).toEqual(["No XML"]);
     expect(confirmed.goalUnderstanding?.spec.title).toBe("Edited export");
     expect(confirmed.specHash).toMatch(/^[a-f0-9]{64}$/);
+  });
+  it("deduplicates only confirmations with the same understanding", async () => {
+    const goal = await service.create({ workspaceId: "wks_a", rawInput: "Add export" });
+    await service.propose(goal.id, spec);
+    const understanding = { restatement: "Export the agreed ledger", assumptions: ["CSV only"] };
+    const confirmed = await service.confirm(goal.id, spec, "paseo-client", undefined, understanding);
+    const repeated = await service.confirm(goal.id, spec, "paseo-client", undefined, understanding);
+
+    expect(repeated.revision).toBe(confirmed.revision);
+    await expect(service.confirm(goal.id, spec, "paseo-client", undefined, {
+      ...understanding,
+      restatement: "Export a different ledger",
+    })).rejects.toMatchObject({ code: "INVALID_TRANSITION" });
+    await expect(service.confirm(goal.id, spec, "paseo-client", undefined, {
+      ...understanding,
+      assumptions: ["CSV and JSON"],
+    })).rejects.toMatchObject({ code: "INVALID_TRANSITION" });
+    expect((await store.list<StoredEvent>("events")).filter(event => event.action === "goal.confirm")).toHaveLength(1);
   });
   it("returns a ready understanding to the existing questionnaire for explicit rework", async () => {
     const goal = await service.create({ workspaceId: "wks_a", rawInput: "Add export" });

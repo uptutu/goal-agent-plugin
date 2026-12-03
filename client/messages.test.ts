@@ -82,10 +82,22 @@ describe("Paseo translations", () => {
       expect(goalStatusLabel("awaiting-confirmation", t)).toBe("待确认");
       expect(formatEvidenceStatus("not_run", t)).toBe("未运行");
       expect(executionStepLabel("verify", t)).toBe("验证");
-      expect(executionStepLabel("custom-step", t)).toBe("custom-step");
+      expect(executionStepLabel("custom-step", t)).toBe("尚未记录执行阶段");
+      expect(t("goals.recovery.continue")).toBe("保留已有修改并继续完成");
+      expect(t("goals.recovery.retryImplementation")).toBe("保留已有修改并修复失败");
+      expect(t("goals.recovery.retryVerification")).toBe("重新验证这次修改");
+      expect(t("goals.recovery.retryDelivery")).toBe("核对远端状态并继续交付这次修改");
+      expect(t("goals.recovery.restoreBeforeAction")).toBe("请先恢复此目标，再继续或重试。");
+      expect(t("goals.recovery.continueDetail")).toContain("不会代替你答复");
+      expect(t("goals.recovery.retryDeliveryDetail")).toContain("只有确认不存在时才补建");
+      expect(t("goals.recovery.retryDeliveryDetail")).toContain("同一提交");
+      expect(t("goals.currentAttempt", { attempt: 2 })).toBe("当前尝试 · 第 2 次");
+      expect(t("goals.previousAttemptEvidence", { attempt: 1 })).toBe("历史尝试的证据 · 第 1 次");
       expect(t("migration.mapped", { legacy: "<legacy>", project: "project:v1:proj_a" })).toBe("已将 <legacy> 映射到 project:v1:proj_a");
       expect(legacyMappingBanner(legacy, t)?.title).toBe("有 1 个旧项目尚未映射到项目");
       app.setLocale("fr");
+      expect(t("goals.recovery.continue")).toBe("Keep existing changes and continue");
+      expect(t("goals.recovery.retryDelivery")).toBe("Check remote status and continue delivering this change");
       expect(legacyMappingBanner(legacy, t)?.title).toBe("1 legacy project is not mapped to a Project");
       expect(legacyMappingBanner({ ...legacy, unmapped: ["project_1", "project_2"] }, t)?.title).toBe("2 legacy projects are not mapped to Projects");
     } finally {

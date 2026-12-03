@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { GoalSpec } from "./model";
-import { goalCreateRpc, goalAnswerRpc, goalConfirmRpc, goalActionRpc, goalProposeRpc, goalQuestionnaireRpc, goalQuestionnaireDraftRpc, riskApprovalRpc } from "./rpc";
+import { goalCreateRpc, goalAnswerRpc, goalConfirmRpc, goalActionRpc, goalProposeRpc, goalQuestionnaireRpc, goalQuestionnaireDraftRpc, goalRecoveryRpc, riskApprovalRpc } from "./rpc";
 import { settingsReadRpc, settingsSaveRpc } from "./settings-rpc";
 import { goalSnapshotRpc } from "./snapshot";
 
@@ -12,7 +12,7 @@ const spec: GoalSpec = {
 
 describe("RPC contracts", () => {
   it("uses SDK-valid lowercase RPC names", () => {
-    for (const rpc of [goalCreateRpc, goalAnswerRpc, goalConfirmRpc, goalActionRpc, goalProposeRpc, riskApprovalRpc, settingsReadRpc, settingsSaveRpc]) {
+    for (const rpc of [goalCreateRpc, goalAnswerRpc, goalConfirmRpc, goalActionRpc, goalProposeRpc, goalRecoveryRpc, riskApprovalRpc, settingsReadRpc, settingsSaveRpc]) {
       expect(rpc.name).toMatch(/^[a-z][a-z0-9._-]*$/);
     }
   });
@@ -35,8 +35,10 @@ describe("RPC contracts", () => {
       [goalQuestionnaireRpc, { goalId: "goal_1", answers: [{ questionId: "q1", selectedOptionIds: [], customResponse: "", skipped: false }] }],
       [goalConfirmRpc, { goalId: "goal_1", spec }],
       [goalActionRpc, { goalId: "goal_1", action: "pause" }],
+      [goalActionRpc, { goalId: "goal_1", action: "archive" }],
       [goalProposeRpc, { goalId: "goal_1", spec }],
       [riskApprovalRpc, { goalId: "goal_1", decision: "approve", reason: "ok" }],
+      [goalRecoveryRpc, { goalId: "goal_1", action: "continue", requestId: "request_1" }],
     ];
     for (const [rpc, input] of goalIdInputs) {
       expect(rpc.input.safeParse(input).success, `${rpc.name} must reject input without workspaceId`).toBe(false);
@@ -47,8 +49,13 @@ describe("RPC contracts", () => {
     expect(goalCreateRpc.input.safeParse({ workspaceId: "project:v1:proj_1", rawInput: "Ship it" }).success).toBe(true);
     expect(goalAnswerRpc.input.safeParse({ workspaceId: "project:v1:proj_1", goalId: "goal_1", answer: "a" }).success).toBe(true);
     expect(goalActionRpc.input.safeParse({ workspaceId: "project:v1:proj_1", goalId: "goal_1", action: "pause" }).success).toBe(true);
+    for (const action of ["archive", "trash", "restore"]) {
+      expect(goalActionRpc.input.safeParse({ workspaceId: "project:v1:proj_1", goalId: "goal_1", action }).success).toBe(true);
+    }
     expect(goalConfirmRpc.input.safeParse({ workspaceId: "project:v1:proj_1", goalId: "goal_1", spec }).success).toBe(true);
     expect(riskApprovalRpc.input.safeParse({ workspaceId: "project:v1:proj_1", goalId: "goal_1", decision: "reject", reason: "too risky" }).success).toBe(true);
+    expect(goalRecoveryRpc.input.safeParse({ workspaceId: "project:v1:proj_1", goalId: "goal_1", action: "continue", requestId: "request_1" }).success).toBe(true);
+    expect(goalRecoveryRpc.input.safeParse({ workspaceId: "project:v1:proj_1", goalId: "goal_1", action: "continue", requestId: "../unsafe" }).success).toBe(false);
   });
 
   /**
@@ -82,5 +89,18 @@ describe("RPC contracts", () => {
     });
     expect(parsed.success).toBe(true);
     expect(parsed.success && parsed.data).not.toHaveProperty("projectId");
+  });
+
+  it("defaults organization metadata for legacy snapshot rows", () => {
+    const parsed = goalSnapshotRpc.output.parse({
+      home: "/state",
+      project: null,
+      goals: [{ id: "g1", owner: null, status: "failed", title: "Legacy", source: null, acceptance: [], allowPaths: [], forbidPaths: [], mergedSha: null, createdAt: null }],
+      proposals: [], runs: [],
+      loop: { running: false, pid: null, lastTickAt: null, lastIntakeAt: null, lastRsiAt: null, builds: 0, merges: 0, proposals: 0 },
+      metrics: { builds: 0, merges: 0, proposals: 0, failedRuns: 0, averageMergeDurationMs: null, notRunChecks: 0 },
+      readAt: "2026-12-03T00:00:00.000Z",
+    });
+    expect(parsed.goals[0]).toMatchObject({ archivedAt: null, deletedAt: null, resumeStatus: null });
   });
 });

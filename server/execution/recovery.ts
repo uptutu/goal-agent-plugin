@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Effect, GoalRecord, WorkflowRun } from "../../shared/model";
+import type { Effect, GoalRecord, GoalRecoveryAction, WorkflowRun } from "../../shared/model";
 import { transitionGoal } from "../goals/lifecycle";
 import { StateStore } from "../state/store";
 
@@ -14,6 +14,7 @@ import { StateStore } from "../state/store";
  */
 export type ExecutionRecoveryPlan =
   | { kind: "run" }
+  | { kind: "recover-request"; action: GoalRecoveryAction; targetRunId: string }
   | { kind: "resume-pr" }
   | { kind: "resume-execution"; runId: string }
   | { kind: "resume-verification"; runId: string; headSha: string }
@@ -56,6 +57,13 @@ async function outboundEffects(store: StateStore, goalId: string): Promise<Effec
  */
 export async function planGoalExecution(input: ExecutionRecoveryInput): Promise<ExecutionRecoveryPlan> {
   const { store, goal } = input;
+  if (goal.archivedAt || goal.deletedAt) return { kind: "skip", reason: `Goal ${goal.id} is hidden; restore it before recovery.` };
+  const recoveryRequest = goal.recoveryRequest;
+  if (recoveryRequest) {
+    const target = await store.read<WorkflowRun>("runs", recoveryRequest.targetRunId);
+    if (target?.finishedAt) return { kind: "skip", reason: `Recovery attempt ${target.id} is already settled.` };
+    return { kind: "recover-request", action: recoveryRequest.action, targetRunId: recoveryRequest.targetRunId };
+  }
   const run = await latestRun(store, goal.id);
 
   if (["approved", "ready"].includes(goal.status)) return { kind: "run" };
