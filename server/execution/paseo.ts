@@ -1,5 +1,5 @@
 import type { PaseoApi, PaseoAgentHandle } from "../paseo-types";
-import type { GoalRecord, WorkflowRun } from "../../shared/model";
+import type { GoalRecord, RunMemoryTraceEntry, WorkflowRun } from "../../shared/model";
 import type { ProjectConfig } from "../../shared/project";
 import { DomainError } from "../errors";
 import { runCommand, type CommandOptions, type CommandResult } from "../security/command";
@@ -7,9 +7,11 @@ type CommandRunner = (argv: string[], options?: CommandOptions) => Promise<Comma
 import { parsePlanningResponse } from "../goals/clarification";
 import { waitForAgentFinish } from "./wait";
 import { resolveAgentLaunch, type AgentLaunch } from "../provider";
-import type { ExecutionCheckpoint, ExecutionCheckpointStore, ExecutionCheckpointUpdate } from "./checkpoint";
+import type { ExecutionCheckpoint, ExecutionCheckpointStore, ExecutionCheckpointUpdate, PendingMemoryInjection } from "./checkpoint";
 
 export type Notifier = (input: { title: string; body: string; goalId: string }) => Promise<void>;
+export type PreparedMemoryContext = { context: string; references: RunMemoryTraceEntry[]; onInjected: () => Promise<void> };
+export type MemoryContextBuilder = (workspaceId: string, goal: GoalRecord, run: WorkflowRun) => Promise<string | PreparedMemoryContext>;
 /**
  * The checkpoint store of a run: the handles are persisted as soon as they exist.
  *
@@ -28,7 +30,8 @@ export type ExecutionResult =
   | { status: "error" | "timeout"; workspaceId: string; agentId: string; error: string };
 
 export class PaseoExecutor {
-  constructor(private options: { paseo: PaseoApi; notifier?: Notifier; command?: CommandRunner; isStopped?: (goalId: string) => Promise<boolean>; memoryContext?: (workspaceId: string) => Promise<string>; checkpoint?: CheckpointHook; workspaceFor?: WorkspaceResolver; beforeAgentLaunch?: (goal: GoalRecord) => Promise<void> }) {}
+  private injectedContexts = new WeakSet<PreparedMemoryContext>();
+  constructor(private options: { paseo: PaseoApi; notifier?: Notifier; command?: CommandRunner; isStopped?: (goalId: string) => Promise<boolean>; memoryContext?: MemoryContextBuilder; recoverMemoryInjection?: (goal: GoalRecord, run: WorkflowRun, pending: PendingMemoryInjection) => Promise<void>; checkpoint?: CheckpointHook; workspaceFor?: WorkspaceResolver; beforeAgentLaunch?: (goal: GoalRecord) => Promise<void> }) {}
 
   private async checkpoint(run: WorkflowRun, update: ExecutionCheckpointUpdate): Promise<void> {
     await this.options.checkpoint?.record(run, update);
@@ -36,6 +39,18 @@ export class PaseoExecutor {
 
   private async readCheckpoint(runId: string): Promise<ExecutionCheckpoint | null> {
     return (await this.options.checkpoint?.get(runId)) ?? null;
+  }
+
+  private async recordMemoryInjection(prepared: string | PreparedMemoryContext, run: WorkflowRun): Promise<void> {
+    if (typeof prepared === "string" || this.injectedContexts.has(prepared)) return;
+    await prepared.onInjected();
+    await this.checkpoint(run, { runId: run.id, goalId: run.goalId, memoryInjection: null });
+    this.injectedContexts.add(prepared);
+  }
+
+  private pendingMemoryInjection(prepared: string | PreparedMemoryContext, run: WorkflowRun): PendingMemoryInjection | undefined {
+    if (typeof prepared === "string" || this.injectedContexts.has(prepared) || !prepared.references.length) return undefined;
+    return { entries: prepared.references, specHash: run.specHash, at: new Date().toISOString() };
   }
 
   private async workspaceFor(goal: GoalRecord, run: WorkflowRun): Promise<ProjectConfig | null> {
@@ -48,6 +63,7 @@ export class PaseoExecutor {
 
   async startRun(workspace: ProjectConfig, goal: GoalRecord, run: WorkflowRun): Promise<ExecutionResult> {
     if (!goal.spec) throw new DomainError("INVALID_SPEC", "Cannot execute an unconfirmed goal");
+    run.specHash = goal.specHash;
     const command = this.options.command ?? runCommand;
     const gitBase = await command(["git", "rev-parse", workspace.baseBranch], { cwd: workspace.repoPath });
     if (gitBase.exitCode === 0) run.baseSha = gitBase.stdout.trim();
@@ -57,7 +73,6 @@ export class PaseoExecutor {
       source: { kind: "worktree", cwd: workspace.repoPath, action: "branch-off", baseBranch: workspace.baseBranch, branchName: `goal/${goal.id}`, worktreeSlug: `goal-${goal.id}` },
       metadata: { goalId: goal.id, runId: run.id, specHash: goal.specHash ?? "", ownerWorkspaceId: workspace.scope },
     });
-    const memoryContext = await this.options.memoryContext?.(workspace.scope) ?? "";
     // The worktree exists now. Record it before the planner starts, so a crash during planning
     // still leaves the recovery a worktree to inspect instead of an orphan directory.
     run.workspaceId = workspaceHandle.id;
@@ -67,13 +82,17 @@ export class PaseoExecutor {
       executionWorkspaceId: workspaceHandle.id, worktreePath: run.worktreePath,
       providerLaunch: agentLaunch, stage: "planning",
     });
+    const preparedMemory = await this.options.memoryContext?.(workspace.scope, goal, run) ?? "";
+    const memoryContext = typeof preparedMemory === "string" ? preparedMemory : preparedMemory.context;
     const planner = await this.createPlanner(workspaceHandle, goal, agentLaunch, memoryContext);
     run.agentIds = [planner.id];
     await this.checkpoint(run, {
       runId: run.id, goalId: goal.id, ownerWorkspaceId: workspace.scope,
       executionWorkspaceId: workspaceHandle.id, worktreePath: run.worktreePath,
       plannerAgentId: planner.id, providerLaunch: agentLaunch, stage: "planning",
+      memoryInjection: this.pendingMemoryInjection(preparedMemory, run),
     });
+    await this.recordMemoryInjection(preparedMemory, run);
     const planned = await waitForAgentFinish(planner);
     if (planned.status !== "idle") return { status: planned.status === "permission" ? "permission" : "error", workspaceId: workspaceHandle.id, agentId: planner.id, pendingPermissions: [], error: planned.error ?? `Planning ${planned.status}` };
     run.plan = parsePlanningResponse(planned.lastMessage ?? "").steps;
@@ -86,7 +105,9 @@ export class PaseoExecutor {
       runId: run.id, goalId: goal.id, ownerWorkspaceId: workspace.scope,
       executionWorkspaceId: workspaceHandle.id, worktreePath: run.worktreePath,
       plannerAgentId: planner.id, implementationAgentId: agent.id, providerLaunch: agentLaunch, stage: "implementing",
+      memoryInjection: this.pendingMemoryInjection(preparedMemory, run),
     });
+    await this.recordMemoryInjection(preparedMemory, run);
     const result = await this.wait(agent, goal.id);
     return this.report(goal, run, agent, result);
   }
@@ -123,6 +144,17 @@ export class PaseoExecutor {
    */
   async resumeRun(goal: GoalRecord, run: WorkflowRun): Promise<ExecutionResult> {
     const checkpoint = await this.readCheckpoint(run.id);
+    if (checkpoint?.memoryInjection) {
+      if (checkpoint.goalId !== goal.id || checkpoint.ownerWorkspaceId !== run.ownerWorkspaceId || !run.ownerWorkspaceId) {
+        throw new DomainError("NOT_FOUND", "The pending injection is not owned by this run");
+      }
+      if (checkpoint.memoryInjection.specHash !== run.specHash) throw new DomainError("STATE_CORRUPT", "The pending injection specification does not match the run");
+      if (!this.options.recoverMemoryInjection || (!checkpoint.implementationAgentId && !checkpoint.plannerAgentId)) {
+        throw new DomainError("STATE_CORRUPT", "The pending memory injection cannot be reconciled");
+      }
+      await this.options.recoverMemoryInjection(goal, run, checkpoint.memoryInjection);
+      await this.checkpoint(run, { runId: run.id, goalId: goal.id, memoryInjection: null });
+    }
     const workspace = await this.workspaceFor(goal, run);
     if (checkpoint?.implementationAgentId) return this.continueAgent(goal, run, checkpoint.implementationAgentId);
     if (checkpoint?.plannerAgentId) return this.continuePlanner(goal, run, checkpoint.plannerAgentId, checkpoint, workspace);
@@ -175,11 +207,13 @@ export class PaseoExecutor {
     const launch = checkpoint?.providerLaunch
       ?? (workspace ? await resolveAgentLaunch(this.options.paseo, workspace.repoPath, goal.provider ?? workspace.provider) : undefined);
     if (!launch) throw new DomainError("INVALID_INPUT", "The interrupted run has no recorded agent launch and its Project is not available");
-    const memoryContext = workspace ? await this.options.memoryContext?.(workspace.scope) ?? "" : "";
+    const preparedMemory = workspace ? await this.options.memoryContext?.(workspace.scope, goal, run) ?? "" : "";
+    const memoryContext = typeof preparedMemory === "string" ? preparedMemory : preparedMemory.context;
     if (!run.plan?.length) {
       const planner = await this.createPlanner(handle, goal, launch, memoryContext);
       run.agentIds = [...new Set([...run.agentIds, planner.id])];
-      await this.checkpoint(run, { runId: run.id, goalId: goal.id, plannerAgentId: planner.id, providerLaunch: launch, stage: "planning" });
+      await this.checkpoint(run, { runId: run.id, goalId: goal.id, ownerWorkspaceId: run.ownerWorkspaceId, plannerAgentId: planner.id, providerLaunch: launch, stage: "planning", memoryInjection: this.pendingMemoryInjection(preparedMemory, run) });
+      await this.recordMemoryInjection(preparedMemory, run);
       const planned = await this.wait(planner, goal.id);
       if (planned.status !== "idle") {
         return { status: planned.status === "permission" ? "permission" : "error", workspaceId: run.workspaceId, agentId: planner.id, pendingPermissions: [], error: planned.error ?? `Planning ${planned.status}` };
@@ -188,7 +222,8 @@ export class PaseoExecutor {
     }
     const agent = await this.createImplementation(handle, goal, run, launch, memoryContext);
     run.agentIds = [...new Set([...run.agentIds, agent.id])];
-    await this.checkpoint(run, { runId: run.id, goalId: goal.id, implementationAgentId: agent.id, providerLaunch: launch, stage: "implementing" });
+    await this.checkpoint(run, { runId: run.id, goalId: goal.id, ownerWorkspaceId: run.ownerWorkspaceId, implementationAgentId: agent.id, providerLaunch: launch, stage: "implementing", memoryInjection: this.pendingMemoryInjection(preparedMemory, run) });
+    await this.recordMemoryInjection(preparedMemory, run);
     const result = await this.wait(agent, goal.id);
     return this.report(goal, run, agent, result);
   }

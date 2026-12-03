@@ -41,6 +41,16 @@ export function useSettings() {
   };
 }
 
-export const clientMocks = { HostContext, defineTranslations, useTranslation, useRpc, useSettings };
+export function usePaseo() {
+  return {
+    providers: {
+      snapshot: async () => ({ entries: [] }),
+      waitForReady: async () => ({ entries: [] }),
+      subscribe: () => () => undefined,
+    },
+  };
+}
+
+export const clientMocks = { HostContext, defineTranslations, useTranslation, useRpc, useSettings, usePaseo };
 void React;
 void Text;

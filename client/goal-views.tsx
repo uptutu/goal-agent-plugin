@@ -5,6 +5,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import type { GoalSnapshot } from "../shared/snapshot";
 import type { GoalSpec } from "../shared/model";
+import { shortGoalId } from "../shared/goal-title";
 import { goalActionRpc } from "../shared/rpc";
 import { EmptyState, SectionHeader, StatusBadge } from "./components";
 import { GoalEvidence } from "./goal-composer";
@@ -76,7 +77,7 @@ export function GoalsView({ data, theme, mode, selectedGoalId, onSelectGoal, onC
           })}
         </View>
         <View nativeID="goal-agent-goal-detail" style={[styles.detailHost, singleColumn ? styles.fullWidth : styles.workspaceDetailColumn]}>
-          <GoalWorkspace key={selected.id} goal={selected} executions={data.executions} evidence={data.evidence} events={data.events} onChanged={onChanged} theme={theme} mode={mode} cwd={data.project?.directory} />
+          <GoalWorkspace key={selected.id} goal={selected} executions={data.executions} evidence={data.evidence} events={data.events} onChanged={onChanged} onRefresh={onChanged} theme={theme} mode={mode} cwd={data.project?.directory} />
         </View>
       </View>
     </View>
@@ -266,8 +267,10 @@ export function EvidenceView({ data, theme, mode, selectedGoalId, onOpenView }: 
       ) : null}
       <View nativeID="goal-agent-evidence-table" style={[styles.panel, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
         <View style={styles.panelHead}>
+          {/* The full id is the technical locator; a raw uuid in front of the title would cover
+              the summary a person reads. */}
           <Text numberOfLines={1} style={[styles.panelTitle, { color: theme.colors.text, flex: 1 }]}>
-            {goal ? `${goal.id} · ${goal.title}` : t("pages.evidence.title")}
+            {goal ? `${shortGoalId(goal.id)} · ${goal.title}` : t("pages.evidence.title")}
           </Text>
         </View>
         {items.length === 0 ? (

@@ -13,7 +13,7 @@ import { StateStore, resolveStateDir } from "./server/state/store";
 import { migrateLegacyState } from "./server/state/migrations";
 import { migrateWorkspaceState } from "./server/state/workspace-migration";
 import { GoalService } from "./server/goals/service";
-import { buildClarificationPrompt, buildUnderstandingPrompt, parseClarificationResponse, validateQuestionnaireAnswers } from "./server/goals/clarification";
+import { buildClarificationCorrectionPrompt, buildClarificationPrompt, buildUnderstandingPrompt, parseClarificationResponse, validateQuestionnaireAnswers } from "./server/goals/clarification";
 import { transitionGoal } from "./server/goals/lifecycle";
 import { Scheduler } from "./server/scheduler";
 import { PaseoExecutor } from "./server/execution/paseo";
@@ -31,6 +31,7 @@ import { createBootGate } from "./server/boot-gate";
 import { setupSuggestRpc } from "./shared/setup-rpc";
 import { suggestStateDir } from "./server/setup";
 import { runAgentPrompt } from "./server/execution/wait";
+import { domainClarificationFailure, externalClarificationFailure, type ClarificationFailure } from "./server/goals/clarification-failure";
 import { DomainError } from "./server/errors";
 import { RsiPolicySchema, RsiOpportunitySchema, rsiOwnerId, type RsiReport, type RsiTrigger } from "./shared/rsi-model";
 import { AnalysisEngine, type AnalyzeDimensionInput, type DimensionAnalysis } from "./server/rsi/analysis";
@@ -43,20 +44,27 @@ import { formatMemoryContext, retrieveMemories } from "./server/memory/retrieval
 import { registerRsiApi, type RsiApiServices } from "./server/rsi-api";
 import { createReadOnlyDirectorySnapshot, createReadOnlySnapshot } from "./server/rsi/workspace";
 import { MemoryIngestionService } from "./server/memory/ingestion";
+import { memoryTaskSignals } from "./server/memory/task";
+import { MemoryUsageService } from "./server/memory/usage";
+import { registerKnowledgeApi, type KnowledgeApiServices } from "./server/knowledge-api";
+import { registerDeliveryApi } from "./server/delivery-api";
 import { registerMigrationApi, type MigrationApiServices } from "./server/workspaces/migration-api";
 import { requireWorkspaceRecord } from "./server/workspaces/ownership";
 import { workspaceStateKey } from "./server/workspaces/key";
 import { automaticProvider, ProjectDefaultsSchema, type ProjectConfig, type ProjectDefaults, type ProjectSummary } from "./shared/project";
 import { PaseoProjectResolver } from "./server/projects/resolver";
 import { ProjectRegistry } from "./server/projects/registry";
-import { resolveAgentChoice, resolveAgentLaunch } from "./server/provider";
+import { resolveAgentChoice, resolveAgentLaunch, type AgentLaunch } from "./server/provider";
 import { degradedProjectSummary, registerProjectApi, PROJECT_RESOLVE_OUTAGE_REASON, type ProjectApiServices } from "./server/projects/api";
 import { migrateToProjectScope } from "./server/projects/migration";
 import { composeHostSettings, hostSettingsRevision, HOST_SETTINGS_COLLECTION, HOST_SETTINGS_ID, mergeOverlay, normalizeOverlay, reconcileOverlay, stableStringify, type HostSettingsOverlay } from "./server/host-settings";
 
-async function runPrompt(paseo: PaseoApi, input: { cwd: string; provider: string; title: string; prompt: string; preferReadOnly?: boolean; signal?: AbortSignal }): Promise<string> {
+async function runPrompt(paseo: PaseoApi, input: {
+  cwd: string; provider: string; title: string; prompt: string; preferReadOnly?: boolean; signal?: AbortSignal;
+  resolvedLaunch?: AgentLaunch; beforeCreate?: () => Promise<void>;
+}): Promise<string> {
   if (input.signal?.aborted) throw new DomainError("EFFECT_UNKNOWN", "Agent launch canceled by deadline");
-  const launch = await resolveAgentLaunch(paseo, input.cwd, input.provider);
+  const launch = input.resolvedLaunch ?? await resolveAgentLaunch(paseo, input.cwd, input.provider);
   let config = launch;
   if (input.preferReadOnly) {
     const provider = launch.provider.slice(0, launch.provider.indexOf("/"));
@@ -70,12 +78,20 @@ async function runPrompt(paseo: PaseoApi, input: { cwd: string; provider: string
     };
   }
   if (input.signal?.aborted) throw new DomainError("EFFECT_UNKNOWN", "Agent launch canceled by deadline");
+  await input.beforeCreate?.();
   const agent = await paseo.agents.create({
     cwd: input.cwd, title: input.title, background: true,
     config,
     prompt: input.prompt,
   });
   return runAgentPrompt(agent, input.signal);
+}
+
+class ClarificationLaunchGuardError extends Error {
+  constructor(readonly reason: "superseded" | "policy") {
+    super("Clarification launch guard rejected the Agent");
+    this.name = "ClarificationLaunchGuardError";
+  }
 }
 
 const rsiDimensionFocus: Record<AnalyzeDimensionInput["dimension"], string> = {
@@ -281,6 +297,8 @@ export default function contribute(server: PluginServerContext) {
 
   let projectApiServices: ProjectApiServices | null = null;
   let rsiApiServices: RsiApiServices | null = null;
+  let knowledgeApiServices: KnowledgeApiServices | null = null;
+  let deliveryApiServices: { store: StateStore } | null = null;
   let migrationApiServices: MigrationApiServices | null = null;
   let disposed = false;
   // A boot that ends without its services — a fresh install without a state directory — is not an
@@ -332,6 +350,8 @@ export default function contribute(server: PluginServerContext) {
   });
   registerMigrationApi(server, resolveServices(() => migrationApiServices, prepareWorkspace));
   registerRsiApi(server, resolveServices(() => rsiApiServices, prepareRsi));
+  registerKnowledgeApi(server, resolveServices(() => knowledgeApiServices, prepareWorkspace));
+  registerDeliveryApi(server, resolveServices(() => deliveryApiServices, prepareWorkspace));
 
   // The first-run form needs a concrete, writable state directory. The plugin never uses it until
   // the operator confirms it.
@@ -437,7 +457,9 @@ export default function contribute(server: PluginServerContext) {
     // Observe mode launches no agent, so the Goal is stored as a draft without a provider check.
     if (project.automationMode !== "observe") await resolveAgentChoice(paseo!, project.repoPath, provider);
     const goal = await service.create({ workspaceId: input.workspaceId, source: input.source, provider: override, rawInput: source ? `${input.rawInput}\n\nSource: ${source.title}\n${source.url ?? ""}\n${source.text}`.trim() : input.rawInput });
-    void clarify(goal);
+    // The clarification model call outlives the RPC, so it runs in the background: the create
+    // response must not wait for it. The claim is persisted either way.
+    void clarify(goal).catch((error) => logClarificationFailure(goal.id, provider, "idle", domainClarificationFailure(error)));
     return goal;
   });
   server.handle(goalAnswerRpc, async (input) => {
@@ -446,7 +468,8 @@ export default function contribute(server: PluginServerContext) {
     await requireActiveProject(input.workspaceId);
     const goal = await recordClarificationAnswer(state, input.goalId, input.answer);
     await clarify(goal);
-    return goal;
+    // The claim moved the Goal into `generating`; the returned record is the state a person sees.
+    return requireState().goals.get(input.goalId, input.workspaceId);
   });
   server.handle(goalQuestionnaireRpc, async (input) => {
     const { store: state, goals: service } = requireState();
@@ -510,8 +533,8 @@ export default function contribute(server: PluginServerContext) {
     }
     const goal = await service.approveRisk(input.goalId, input.decision, input.reason);
     if (goal.status === "clarifying" && goal.questionnaire && goal.questionnaireAnswers.length) await clarify(goal, goal.questionnaireAnswers);
-    else if (goal.status === "clarifying") void clarify(goal);
-    return goal;
+    else if (goal.status === "clarifying") await clarify(goal);
+    return service.get(input.goalId, input.workspaceId);
   });
 
   /**
@@ -564,51 +587,185 @@ export default function contribute(server: PluginServerContext) {
     return null;
   }
 
-  async function clarify(initial: GoalRecord, answers?: GoalRecord["questionnaireAnswers"]): Promise<boolean> {
-    if (!store) return false;
+  /**
+   * A clarification run the RPC accepted: the claim is persisted and the model call is still
+   * outstanding. `requestId` identifies this run, so a late result can never overwrite a newer one.
+   */
+  type ClarificationRun = {
+    goalId: string;
+    requestId: string;
+    phase: "generating" | "understanding";
+    record: GoalRecord;
+    answers?: GoalRecord["questionnaireAnswers"];
+    provider: string;
+    repoPath: string;
+    state: StateStore;
+  };
+
+  /**
+   * Claims a clarification run.
+   *
+   * This is the only part an RPC waits for. The host's plugin RPC budget is 30 seconds and a model
+   * round trip is far longer than that, so the generation, the parse and the result commit happen
+   * after the response. The Goal stays in `generating`/`understanding` until that run commits.
+   */
+  async function claimClarificationRun(initial: GoalRecord, answers?: GoalRecord["questionnaireAnswers"]): Promise<ClarificationRun | null> {
+    const state = store;
+    if (!state) return null;
     // Legacy ownerless Goals and observe-mode Workspaces never launch clarification Agents.
     const bound = initial.workspaceId && projectRegistry ? await projectRegistry.get(initial.workspaceId) : null;
-    if (!bound || bound.automationMode === "observe") return false;
+    if (!bound || bound.automationMode === "observe") return null;
     const requestId = clarificationOwner + randomUUID();
     const phase = answers ? "understanding" as const : "generating" as const;
-    const claim = await claimClarification(store, initial.id, phase, requestId, answers);
-    if (!claim) return false;
+    const claim = await claimClarification(state, initial.id, phase, requestId, answers);
+    if (!claim) return null;
     const { record: claimed, previousPhase } = claim;
     // Clarification launches an Agent, so prove the Workspace is still active/unpaused immediately
     // before creation. This second check covers a pause/archive that raced the handler's gate.
     const config = await requireActiveProject(initial.workspaceId!).catch(() => null);
     if (!config || config.automationMode === "observe") {
-      const current = await store.read<GoalRecord>("goals", initial.id);
+      const current = await state.read<GoalRecord>("goals", initial.id);
       if (current?.clarificationRequestId === requestId) {
-        await store.compareAndSwap<GoalRecord>("goals", initial.id, (stored) => stored?.clarificationRequestId === requestId, {
+        await state.compareAndSwap<GoalRecord>("goals", initial.id, (stored) => stored?.clarificationRequestId === requestId, {
           ...current,
           clarificationPhase: previousPhase,
           clarificationRequestId: undefined,
         });
       }
-      return false;
+      return null;
+    }
+    return {
+      goalId: initial.id,
+      requestId,
+      phase,
+      record: claimed,
+      answers,
+      provider: claimed.provider ?? config.provider,
+      repoPath: config.repoPath,
+      state,
+    };
+  }
+
+  /**
+   * Runs a claimed clarification to completion.
+   *
+   * Every commit carries the run's request id, so a canceled Goal, a rejected Goal or a newer run
+   * is never overwritten by a late answer. A real failure blocks the Goal with a reason instead of
+   * leaving it in `generating` forever.
+   */
+  async function runClarification(run: ClarificationRun): Promise<void> {
+    const { goalId, requestId, phase, record: claimed, answers, provider, repoPath, state } = run;
+    const source = { ...claimed, questionnaireAnswers: answers ?? claimed.questionnaireAnswers, clarificationPhase: phase, clarificationRequestId: requestId };
+    const understanding = Boolean(answers && source.questionnaire);
+    const prompt = understanding ? buildUnderstandingPrompt(source, source.questionnaire!) : buildClarificationPrompt(source, repoPath);
+    const beforeAgentCreate = async () => {
+      const workspaceId = claimed.workspaceId;
+      const current = await state.read<GoalRecord>("goals", goalId);
+      if (!workspaceId || !current || current.status !== "clarifying" ||
+        current.clarificationRequestId !== requestId || current.workspaceId !== workspaceId) {
+        throw new ClarificationLaunchGuardError("superseded");
+      }
+      let activeProject: ProjectConfig;
+      try {
+        activeProject = await requireActiveProject(workspaceId);
+      } catch {
+        throw new ClarificationLaunchGuardError("policy");
+      }
+      if (activeProject.automationMode === "observe" || activeProject.repoPath !== repoPath) {
+        throw new ClarificationLaunchGuardError("policy");
+      }
+      const latest = await state.read<GoalRecord>("goals", goalId);
+      if (!latest || latest.status !== "clarifying" ||
+        latest.clarificationRequestId !== requestId || latest.workspaceId !== workspaceId) {
+        throw new ClarificationLaunchGuardError("superseded");
+      }
+    };
+    const handlePromptFailure = async (error: unknown) => {
+      if (error instanceof ClarificationLaunchGuardError) {
+        if (error.reason === "superseded") return;
+        const current = await state.read<GoalRecord>("goals", goalId);
+        if (current?.status === "clarifying" && current.clarificationRequestId === requestId) {
+          await blockClarification(run, domainClarificationFailure(new DomainError(
+            "INVALID_INPUT",
+            "Clarification stopped because project ownership or active policy changed. Resume or reselect the project and retry.",
+          )));
+        }
+        return;
+      }
+      await blockClarification(run, externalClarificationFailure(error));
+    };
+    let resolvedLaunch: AgentLaunch;
+    let output: string;
+    try {
+      resolvedLaunch = await resolveAgentLaunch(paseo!, repoPath, provider);
+      output = await runPrompt(paseo!, {
+        cwd: repoPath, provider, title: `Clarify ${goalId}`, prompt,
+        resolvedLaunch,
+        beforeCreate: beforeAgentCreate,
+      });
+    } catch (error) {
+      // Everything the model call can throw comes from outside this plugin: the provider, the
+      // transport or the agent. Its text can carry a token, so none of it is stored or logged.
+      await handlePromptFailure(error);
+      return;
+    }
+    let response;
+    try {
+      response = parseClarificationResponse(output);
+      if (understanding && response.kind !== "proposal") {
+        await blockClarification(run, domainClarificationFailure(new DomainError(
+          "INVALID_SPEC",
+          "Understanding must return a proposal, not another questionnaire or question list",
+        )));
+        return;
+      }
+    } catch (error) {
+      const correctionPrompt = buildClarificationCorrectionPrompt(prompt, error, understanding);
+      if (!correctionPrompt) {
+        await blockClarification(run, domainClarificationFailure(error));
+        return;
+      }
+      try {
+        output = await runPrompt(paseo!, {
+          cwd: repoPath, provider, title: `Clarify ${goalId}`, prompt: correctionPrompt,
+          resolvedLaunch, beforeCreate: beforeAgentCreate,
+        });
+      } catch (retryError) {
+        await handlePromptFailure(retryError);
+        return;
+      }
+      try {
+        response = parseClarificationResponse(output);
+      } catch (retryError) {
+        await blockClarification(run, domainClarificationFailure(retryError));
+        return;
+      }
+      if (response.kind !== "proposal") {
+        await blockClarification(run, domainClarificationFailure(new DomainError(
+          "INVALID_SPEC",
+          "Schema correction must return a proposal and preserve the existing clarification answers",
+        )));
+        return;
+      }
     }
     try {
-      const source = { ...claimed, questionnaireAnswers: answers ?? claimed.questionnaireAnswers, clarificationPhase: phase, clarificationRequestId: requestId };
-      const understanding = Boolean(answers && source.questionnaire);
-      const output = await runPrompt(paseo!, { cwd: config.repoPath, provider: claimed.provider ?? config.provider, title: `Clarify ${claimed.id}`, prompt: understanding ? buildUnderstandingPrompt(source, source.questionnaire!) : buildClarificationPrompt(source, config.repoPath) });
-      const response = parseClarificationResponse(output);
-      const current = await store.read<GoalRecord>("goals", initial.id);
-      if (!current || current.clarificationRequestId !== requestId || ["awaiting-confirmation", "rejected", "canceled"].includes(current.status)) return true;
+      const current = await state.read<GoalRecord>("goals", goalId);
+      if (!current || current.clarificationRequestId !== requestId || ["awaiting-confirmation", "rejected", "canceled"].includes(current.status)) return;
       if (response.kind === "proposal") {
         const next = transitionGoal(current, { type: "set", status: "awaiting-confirmation" });
         next.pendingSpec = response.spec;
         next.goalUnderstanding = { restatement: response.restatement, spec: response.spec, assumptions: response.assumptions };
-        const committed = await store.compareAndSwap<GoalRecord>("goals", initial.id, (stored) => stored?.status === "clarifying" && stored.clarificationRequestId === requestId, {
+        const committed = await state.compareAndSwap<GoalRecord>("goals", goalId, (stored) => stored?.status === "clarifying" && stored.clarificationRequestId === requestId, {
           ...next,
           clarificationPhase: "ready",
           restatement: response.restatement,
           assumptions: response.assumptions,
+          summary: response.summary,
           clarificationMessages: [...(current.clarificationMessages ?? []), { id: randomUUID(), role: "agent", text: response.restatement, at: new Date().toISOString(), specRevision: current.specRevision }],
         });
-        if (committed) await store.appendEvent({ schemaVersion: 1, id: randomUUID(), at: new Date().toISOString(), actor: "goal-agent", action: "goal.propose", goalId: initial.id, result: "ok", details: { assumption: "Proposal awaits explicit user confirmation" } });
+        if (committed) await state.appendEvent({ schemaVersion: 1, id: randomUUID(), at: new Date().toISOString(), actor: "goal-agent", action: "goal.propose", goalId, result: "ok", details: { assumption: "Proposal awaits explicit user confirmation" } });
       } else if (response.kind === "questions") {
-        await store.compareAndSwap<GoalRecord>("goals", initial.id, (stored) => stored?.status === "clarifying" && stored.clarificationRequestId === requestId, {
+        await state.compareAndSwap<GoalRecord>("goals", goalId, (stored) => stored?.status === "clarifying" && stored.clarificationRequestId === requestId, {
           ...current,
           clarificationPhase: "answering",
           clarificationQuestions: response.questions,
@@ -616,18 +773,54 @@ export default function contribute(server: PluginServerContext) {
         });
       } else {
         if (understanding) throw new DomainError("INVALID_SPEC", "Understanding must return a proposal, not another questionnaire");
-        await store.compareAndSwap<GoalRecord>("goals", initial.id, (stored) => stored?.status === "clarifying" && stored.clarificationRequestId === requestId, {
+        await state.compareAndSwap<GoalRecord>("goals", goalId, (stored) => stored?.status === "clarifying" && stored.clarificationRequestId === requestId, {
           ...current, questionnaire: response.questionnaire, questionnaireAnswers: [], clarificationPhase: "answering",
           clarificationMessages: [...(current.clarificationMessages ?? []), { id: randomUUID(), role: "agent", text: `Questionnaire: ${response.questionnaire.questions.map((question) => `${question.id}: ${question.title}`).join(" | ")}`, at: new Date().toISOString(), specRevision: current.specRevision }],
         });
       }
     } catch (error) {
-      const goal = await goals!.get(initial.id);
-      if (goal.status !== "clarifying" || goal.clarificationRequestId !== requestId) return true;
-      const blocked = transitionGoal(goal, { type: "block", reason: String(error) });
-      blocked.clarificationPhase = "blocked";
-      await store.compareAndSwap<GoalRecord>("goals", initial.id, (stored) => stored?.status === "clarifying" && stored.clarificationRequestId === requestId, blocked);
+      // The answer did not satisfy the protocol this plugin enforces. The message is the
+      // plugin's own and says what to fix.
+      await blockClarification(run, domainClarificationFailure(error));
     }
+  }
+
+  /**
+   * Records a real failure. The Goal is blocked with a reason, so it can be retried with another
+   * agent, and the plugin log carries the identifiers a person needs to find it.
+   */
+  async function blockClarification(run: ClarificationRun, failure: ClarificationFailure): Promise<void> {
+    const goal = await run.state.read<GoalRecord>("goals", run.goalId);
+    if (goal && goal.status === "clarifying" && goal.clarificationRequestId === run.requestId) {
+      const blocked = transitionGoal(goal, { type: "block", reason: failure.blockedReason });
+      blocked.clarificationPhase = "blocked";
+      await run.state.compareAndSwap<GoalRecord>("goals", run.goalId, (stored) => stored?.status === "clarifying" && stored.clarificationRequestId === run.requestId, blocked);
+    }
+    // A Goal that was canceled or re-clarified meanwhile is not blocked, but the failure is still
+    // worth a log line: the run really did fail.
+    logClarificationFailure(run.goalId, run.provider, run.phase, failure);
+  }
+
+  /**
+   * A clarification failure in the plugin log: the identifiers a person needs, and nothing that
+   * could carry a credential, the Goal text or the model output.
+   */
+  function logClarificationFailure(goalId: string, provider: string | undefined, phase: string, failure: ClarificationFailure): void {
+    console.error(`goal-agent clarification failed ${JSON.stringify({ goalId, provider: provider ?? null, phase, code: failure.code, detail: failure.logDetail })}`);
+  }
+
+  /**
+   * Starts a clarification run and returns as soon as the run is claimed.
+   *
+   * The RPC that asked for clarification never waits for the model: it returns the claimed Goal
+   * while the background run is still generating. A run that cannot be claimed — a second
+   * submission for a Goal that is already clarifying — is refused, so one Goal never launches two
+   * agents.
+   */
+  async function clarify(initial: GoalRecord, answers?: GoalRecord["questionnaireAnswers"]): Promise<boolean> {
+    const run = await claimClarificationRun(initial, answers);
+    if (!run) return false;
+    void runClarification(run).catch((error) => logClarificationFailure(run.goalId, run.provider, run.phase, domainClarificationFailure(error)));
     return true;
   }
 
@@ -672,6 +865,12 @@ export default function contribute(server: PluginServerContext) {
     }
     projectApiServices = { registry: projectRegistry, resolver: projectResolver };
     migrationApiServices = { store, registry: projectRegistry };
+    deliveryApiServices = { store };
+    knowledgeApiServices = {
+      store, memoryStore: new MemoryStore({ projectStore: store, globalStore }),
+      globalMemoryMode: (host.globalMemoryMode as "off" | "read-only" | "propose" | undefined) ?? "read-only",
+      assertCanActivate: async scope => { await requireActiveProject(scope); },
+    };
     return { host, store, globalStore };
   }
 
@@ -696,16 +895,28 @@ export default function contribute(server: PluginServerContext) {
     }
     const memoryStore = new MemoryStore({ projectStore: store, globalStore });
     const memoryIngestion = new MemoryIngestionService({ store, memoryStore });
+    const memoryUsage = new MemoryUsageService({ store, memoryStore });
     // Execution checkpoints record the worktree, the planner, and the implementation agent as
     // soon as they exist. Without them an interrupted run leaves nothing to continue from.
     const checkpoints = new ExecutionCheckpointService({ store: store! });
     const executor = new PaseoExecutor({ paseo: paseo!, checkpoint: asCheckpointStore(checkpoints), beforeAgentLaunch: async goal => {
       if (goal.kind === "rsi") await requireRsiApproval(goal);
-    }, memoryContext: async (workspaceId) => {
-      // Memory retrieval is Workspace-scoped: a run only sees its own Workspace's project
-      // memory plus Host-level global memory (read-only or propose per settings).
-      const memories = await retrieveMemories({ store: memoryStore, workspaceId, globalMemoryMode: (host.globalMemoryMode as "off" | "read-only" | "propose" | undefined) ?? "read-only" });
-      return formatMemoryContext(memories);
+    }, memoryContext: async (workspaceId, goal, run) => {
+      const memories = await retrieveMemories({
+        store: memoryStore, workspaceId, ...memoryTaskSignals(goal),
+        globalMemoryMode: (host.globalMemoryMode as "off" | "read-only" | "propose" | undefined) ?? "read-only",
+      });
+      const selection = await memoryUsage.prepareSelection({ workspaceId, goal, run, memories });
+      return {
+        context: formatMemoryContext(selection.selected),
+        references: selection.selected.map(item => ({ memoryId: item.record.id, scope: item.record.scope, version: item.record.version })),
+        onInjected: async () => { await selection.recordInjection(); },
+      };
+    }, recoverMemoryInjection: async (goal, run, pending) => {
+      await memoryUsage.recordInjectionReferences({
+        workspaceId: run.ownerWorkspaceId ?? "", goal, run, entries: pending.entries,
+        specHash: pending.specHash, at: pending.at,
+      });
     }, isStopped: async (goalId) => {
       const goal = await store!.read<GoalRecord>("goals", goalId);
       return !goal || ["paused", "canceled", "rejected"].includes(goal.status);
@@ -897,6 +1108,12 @@ export default function contribute(server: PluginServerContext) {
           await coordinator.onMerged(workspace.scope, current.mergedAt, workspace.rsiCooldownMinutes);
         }
         if (current && result.runId) {
+          await memoryUsage.evaluateRun({ workspaceId: workspace.scope, goal: current, runId: result.runId }).catch(error =>
+            store!.appendEvent({
+              schemaVersion: 1, id: randomUUID(), at: new Date().toISOString(), actor: "goal-agent",
+              action: "memory.usage.evaluate", goalId: current.id, result: "unknown",
+              details: { workspaceId: workspace.scope, runId: result.runId, reason: String(error) },
+            }));
           await memoryIngestion.captureRun({ workspace, goal: current, runId: result.runId }).catch(error =>
             store!.appendEvent({
               schemaVersion: 1, id: randomUUID(), at: new Date().toISOString(), actor: "goal-agent",

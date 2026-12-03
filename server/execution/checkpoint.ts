@@ -1,6 +1,12 @@
-import type { WorkflowRun } from "../../shared/model";
+import type { RunMemoryTraceEntry, WorkflowRun } from "../../shared/model";
 import type { AgentLaunch } from "../provider";
 import { StateStore } from "../state/store";
+
+export type PendingMemoryInjection = {
+  entries: RunMemoryTraceEntry[];
+  specHash?: string;
+  at: string;
+};
 
 /**
  * Execution checkpoint.
@@ -34,6 +40,7 @@ export type ExecutionCheckpoint = {
    * model as the interrupted one, and the catalog may have changed in the meantime.
    */
   providerLaunch?: AgentLaunch;
+  memoryInjection?: PendingMemoryInjection | null;
   stage: "planning" | "implementing" | "implemented";
   updatedAt: string;
 };
@@ -47,6 +54,7 @@ export type ExecutionCheckpointUpdate = {
   plannerAgentId?: string;
   implementationAgentId?: string;
   providerLaunch?: AgentLaunch;
+  memoryInjection?: PendingMemoryInjection | null;
   stage?: ExecutionCheckpoint["stage"];
 };
 
@@ -86,18 +94,23 @@ export class ExecutionCheckpointService {
       plannerAgentId: update.plannerAgentId ?? existing?.plannerAgentId,
       implementationAgentId: update.implementationAgentId ?? existing?.implementationAgentId,
       providerLaunch: update.providerLaunch ?? existing?.providerLaunch,
+      memoryInjection: update.memoryInjection === undefined ? existing?.memoryInjection : update.memoryInjection,
       stage: update.stage ?? existing?.stage ?? "planning",
       updatedAt: this.now(),
     };
-    await this.options.store.write(EXECUTION_CHECKPOINT_COLLECTION, checkpoint.runId, checkpoint);
-    // The run carries the same handles. Keeping both in step means a recovery that only finds
-    // the run record (or only the checkpoint) still knows what was in flight.
-    await this.options.store.write("runs", run.id, {
+    const persistedRun = {
       ...run,
       ...(checkpoint.ownerWorkspaceId ? { ownerWorkspaceId: checkpoint.ownerWorkspaceId } : {}),
       ...(checkpoint.executionWorkspaceId ? { workspaceId: checkpoint.executionWorkspaceId } : {}),
       ...(checkpoint.worktreePath ? { worktreePath: checkpoint.worktreePath } : {}),
-    });
+    };
+    if (update.memoryInjection === null && existing?.memoryInjection) {
+      await this.options.store.write("runs", run.id, persistedRun);
+      await this.options.store.write(EXECUTION_CHECKPOINT_COLLECTION, checkpoint.runId, checkpoint);
+    } else {
+      await this.options.store.write(EXECUTION_CHECKPOINT_COLLECTION, checkpoint.runId, checkpoint);
+      await this.options.store.write("runs", run.id, persistedRun);
+    }
     return checkpoint;
   }
 

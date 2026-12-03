@@ -119,6 +119,34 @@ Global promotion requires:
 Conflicts are reviewed, never silently overwritten. Project memory takes precedence within its Project, but
 hard safety boundaries always win.
 
+## Review, retrieval, and feedback
+
+The typed host RPC `goal-agent.knowledge.memory.decision` accepts `workspaceId`, `memoryId`,
+`expectedVersion`, `decision` (`activate` or `deprecate`), and a nonempty `reason`. Review the
+candidate's rule and provenance before activating it. Activation requires an available, active Project,
+a candidate with evidence references, and confidence of at least 0.6. A stale version fails; reload
+before retrying. Deprecation remains available during pause or an outage. Global promotion retains
+its separate cross-Project requirements.
+
+`goal-agent.knowledge.search` accepts the Project scope plus optional `taskType`, `paths`,
+`technologies`, `keywords`, and `maxTokens`. It returns selected memory versions, scores, ranking
+reasons, and the formatted context. The default budget is 2000 estimated tokens and the RPC ceiling
+is 8000. Search is read-only and never counts as execution usage.
+
+Execution supplies goal text and paths to retrieval. Preparing context is read-only; usage is
+confirmed after an agent is created with that context. Run provenance stores reference triples
+(`memoryId`, `scope`, `version`), while a Project-owned usage ledger records subsequent verification
+outcomes against the run's HEAD and active evidence. Repeating a confirmed selection after restart does not
+count the same version twice. Global usage is recorded locally without rewriting Host-level global
+memory. Passing verification is an observed association, not proof that a memory caused improvement;
+it does not automatically activate or promote a rule.
+
+`goal-agent.goal.delivery` accepts `workspaceId` and `goalId`. Its read-only report shows the
+latest run, requirement revision/hash, acceptance results, independent review, and recorded external
+effects. Missing or stale evidence stays explicit. Deployment and operational validation are
+`not_run` because the current pipeline has no deployment or production monitoring adapter.
+The report supplements the execution gates; it never grants merge permission.
+
 ## Maintenance and deletion
 
 - Daily: evidence and correction candidates.

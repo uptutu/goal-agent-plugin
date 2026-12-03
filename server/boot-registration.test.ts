@@ -81,6 +81,9 @@ describe("project API registration at boot", () => {
       "goal-agent.project-settings.read",
       "goal-agent.migration.status",
       "goal-agent.rsi.scan-now",
+      "goal-agent.knowledge.search",
+      "goal-agent.knowledge.memory.decision",
+      "goal-agent.goal.delivery",
     ]));
   });
 
@@ -117,6 +120,32 @@ describe("project API registration at boot", () => {
     const select = handled.get("goal-agent.project.select") as (input: { workspaceId: string }) => Promise<unknown>;
     await expect(select({ workspaceId: "wks_fresh" })).rejects.toMatchObject({ code: "INVALID_INPUT" });
   });
+
+  it("serves knowledge and delivery history without an active Project or execution runtime", async () => {
+    const root = await mkdtemp(join(tmpdir(), "boot-knowledge-"));
+    const { handled, server } = harness({ stateDir: root, defaultBranch: "main" });
+    const dispose = contribute(server);
+    const unavailable = {
+      ...paseo,
+      projects: { list: async () => { throw new Error("host unavailable"); } },
+    } as unknown as PaseoApi;
+    const scope = "project:v1:history";
+    const store = new StateStore(root);
+    await store.write("goals", "history", GoalRecordSchema.parse({
+      schemaVersion: 2, id: "history", workspaceId: scope, rawInput: "Saved goal",
+      status: "blocked", createdAt: new Date().toISOString(),
+    }));
+    const search = handled.get("goal-agent.knowledge.search") as (input: { workspaceId: string }, context: { paseo: PaseoApi }) => Promise<{ selected: unknown[] }>;
+    const report = handled.get("goal-agent.goal.delivery") as (input: { workspaceId: string; goalId: string }, context: { paseo: PaseoApi }) => Promise<{ goalId: string; deployment: { status: string } }>;
+    try {
+      expect(await search({ workspaceId: scope }, { paseo: unavailable })).toMatchObject({ selected: [] });
+      expect(await report({ workspaceId: scope, goalId: "history" }, { paseo: unavailable })).toMatchObject({
+        goalId: "history", deployment: { status: "not_run" },
+      });
+    } finally {
+      await dispose();
+    }
+  });
 });
 
 describe("register-once guards", () => {
@@ -146,6 +175,9 @@ describe("register-once guards", () => {
     });
 
     for (const name of ["goal-agent.projects.list", "goal-agent.project.select", "goal-agent.project-settings.read", "goal-agent.project-settings.save", "goal-agent.migration.status", "goal-agent.migration.map-legacy-project", "goal-agent.rsi.scan-now", "goal-agent.rsi.opportunity.decision", "goal-agent.rsi.memory.purge", "goal-agent.rsi.skill.decision", "goal-agent.rsi.policy-suggestion.decision"]) {
+      expect(counts.get(name), `${name} registered ${counts.get(name)} times`).toBe(1);
+    }
+    for (const name of ["goal-agent.knowledge.search", "goal-agent.knowledge.memory.decision", "goal-agent.goal.delivery"]) {
       expect(counts.get(name), `${name} registered ${counts.get(name)} times`).toBe(1);
     }
   });
@@ -854,17 +886,29 @@ describe("Workspace-scoped runtime gates", () => {
     expect(completed).toBeDefined();
     if (completed?.status !== "fulfilled") throw new Error("One clarification retry must complete");
     const result = completed.value;
-    expect(createAgent).toHaveBeenCalledOnce();
-    expect(createAgent).toHaveBeenCalledWith(expect.objectContaining({ config: expect.objectContaining({ provider: "custom/model/4" }) }));
-    expect(createAgent.mock.calls[0]).toEqual([expect.objectContaining({ prompt: expect.stringContaining("JSON") })]);
+    // The retry answers as soon as the run is claimed; the proposal lands in the background.
     expect(result).toMatchObject({
-      status: "awaiting-confirmation",
+      status: "clarifying",
+      clarificationPhase: "understanding",
       questionnaireAnswers: [{ questionId: "q1", selectedOptionIds: ["json"] }],
       revision: 1,
     });
     expect(result.provider).toBe(requestedProvider === "automatic" ? undefined : requestedProvider);
     expect(result.blockedReason).toBeUndefined();
     expect(result.resumeStatus).toBeUndefined();
+    await vi.waitFor(async () => expect(await store.read("goals", "goal_retry")).toMatchObject({
+      status: "awaiting-confirmation",
+      clarificationPhase: "ready",
+      questionnaireAnswers: [{ questionId: "q1", selectedOptionIds: ["json"] }],
+      revision: 1,
+    }));
+    expect(createAgent).toHaveBeenCalledOnce();
+    expect(createAgent).toHaveBeenCalledWith(expect.objectContaining({ config: expect.objectContaining({ provider: "custom/model/4" }) }));
+    expect(createAgent.mock.calls[0]).toEqual([expect.objectContaining({ prompt: expect.stringContaining("JSON") })]);
+    const settled = await store.read<GoalRecord>("goals", "goal_retry");
+    expect(settled?.provider).toBe(requestedProvider === "automatic" ? undefined : requestedProvider);
+    expect(settled?.blockedReason).toBeUndefined();
+    expect(settled?.resumeStatus).toBeUndefined();
   });
 
   it("rejects clarification retry across Project ownership and while paused or observing", async () => {

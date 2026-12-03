@@ -10,6 +10,7 @@ import type { ProjectSummary } from "../shared/project";
 import { goalActionRpc, goalConfirmRpc, goalCreateRpc, goalRetryClarificationRpc, riskApprovalRpc } from "../shared/rpc";
 import type { GoalRow } from "../shared/snapshot";
 import { formatEvidenceStatus } from "./goal-view";
+import { clarificationState } from "./clarification-state";
 import { useMessages } from "./messages";
 import { canStartProjectWork, projectBlockedReason } from "./rsi-view";
 import type { GoalAgentTheme } from "./theme";
@@ -164,6 +165,7 @@ export function GoalDetail({ goal, onChanged, theme, mode, cwd }: { goal: GoalRo
   });
 
   const spec = (goal.spec ?? goal.pendingSpec) as GoalSpec | undefined;
+  const clarificationBlocked = clarificationState(goal)?.phase === "blocked";
 
   return (
     <View style={styles.detail}>
@@ -215,7 +217,7 @@ export function GoalDetail({ goal, onChanged, theme, mode, cwd }: { goal: GoalRo
         ) : null}
         {goal.status === "blocked" ? (
           <View style={styles.riskForm}>
-            {goal.clarificationPhase === "blocked" ? (
+            {clarificationBlocked ? (
               <>
                 <ProviderSelect label={t("project.settings.provider")} value={retryProvider} cwd={cwd} onValueChange={setRetryProvider} inherit inheritLabel={t("project.settings.providerProjectDefault")} />
                 <Pressable accessibilityRole="button" disabled={retry.isPending} onPress={() => retry.mutate()} style={[styles.primaryButton, { backgroundColor: theme.colors.accent, opacity: retry.isPending ? 0.5 : 1 }]}>

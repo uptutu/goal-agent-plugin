@@ -7,10 +7,11 @@ import type { ClarificationAnswer, GoalSpec } from "../shared/model";
 import { goalActionRpc, goalConfirmRpc, goalQuestionnaireDraftRpc, goalQuestionnaireRpc } from "../shared/rpc";
 import type { GoalRow } from "../shared/snapshot";
 import type { GoalAgentTheme } from "./theme";
+import { clarificationState } from "./clarification-state";
 import { canSubmitQuestionnaire, editableSpec, initialAnswers, lines } from "./goal-alignment";
 import { useMessages, type Translate } from "./messages";
 
-type Props = { goal: GoalRow; theme: GoalAgentTheme; onChanged: () => void };
+type Props = { goal: GoalRow; theme: GoalAgentTheme; onChanged: () => void; onRework?: () => void };
 
 export function GoalAlignment({ goal, theme, onChanged }: Props) {
   const { t, locale } = useMessages();
@@ -24,11 +25,16 @@ export function GoalAlignment({ goal, theme, onChanged }: Props) {
     setAnswers(initialAnswers(questionnaire?.questions ?? [], goal.questionnaireAnswers));
     setSavedAnswers(goal.questionnaireAnswers);
   }
+  const [submittedKey, setSubmittedKey] = useState<string | null>(null);
+  const clarification = clarificationState(goal);
   // Scoped to the Goal's owning Project; unowned legacy Goals are rejected server-side.
   const owner = goal.workspaceId;
   const submit = useMutation({
     mutationFn: () => owner ? questionnaireRpc({ workspaceId: owner, goalId: goal.id, answers }) : Promise.reject(new Error(t("goals.noProjectOwner"))),
-    onSuccess: () => { setSavedAnswers(answers); onChanged(); }, onError: (error) => toast.error(String(error)),
+    onSuccess: () => { setSavedAnswers(answers); onChanged(); },
+    // A refused submission must be retryable: the button stays disabled only while the answers
+    // are on their way to the agent.
+    onError: (error) => { setSubmittedKey(null); toast.error(String(error)); },
   });
   const questionnaireRpc = useRpc(goalQuestionnaireRpc);
   const draftRpc = useRpc(goalQuestionnaireDraftRpc);
@@ -36,12 +42,18 @@ export function GoalAlignment({ goal, theme, onChanged }: Props) {
   const client = useQueryClient();
   const saveDraft = useMutation({ mutationFn: () => owner ? draftRpc({ workspaceId: owner, goalId: goal.id, answers }) : Promise.reject(new Error(t("goals.noProjectOwner"))), onError: () => undefined });
   const [draftSavedAt, setDraftSavedAt] = useState<Date | null>(null);
-  const [submittedKey, setSubmittedKey] = useState<string | null>(null);
   const submitKey = `${goal.id}:${JSON.stringify(answers)}`;
+  const locked = goal.status !== "clarifying" || clarification?.phase !== "answering" || submit.isPending || saveDraft.isPending || submittedKey === submitKey;
   const update = (questionId: string, patch: Partial<ClarificationAnswer>) => setAnswers((current) => current.map((answer) => answer.questionId === questionId ? { ...answer, ...patch } : answer));
   const answered = answers.filter((answer) => !answer.skipped && (answer.selectedOptionIds.length || answer.customResponse.trim())).length;
   if (!questionnaire) return null;
   return <View style={styles.stack}>
+    {goal.clarificationQuestions.length > 0 ? (
+      <View style={styles.banner}>
+        <Text style={[styles.title, { color: theme.colors.text }]}>{t("goals.agentQuestions")}</Text>
+        {goal.clarificationQuestions.map((question, index) => <Text key={`${index}-${question}`} style={[styles.body, { color: theme.colors.text }]}>{index + 1}. {question}</Text>)}
+      </View>
+    ) : null}
     <View style={styles.banner}>
       <Text style={[styles.title, { color: theme.colors.text }]}>{t("goals.questionnaireTitle")}</Text>
       <Text style={[styles.body, { color: theme.colors.muted }]}>{t("goals.questionnaireDescription", { answered, total: questionnaire.questions.length })}</Text>
@@ -64,26 +76,26 @@ export function GoalAlignment({ goal, theme, onChanged }: Props) {
         {question.options.map((option) => {
           const selected = answer.selectedOptionIds.includes(option.id);
           const recommended = question.recommendedOptionId === option.id;
-          return <Pressable key={option.id} accessibilityRole={question.kind === "single" ? "radio" : "checkbox"} accessibilityState={{ checked: selected }} onPress={() => toggle(option.id)} style={[styles.option, { borderColor: selected ? theme.colors.accent : theme.colors.border, backgroundColor: selected ? theme.colors.control : "transparent" }]}>
+          return <Pressable key={option.id} disabled={locked} accessibilityRole={question.kind === "single" ? "radio" : "checkbox"} accessibilityState={{ checked: selected, disabled: locked }} onPress={() => toggle(option.id)} style={[styles.option, { borderColor: selected ? theme.colors.accent : theme.colors.border, backgroundColor: selected ? theme.colors.control : "transparent", opacity: locked ? 0.65 : 1 }]}>
             <View style={styles.optionHead}><Icon name={selected ? "CircleCheck" : "Circle"} size={18} color={selected ? theme.colors.accent : theme.colors.muted} /><Text style={[styles.optionTitle, { color: theme.colors.text }]}>{option.label}</Text>{recommended ? <Text style={[styles.recommended, { color: theme.colors.accent }]}>{t("goals.recommended")}</Text> : null}</View>
             <Text style={[styles.body, { color: theme.colors.muted }]}>{t("goals.optionTradeoffs", { benefits: option.benefits, costs: option.costs, risks: option.risks })}</Text>
           </Pressable>;
         })}
         <Text style={[styles.body, { color: theme.colors.text }]}>{t("goals.recommendationReason", { text: question.recommendationReason })}</Text>
         <Text style={[styles.label, { color: theme.colors.muted }]}>{t(question.kind === "text" ? "goals.requiredCustomAnswer" : "goals.otherOption")}</Text>
-        <TextInput value={answer.customResponse} onChangeText={(customResponse) => update(question.id, { customResponse, skipped: false })} multiline placeholder={t("goals.answerPlaceholder")} placeholderTextColor={theme.colors.muted} accessibilityLabel={t("goals.customAnswerLabel", { title: question.title })} style={[styles.input, { color: theme.colors.text, backgroundColor: theme.colors.control, borderColor: theme.colors.border }]} />
-        {!question.required ? <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: answer.skipped }} onPress={() => update(question.id, { skipped: !answer.skipped })}><Text style={[styles.link, { color: theme.colors.muted }]}>{t(answer.skipped ? "goals.questionSkipped" : "goals.skipQuestion")}</Text></Pressable> : null}
+        <TextInput value={answer.customResponse} editable={!locked} onChangeText={(customResponse) => update(question.id, { customResponse, skipped: false })} multiline placeholder={t("goals.answerPlaceholder")} placeholderTextColor={theme.colors.muted} accessibilityLabel={t("goals.customAnswerLabel", { title: question.title })} style={[styles.input, { color: theme.colors.text, backgroundColor: theme.colors.control, borderColor: theme.colors.border, opacity: locked ? 0.65 : 1 }]} />
+        {!question.required ? <Pressable disabled={locked} accessibilityRole="checkbox" accessibilityState={{ checked: answer.skipped, disabled: locked }} onPress={() => update(question.id, { skipped: !answer.skipped })}><Text style={[styles.link, { color: theme.colors.muted }]}>{t(answer.skipped ? "goals.questionSkipped" : "goals.skipQuestion")}</Text></Pressable> : null}
       </View>;
     })}
-    <Pressable accessibilityRole="button" disabled={submit.isPending || submittedKey === submitKey || !canSubmitQuestionnaire(questionnaire.questions, answers)} onPress={() => { setSubmittedKey(submitKey); submit.mutate(); }} style={[styles.button, { backgroundColor: theme.colors.accent, opacity: submit.isPending || submittedKey === submitKey || !canSubmitQuestionnaire(questionnaire.questions, answers) ? 0.5 : 1 }]}><Text style={[styles.buttonText, { color: theme.colors.onAccent }]}>{t(submit.isPending ? "goals.interpretingAnswers" : submittedKey === submitKey ? "goals.answersSubmitted" : "goals.submitAnswers")}</Text></Pressable>
-    <Pressable accessibilityRole="button" disabled={saveDraft.isPending || JSON.stringify(savedAnswers) === JSON.stringify(answers)} onPress={() => saveDraft.mutate(undefined, { onSuccess: () => { setSavedAnswers(answers); setDraftSavedAt(new Date()); } })}>
+    <Pressable accessibilityRole="button" disabled={locked || !canSubmitQuestionnaire(questionnaire.questions, answers)} onPress={() => { setSubmittedKey(submitKey); submit.mutate(); }} style={[styles.button, { backgroundColor: theme.colors.accent, opacity: locked || !canSubmitQuestionnaire(questionnaire.questions, answers) ? 0.5 : 1 }]}><Text style={[styles.buttonText, { color: theme.colors.onAccent }]}>{t(submit.isPending ? "goals.interpretingAnswers" : submittedKey === submitKey ? "goals.answersSubmitted" : "goals.submitAnswers")}</Text></Pressable>
+    <Pressable accessibilityRole="button" disabled={locked || saveDraft.isPending || JSON.stringify(savedAnswers) === JSON.stringify(answers)} onPress={() => saveDraft.mutate(undefined, { onSuccess: () => { setSavedAnswers(answers); setDraftSavedAt(new Date()); } })}>
       <Text style={[styles.link, { color: theme.colors.muted }]}>{saveDraft.isPending ? t("goals.savingDraft") : draftSavedAt ? t("goals.draftSaved", { time: draftSavedAt.toLocaleTimeString(locale) }) : t("goals.saveDraft")}</Text>
     </Pressable>
     <Pressable accessibilityRole="button" disabled={submit.isPending} onPress={() => { void client.invalidateQueries({ queryKey: ["goal-agent"] }); }}><Text style={[styles.link, { color: theme.colors.muted }]}>{t("goals.refreshStatus")}</Text></Pressable>
   </View>;
 }
 
-export function GoalUnderstandingEditor({ goal, theme, onChanged }: Props) {
+export function GoalUnderstandingEditor({ goal, theme, onChanged, onRework }: Props) {
   const { t } = useMessages();
   const spec = (goal.spec ?? goal.pendingSpec) as GoalSpec | undefined;
   const contentKey = `${goal.id}:${goal.specRevision}:${goal.specHash ?? ""}:${JSON.stringify(spec)}`;
@@ -111,7 +123,7 @@ export function GoalUnderstandingEditor({ goal, theme, onChanged }: Props) {
     mutationFn: () => owner ? confirm({ workspaceId: owner, goalId: goal.id, spec: draft, restatement: restatement.trim(), assumptions: lines(assumptions) }) : Promise.reject(new Error(t("goals.noProjectOwner"))),
     onSuccess: () => { changed(); toast.show(t("goals.understandingConfirmed"), { variant: "success" }); }, onError: (error) => toast.error(String(error)),
   });
-  const rework = useMutation({ mutationFn: () => owner ? action({ workspaceId: owner, goalId: goal.id, action: "request-changes" }) : Promise.reject(new Error(t("goals.noProjectOwner"))), onSuccess: () => { onChanged(); toast.show(t("goals.returnedToQuestionnaire"), { variant: "success" }); }, onError: (error) => toast.error(String(error)) });
+  const rework = useMutation({ mutationFn: () => owner ? action({ workspaceId: owner, goalId: goal.id, action: "request-changes" }) : Promise.reject(new Error(t("goals.noProjectOwner"))), onSuccess: () => { onChanged(); onRework?.(); toast.show(t("goals.returnedToQuestionnaire"), { variant: "success" }); }, onError: (error) => toast.error(String(error)) });
   const patch = <K extends keyof GoalSpec>(key: K, value: GoalSpec[K]) => setDraft((current) => ({ ...current, [key]: value }));
   const arrayField = (key: "nonGoals" | "constraints" | "allowedPaths" | "forbiddenPaths" | "requiredEvidence" | "manualApprovalTriggers") => {
     const label = t("goals.onePerLine", { label: t(`goals.${key}`) });

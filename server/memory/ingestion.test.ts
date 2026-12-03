@@ -1,12 +1,13 @@
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { GoalRecordSchema, WorkflowRunSchema } from "../../shared/model";
 import { ProjectConfigSchema, type ProjectConfig, projectScope } from "../../shared/project";
 import { StateStore } from "../state/store";
 import { MemoryStore } from "./store";
 import { MemoryIngestionService } from "./ingestion";
+import { decideMemory } from "./decision";
 
 const SCOPE_A = projectScope("proj_a");
 
@@ -71,5 +72,51 @@ describe("memory ingestion", () => {
     expect(memory.projectId).toBeUndefined();
     expect(memory.projects).toEqual([SCOPE_A]);
     expect(memory.seenDates).toEqual(["2026-12-01"]);
+  });
+
+  it("rejects an unrelated goal or empty correction before capturing provenance", async () => {
+    const store = new StateStore(await mkdtemp(join(tmpdir(), "memory-ingestion-")));
+    const memoryStore = new MemoryStore({ projectStore: store });
+    const ingestion = new MemoryIngestionService({ store, memoryStore });
+    await store.write("goals", "other", { ...goal("approved"), id: "other", workspaceId: projectScope("proj_b") });
+    await expect(ingestion.captureCorrection({ workspace, goalId: "other", text: "use tests" })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(ingestion.captureCorrection({ workspace, text: " " })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    expect(await memoryStore.listProject(SCOPE_A)).toEqual([]);
+  });
+
+  it.each(["activate", "deprecate"] as const)("preserves a concurrent %s decision during correction capture", async decision => {
+    const store = new StateStore(await mkdtemp(join(tmpdir(), "memory-ingestion-")));
+    const memoryStore = new MemoryStore({ projectStore: store });
+    const ingestion = new MemoryIngestionService({ store, memoryStore, now: () => now });
+    const candidate = await ingestion.captureCorrection({ workspace, text: "Run typecheck" });
+    if (decision === "deprecate") await memoryStore.write({ ...candidate, status: "active" });
+    const compareAndSwap = store.compareAndSwap.bind(store);
+    let intercepted = false;
+    vi.spyOn(store, "compareAndSwap").mockImplementation(async (...args) => {
+      if (!intercepted && args[0] === "memories") {
+        intercepted = true;
+        await decideMemory({
+          store, workspaceId: SCOPE_A, memoryId: candidate.id, expectedVersion: 1,
+          decision, reason: "Reviewed", assertCanActivate: async () => {},
+        });
+      }
+      return compareAndSwap(...args);
+    });
+    await ingestion.captureCorrection({ workspace, text: "Run typecheck" });
+    expect(await memoryStore.read(candidate.id, "project")).toMatchObject({
+      version: 2, status: decision === "activate" ? "active" : "deprecated",
+    });
+  });
+
+  it("deduplicates concurrent corrections", async () => {
+    const store = new StateStore(await mkdtemp(join(tmpdir(), "memory-ingestion-")));
+    const memoryStore = new MemoryStore({ projectStore: store });
+    const ingestion = new MemoryIngestionService({ store, memoryStore });
+    const captured = await Promise.all([
+      ingestion.captureCorrection({ workspace, text: "Use regression tests" }),
+      ingestion.captureCorrection({ workspace, text: "Use regression tests" }),
+    ]);
+    expect(captured[0].id).toBe(captured[1].id);
+    expect(await memoryStore.listProject(SCOPE_A)).toHaveLength(1);
   });
 });

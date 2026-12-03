@@ -124,6 +124,24 @@ Pause, resume, cancel, and risk decisions are available in the console. Permissi
 and produce an audit notification; the plugin never answers them. After handling the request in Paseo,
 approve the blocked goal to re-wait the same Agent and continue verification.
 
+### Background clarification
+
+Clarification is **accepted and then continued in the background**. The host's plugin RPC budget is 30
+seconds and a model round trip is far longer than that, so an RPC never waits for the model.
+
+- The RPC answers as soon as the run is claimed: the Goal record is persisted with the phase
+  `generating` (first clarification) or `understanding` (questionnaire submitted), and the answer
+  carries that state. The console polls every 15 seconds and shows the result when it lands.
+- The claim is atomic. A Goal that is already clarifying refuses a second submission with
+  `GOAL_CHANGED`, so one Goal never launches two agents.
+- The background run commits its result against the run's own request id. A canceled, rejected or
+  re-clarified Goal is never overwritten by a late answer, and a newer run always wins.
+- A real failure blocks the Goal with a reason and leaves the phase `blocked`, so it can be retried
+  with another agent and model while keeping its questionnaire answers. The plugin log carries one
+  line with the Goal id, the provider, the phase and the redacted error.
+- A clarification interrupted by a plugin restart is blocked on the next boot with the reason that it
+  was interrupted. The saved answers are kept.
+
 ## Questionnaire alignment
 
 The clarification Agent returns the complete questionnaire in one response. The server rejects missing
@@ -138,6 +156,27 @@ The resulting understanding opens in an editable confirmation view covering the 
 acceptance criteria, non-goals, constraints, paths and approval triggers. Only `Confirm and start` persists
 the edited spec and pins its hash. `Understanding is incorrect` returns to the existing questionnaire for
 another explicit submission; it does not generate a new questionnaire automatically.
+
+## Goal titles
+
+The title of a Goal is what a person reads in the console, so it is short and it is never a raw
+identifier.
+
+- A clarified Goal carries a **semantic summary**: at most 35 Unicode characters, in the user's own
+  language, produced by the clarification agent in the same response as the proposal. It names the
+  outcome and carries no filler.
+- Every displayed title is capped at 35 characters, whitespace is collapsed, and a shortened title
+  ends with an ellipsis. The cut is Unicode-safe: a surrogate pair or an emoji sequence is never
+  split in half.
+- A record without a summary falls back to the specification title, then the pending specification,
+  then the restatement, then the original request, and only then to a short id. An old record keeps
+  reading correctly.
+- The original request, the restatement and the specification are stored unchanged. The display cap
+  never writes back into them.
+- When the user edits the title in the confirmation view, the summary follows the edited title, so an
+  older summary cannot keep describing a Goal the user renamed.
+- The full Goal id stays visible where a technical locator is needed; next to a title it is shortened
+  to its first eight hex characters so a uuid cannot cover the summary.
 
 ## Risk rules
 
@@ -282,6 +321,10 @@ State and command output redact token, secret, password, authorization, cookie, 
 Command output is capped at 1 MB and times out after five minutes by default. Do not put credentials in goal
 text, approval reasons, or repository files. Paseo daemon logs may still contain provider output; restrict
 host access accordingly.
+
+A failed clarification writes one plugin log line:
+`goal-agent clarification failed {"goalId":…,"provider":…,"phase":…,"error":…}`. It carries the
+identifiers needed to find the Goal and the redacted error, never the goal text or the model output.
 
 See also [rsi-memory-operations.md](rsi-memory-operations.md) for project analysis, opportunity decisions,
 automatic implementation boundaries, and project/global memory operations.

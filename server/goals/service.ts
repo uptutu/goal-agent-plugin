@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { GoalRecordSchema, type ClarificationAnswer, type GoalRecord, type GoalSource, type GoalSpec, type GoalUnderstanding, type StoredEvent } from "../../shared/model";
+import { truncateGoalTitle } from "../../shared/goal-title";
 import { DomainError } from "../errors";
 import { StateStore } from "../state/store";
 import { transitionGoal } from "./lifecycle";
@@ -89,6 +90,9 @@ export class GoalService {
     if (goal.status !== "clarifying") throw new DomainError("INVALID_TRANSITION", "Only clarifying goals can receive proposals");
     const next = transitionGoal(goal, { type: "set", status: "awaiting-confirmation" });
     next.pendingSpec = spec;
+    // A specification supplied here is the title's source of truth; a summary from an earlier
+    // clarification must not keep describing a Goal the user has since changed.
+    delete next.summary;
     if (goal.questionnaire) {
       next.goalUnderstanding = { restatement: goal.restatement ?? spec.title, spec, assumptions: goal.assumptions };
       next.clarificationPhase = "ready";
@@ -112,6 +116,12 @@ export class GoalService {
       next.restatement = understanding.restatement.trim();
       next.assumptions = understanding.assumptions.map((item) => item.trim()).filter(Boolean);
     }
+    // The semantic summary survives the confirmation only while it still describes the Goal. Once
+    // the user edits the title, the summary follows the edited title instead of masking it.
+    const proposedTitle = goal.pendingSpec?.title ?? goal.goalUnderstanding?.spec.title;
+    next.summary = proposedTitle !== undefined && proposedTitle !== spec.title
+      ? truncateGoalTitle(spec.title)
+      : goal.summary;
     next.goalUnderstanding = { restatement: next.restatement ?? spec.title, spec, assumptions: next.assumptions };
     next.clarificationPhase = "ready";
     const saved = await this.store.compareAndSwap<GoalRecord>("goals", goalId, current => current?.status === goal.status && (current.revision ?? 0) === goal.revision, next);
@@ -151,7 +161,9 @@ export class GoalService {
   async requestChanges(goalId: string): Promise<GoalRecord> {
     const goal = await this.get(goalId);
     if (goal.status !== "awaiting-confirmation") throw new DomainError("INVALID_TRANSITION", "Only awaiting-confirmation goals can request changes");
-    const next = { ...goal, status: "clarifying" as const, pendingSpec: undefined, goalUnderstanding: undefined, clarificationPhase: goal.questionnaire ? "answering" as const : "idle" as const };
+    // The understanding was rejected, so its summary goes with it: the next clarification writes
+    // a new one.
+    const next = { ...goal, status: "clarifying" as const, pendingSpec: undefined, goalUnderstanding: undefined, summary: undefined, clarificationPhase: "answering" as const };
     await this.store.write("goals", goalId, next);
     await this.audit("goal.requestChanges", goalId);
     return next;

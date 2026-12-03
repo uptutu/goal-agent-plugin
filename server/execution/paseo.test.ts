@@ -26,6 +26,41 @@ function fakePaseo(status = "idle") {
 }
 
 describe("PaseoExecutor", () => {
+  it("does not confirm memory injection when the launch guard refuses", async () => {
+    const paseo = fakePaseo();
+    const run = makeRun();
+    const onInjected = vi.fn(async () => {});
+    const checkpoint = { record: vi.fn(async () => {}), get: vi.fn(async () => null) };
+    await expect(new PaseoExecutor({
+      paseo: paseo as never, command, checkpoint,
+      memoryContext: async () => ({ context: "validated memory", references: [], onInjected }),
+      beforeAgentLaunch: async () => { throw new Error("Paused"); },
+    }).startRun(workspaceA, goalA, run)).rejects.toThrow("Paused");
+    expect(paseo.workspace.agents.create).not.toHaveBeenCalled();
+    expect(onInjected).not.toHaveBeenCalled();
+    expect(run.memoryTrace).toBeUndefined();
+    expect(checkpoint.record).toHaveBeenCalled();
+    expect(run.workspaceId).toBe("ws1");
+  });
+
+  it("confirms injected context after agent creation and checkpoints its trace once", async () => {
+    const paseo = fakePaseo();
+    const run = makeRun();
+    const onInjected = vi.fn(async () => {
+      expect(paseo.workspace.agents.create).toHaveBeenCalledTimes(1);
+      run.memoryTrace = { schemaVersion: 1, entries: [{ memoryId: "m1", scope: "project", version: 1 }] };
+    });
+    const snapshots: WorkflowRun[] = [];
+    const checkpoint = { record: vi.fn(async (current: WorkflowRun) => { snapshots.push(structuredClone(current)); }), get: vi.fn(async () => null) };
+    await new PaseoExecutor({
+      paseo: paseo as never, command, checkpoint,
+      memoryContext: async () => ({ context: "validated memory", references: [{ memoryId: "m1", scope: "project", version: 1 }], onInjected }),
+    }).startRun(workspaceA, goalA, run);
+    expect(onInjected).toHaveBeenCalledTimes(1);
+    expect(snapshots[0].memoryTrace).toBeUndefined();
+    expect(snapshots.at(-1)?.memoryTrace?.entries).toHaveLength(1);
+    expect(paseo.workspace.agents.create.mock.calls[0][0].prompt).toContain("validated memory");
+  });
   it("creates an owned execution worktree", async () => {
     const paseo = fakePaseo();
     const run = makeRun();
@@ -225,5 +260,43 @@ describe("PaseoExecutor", () => {
     expect(agents.ref).toHaveBeenCalledWith("agent_legacy");
     expect(paseo.workspace.agents.create).not.toHaveBeenCalled();
     expect(result.status).toBe("idle");
+  });
+  it("passes the goal and the run to the memory context builder", async () => {
+    const paseo = fakePaseo();
+    const run = makeRun();
+    const memoryContext = vi.fn(async (_workspaceId: string, _goal: GoalRecord, built: WorkflowRun) => {
+      built.memoryTrace = { schemaVersion: 1, entries: [{ memoryId: "m1", scope: "project", version: 1 }] };
+      return "memory";
+    });
+    const checkpoint = { record: vi.fn(async () => {}), get: vi.fn(async () => null) };
+    await new PaseoExecutor({ paseo: paseo as never, command, checkpoint, memoryContext }).startRun(workspaceA, goalA, run);
+
+    expect(memoryContext).toHaveBeenCalledWith(projectScope("proj_a"), goalA, run);
+    expect(run.memoryTrace?.entries).toEqual([{ memoryId: "m1", scope: "project", version: 1 }]);
+  });
+
+  it("passes the goal and the run to the memory context builder of a resumed run", async () => {
+    const paseo = fakePaseo();
+    const planner = { id: "agent_plan", waitForFinish: vi.fn().mockResolvedValue({ status: "idle", final: null, error: null, lastMessage: JSON.stringify({ steps: [{ id: "s1", title: "Build", outcome: "Works", dependsOn: [], acceptanceIds: ["ac1"], stopCondition: "fail" }] }) }) };
+    const agents = (paseo as unknown as { agents: { ref: (id: string) => unknown } }).agents;
+    agents.ref = vi.fn().mockReturnValue(planner);
+    const workspaces = (paseo as unknown as { workspaces: { ref: (id: string) => unknown } }).workspaces;
+    workspaces.ref = vi.fn().mockReturnValue(paseo.workspace);
+    const checkpoint = {
+      record: vi.fn(async () => {}),
+      get: vi.fn(async (): Promise<ExecutionCheckpoint | null> => ({
+        schemaVersion: 1, runId: "r1", goalId: goalA.id, plannerAgentId: "agent_plan",
+        executionWorkspaceId: "ws1", worktreePath: "/repo-a/.worktrees/goal_1", stage: "planning",
+        updatedAt: "2026-12-01T01:00:00.000Z", providerLaunch: { provider: "custom/model/with/slash" },
+      })),
+    };
+    const memoryContext = vi.fn(async () => "memory");
+    const run = makeRun();
+    run.ownerWorkspaceId = projectScope("proj_a");
+    run.workspaceId = "ws1";
+    run.worktreePath = "/repo-a/.worktrees/goal_1";
+    await new PaseoExecutor({ paseo: paseo as never, command, checkpoint, memoryContext, workspaceFor: async () => workspaceA }).resumeRun(goalA, run);
+
+    expect(memoryContext).toHaveBeenCalledWith(projectScope("proj_a"), goalA, run);
   });
 });

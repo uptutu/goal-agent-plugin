@@ -18,7 +18,11 @@ The runner uses the workspace Playwright installation at
 node scripts/visual-acceptance/run.mjs
 ```
 
+Set `GOAL_AGENT_VISUAL_OUTPUT` to choose another screenshot directory when the temporary filesystem
+quota is too small. The JSON and Markdown reports are saved beside the screenshots; the runner does
+not overwrite dated reports under `docs/superpowers/`.
+
 It captures all six console pages, standalone RSI and settings pages, create/alignment/risk states,
-and prototype references at 320, 390, 800, 1000, and 1440 pixels in both themes. Screenshots and
-machine-readable measurements go to `/tmp/goal-agent-visual/evidence`. A compact comparison report
-is written to `docs/superpowers/visual-acceptance-2026-12-02.md`.
+clarification busy, answering, understanding, ready, and blocked states in English and Chinese at
+390 and 1440 pixels in both themes, plus prototype references at 320, 390, 800, 1000, and 1440
+pixels. Screenshots and machine-readable measurements go to `/tmp/goal-agent-visual/evidence`.

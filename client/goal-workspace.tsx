@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
-import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
 import type { ExecutionRow, EventRow, EvidenceRow, GoalRow } from "../shared/snapshot";
 import type { GoalSpec } from "../shared/model";
@@ -12,13 +12,15 @@ import { executionStepLabel } from "./goal-view";
 import { StatusBadge } from "./components";
 import type { GoalAgentTheme } from "./theme";
 import { GoalAlignment, GoalUnderstandingEditor } from "./goal-alignment-view";
+import { clarificationState } from "./clarification-state";
+import { automaticProvider } from "../shared/project";
 import { formatDateTime, useMessages } from "./messages";
 
 type Tab = "spec" | "conversation" | "activity";
 
-export function GoalWorkspace({ goal, executions, evidence, events, onChanged, theme, mode, cwd }: { goal: GoalRow; executions: ExecutionRow[]; evidence: EvidenceRow[]; events: EventRow[]; onChanged: () => void; theme: GoalAgentTheme; mode: "wide" | "tablet" | "compact" | "mobile"; cwd?: string }) {
+export function GoalWorkspace({ goal, executions, evidence, events, onChanged, onRefresh, theme, mode, cwd }: { goal: GoalRow; executions: ExecutionRow[]; evidence: EvidenceRow[]; events: EventRow[]; onChanged: () => void; onRefresh: () => void; theme: GoalAgentTheme; mode: "wide" | "tablet" | "compact" | "mobile"; cwd?: string }) {
   const { t, locale } = useMessages();
-  const [tab, setTab] = useState<Tab>("spec");
+  const [tab, setTab] = useState<Tab>(goal.status === "clarifying" ? "conversation" : "spec");
   const actionRpc = useRpc(goalActionRpc);
   const client = useQueryClient();
   const toast = useToast();
@@ -38,6 +40,7 @@ export function GoalWorkspace({ goal, executions, evidence, events, onChanged, t
   const goalEvidence = evidence.filter((item) => item.goalId === goal.id);
   const goalEvents = events.filter((event) => event.goalId === goal.id).sort((a, b) => b.at.localeCompare(a.at));
   const spec = (goal.spec ?? goal.pendingSpec) as GoalSpec | undefined;
+  const clarification = clarificationState(goal);
 
   return (
     <View style={[styles.workspace, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}>
@@ -51,6 +54,7 @@ export function GoalWorkspace({ goal, executions, evidence, events, onChanged, t
           </View>
           <Text style={[styles.title, { color: theme.colors.text }]}>{goal.title}</Text>
           {spec?.desiredOutcome ? <Text style={[styles.meta, { color: theme.colors.muted }]}>{spec.desiredOutcome}</Text> : null}
+          {goal.provider && goal.provider !== automaticProvider ? <Text style={[styles.meta, { color: theme.colors.muted }]}>{t("goals.selectedProvider", { provider: goal.provider })}</Text> : null}
         </View>
         <View style={styles.headerActions}>
           {canPause ? (
@@ -72,23 +76,37 @@ export function GoalWorkspace({ goal, executions, evidence, events, onChanged, t
           </Pressable>
         ))}
       </View>
-      {tab === "spec" ? goal.status === "awaiting-confirmation" ? <GoalUnderstandingEditor goal={goal} onChanged={onChanged} theme={theme} /> : (
+      {clarification ? <ClarificationStatus goal={goal} phase={clarification.phase} busy={clarification.busy} tab={tab} onRefresh={onRefresh} onOpenTab={setTab} theme={theme} /> : null}
+      {tab === "spec" ? goal.status === "awaiting-confirmation" ? <GoalUnderstandingEditor goal={goal} onChanged={onChanged} onRework={() => setTab("conversation")} theme={theme} /> : (
         <View style={styles.specPane}>
-          <View style={[styles.contractBanner, { borderColor: theme.colors.border, backgroundColor: theme.colors.control }]}>
-            <Icon name="ShieldCheck" size={18} color={theme.colors.accent} />
-            <View style={styles.contractBannerCopy}>
-              <Text style={[styles.contractTitle, { color: theme.colors.accent }]}>{t(goal.specHash ? "goals.contractTitle" : "goals.contractUnconfirmed", { revision: goal.specRevision || 1 })}</Text>
-              <Text style={[styles.meta, { color: theme.colors.muted }]}>
-                {goal.specHash
-                  ? t("goals.contractDetail", { hash: goal.specHash.slice(0, 12), time: goal.createdAt ? formatDateTime(goal.createdAt, locale) : t("goals.unknown") })
-                  : t("goals.contractUnconfirmedDetail")}
-              </Text>
-            </View>
-          </View>
-          <GoalDetail goal={goal} onChanged={onChanged} theme={theme} mode={mode} cwd={cwd} />
+          {!spec ? (
+            <>
+              <View style={[styles.callout, { borderColor: theme.colors.border, backgroundColor: theme.colors.control }]}>
+                <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>{t("goals.noUnderstandingYet")}</Text>
+                <Text style={[styles.meta, { color: theme.colors.muted }]}>{t("goals.originalInput")}</Text>
+                <Text style={[styles.body, { color: theme.colors.text }]}>{goal.rawInput}</Text>
+              </View>
+              {["clarifying", "blocked"].includes(goal.status) ? <GoalDetail goal={goal} onChanged={onChanged} theme={theme} mode={mode} cwd={cwd} /> : null}
+            </>
+          ) : (
+            <>
+              <View style={[styles.contractBanner, { borderColor: theme.colors.border, backgroundColor: theme.colors.control }]}>
+                <Icon name="ShieldCheck" size={18} color={theme.colors.accent} />
+                <View style={styles.contractBannerCopy}>
+                  <Text style={[styles.contractTitle, { color: theme.colors.accent }]}>{t(goal.specHash ? "goals.contractTitle" : "goals.contractUnconfirmed", { revision: goal.specRevision || 1 })}</Text>
+                  <Text style={[styles.meta, { color: theme.colors.muted }]}>
+                    {goal.specHash
+                      ? t("goals.contractDetail", { hash: goal.specHash.slice(0, 12), time: goal.createdAt ? formatDateTime(goal.createdAt, locale) : t("goals.unknown") })
+                      : t("goals.contractUnconfirmedDetail")}
+                  </Text>
+                </View>
+              </View>
+              <GoalDetail goal={goal} onChanged={onChanged} theme={theme} mode={mode} cwd={cwd} />
+            </>
+          )}
         </View>
       ) : null}
-      {tab === "conversation" ? goal.status === "clarifying" && goal.questionnaire ? <GoalAlignment goal={goal} onChanged={onChanged} theme={theme} /> : <ClarificationThread goal={goal} onChanged={onChanged} theme={theme} /> : null}
+      {tab === "conversation" ? goal.status === "clarifying" && clarification?.phase === "answering" && goal.questionnaire ? <GoalAlignment goal={goal} onChanged={onChanged} theme={theme} /> : <ClarificationThread goal={goal} onChanged={onChanged} theme={theme} /> : null}
       {tab === "activity" ? (
         <View style={styles.pane}>
           <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>{t("goals.runs")}</Text>
@@ -116,17 +134,57 @@ export function GoalWorkspace({ goal, executions, evidence, events, onChanged, t
   );
 }
 
+function ClarificationStatus({ goal, phase, busy, tab, onRefresh, onOpenTab, theme }: {
+  goal: GoalRow;
+  phase: NonNullable<ReturnType<typeof clarificationState>>["phase"];
+  busy: boolean;
+  tab: Tab;
+  onRefresh: () => void;
+  onOpenTab: (tab: Tab) => void;
+  theme: GoalAgentTheme;
+}) {
+  const { t } = useMessages();
+  const action: { tab: Tab; label: "goals.reviewUnderstanding" | "goals.answerQuestions" | "goals.reviewBlockedControls" } | null = phase === "ready" && tab !== "spec"
+    ? { tab: "spec", label: "goals.reviewUnderstanding" }
+    : phase === "answering" && tab !== "conversation"
+      ? { tab: "conversation", label: "goals.answerQuestions" }
+      : phase === "blocked" && tab !== "spec"
+        ? { tab: "spec", label: "goals.reviewBlockedControls" }
+        : null;
+  const questionnaireHasRefresh = tab === "conversation" && phase === "answering" && Boolean(goal.questionnaire);
+  return (
+    <View nativeID="goal-agent-clarification-status" accessibilityLiveRegion="polite" style={[styles.phaseBanner, { borderColor: phase === "blocked" ? theme.colors.danger : theme.colors.border, backgroundColor: theme.colors.control }]}>
+      {busy ? <ActivityIndicator accessibilityLabel={t("goals.clarificationBusy")} color={theme.colors.accent} /> : <Icon name={phase === "blocked" ? "CircleAlert" : "Info"} size={18} color={phase === "blocked" ? theme.colors.danger : theme.colors.accent} />}
+      <View style={styles.phaseCopy}>
+        <Text accessibilityRole="text" style={[styles.sectionTitle, { color: phase === "blocked" ? theme.colors.danger : theme.colors.text }]}>{t(`goals.clarificationPhase.${phase}.title`)}</Text>
+        <Text style={[styles.meta, { color: theme.colors.muted }]}>{t(`goals.clarificationPhase.${phase}.detail`)}</Text>
+        {phase === "blocked" && goal.blockedReason ? <Text style={[styles.meta, { color: theme.colors.danger }]}>{goal.blockedReason}</Text> : null}
+        <View style={styles.phaseActions}>
+          {!questionnaireHasRefresh ? <Pressable accessibilityRole="button" onPress={onRefresh}><Text style={[styles.link, { color: theme.colors.accent }]}>{t("goals.refreshStatus")}</Text></Pressable> : null}
+          {action ? <Pressable accessibilityRole="button" onPress={() => onOpenTab(action.tab)}><Text style={[styles.link, { color: theme.colors.accent }]}>{t(action.label, {})}</Text></Pressable> : null}
+        </View>
+      </View>
+    </View>
+  );
+}
+
 function ClarificationThread({ goal, onChanged, theme }: { goal: GoalRow; onChanged: () => void; theme: GoalAgentTheme }) {
   const { t, locale } = useMessages();
   const answerRpc = useRpc(goalAnswerRpc);
   const client = useQueryClient();
   const toast = useToast();
   const [answer, setAnswer] = useState("");
+  const clarification = clarificationState(goal);
+  const canAnswer = goal.status === "clarifying" && clarification?.phase === "answering";
+  const answerKey = `${goal.id}:${goal.clarificationPhase}:${goal.clarificationMessages.length}`;
+  const [submittedKey, setSubmittedKey] = useState<string | null>(null);
+  const alreadySubmitted = submittedKey === answerKey;
   const mutation = useMutation({
     // Scoped to the Goal's owning Workspace; unowned legacy Goals are rejected server-side.
     mutationFn: () => goal.workspaceId ? answerRpc({ workspaceId: goal.workspaceId, goalId: goal.id, answer }) : Promise.reject(new Error(t("goals.noProjectOwner"))),
     onSuccess: () => {
       setAnswer("");
+      setSubmittedKey(answerKey);
       onChanged();
       void client.invalidateQueries({ queryKey: ["goal-agent"] });
       toast.show(t("goals.answerRecorded"), { variant: "success" });
@@ -138,6 +196,13 @@ function ClarificationThread({ goal, onChanged, theme }: { goal: GoalRow; onChan
     <View style={styles.pane}>
       {goal.restatement ? <View style={[styles.callout, { borderColor: theme.colors.border, backgroundColor: theme.colors.control }]}><Text style={[styles.sectionTitle, { color: theme.colors.text }]}>{t("goals.agentRestatement")}</Text><Text style={[styles.body, { color: theme.colors.muted }]}>{goal.restatement}</Text></View> : null}
       {goal.assumptions.length > 0 ? <><Text style={[styles.sectionTitle, { color: theme.colors.text }]}>{t("goals.assumptions")}</Text>{goal.assumptions.map((item) => <Text key={item} style={[styles.body, { color: theme.colors.muted }]}>• {item}</Text>)}</> : null}
+      {goal.status === "clarifying" && clarification?.phase === "understanding" ? <Text style={[styles.meta, { color: theme.colors.muted }]}>{t("goals.answersReceived")}</Text> : null}
+      {canAnswer && goal.clarificationQuestions.length > 0 ? (
+        <View style={styles.callout}>
+          <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>{t("goals.agentQuestions")}</Text>
+          {goal.clarificationQuestions.map((question, index) => <Text key={`${index}-${question}`} style={[styles.body, { color: theme.colors.text }]}>{index + 1}. {question}</Text>)}
+        </View>
+      ) : null}
       <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>{t("goals.conversation")}</Text>
       {goal.clarificationMessages.length === 0 ? <Text style={[styles.meta, { color: theme.colors.muted }]}>{t("goals.noMessages")}</Text> : null}
       {goal.clarificationMessages.map((message) => (
@@ -149,10 +214,10 @@ function ClarificationThread({ goal, onChanged, theme }: { goal: GoalRow; onChan
           </View>
         </View>
       ))}
-      {goal.status === "clarifying" ? (
+      {canAnswer ? (
         <View style={styles.composer}>
-          <TextInput value={answer} onChangeText={setAnswer} placeholder={t("goals.clarificationPlaceholder")} placeholderTextColor={theme.colors.muted} accessibilityLabel={t("goals.clarificationAnswer")} multiline style={[styles.input, { color: theme.colors.text, backgroundColor: theme.colors.control, borderColor: theme.colors.border }]} />
-          <Pressable accessibilityRole="button" disabled={!answer.trim() || mutation.isPending} onPress={() => mutation.mutate()} style={[styles.primaryButton, { backgroundColor: theme.colors.accent, opacity: !answer.trim() || mutation.isPending ? 0.5 : 1 }]}><Text style={[styles.buttonText, { color: theme.colors.onAccent }]}>{t(mutation.isPending ? "goals.sendingAnswer" : "goals.sendAnswer")}</Text></Pressable>
+          <TextInput value={answer} onChangeText={setAnswer} editable={!mutation.isPending && !alreadySubmitted} placeholder={t("goals.clarificationPlaceholder")} placeholderTextColor={theme.colors.muted} accessibilityLabel={t("goals.clarificationAnswer")} multiline style={[styles.input, { color: theme.colors.text, backgroundColor: theme.colors.control, borderColor: theme.colors.border }]} />
+          <Pressable accessibilityRole="button" disabled={!answer.trim() || mutation.isPending || alreadySubmitted} onPress={() => mutation.mutate()} style={[styles.primaryButton, { backgroundColor: theme.colors.accent, opacity: !answer.trim() || mutation.isPending || alreadySubmitted ? 0.5 : 1 }]}><Text style={[styles.buttonText, { color: theme.colors.onAccent }]}>{t(mutation.isPending ? "goals.sendingAnswer" : "goals.sendAnswer")}</Text></Pressable>
         </View>
       ) : null}
     </View>
@@ -177,6 +242,10 @@ const styles = StyleSheet.create({
   specPane: { padding: 20, gap: 20 },
   contractBanner: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 11, paddingVertical: 16, paddingHorizontal: 14, flexDirection: "row", alignItems: "center", gap: 11 },
   contractBannerCopy: { gap: 4, minWidth: 0, flex: 1 },
+  phaseBanner: { margin: 16, marginBottom: 0, borderWidth: StyleSheet.hairlineWidth, borderRadius: 11, padding: 14, flexDirection: "row", alignItems: "flex-start", gap: 11 },
+  phaseCopy: { flex: 1, minWidth: 0, gap: 4 },
+  phaseActions: { flexDirection: "row", flexWrap: "wrap", gap: 16, alignItems: "center" },
+  link: { fontSize: 13, paddingVertical: 8 },
   contractTitle: { fontSize: 12, fontWeight: "600" },
   kicker: { fontSize: 12 },
   title: { fontSize: 18, fontWeight: "600", lineHeight: 24 },

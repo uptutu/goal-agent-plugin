@@ -216,3 +216,31 @@ describe("extended snapshot", () => {
     expect(snapshot.events[0]).toMatchObject({ action: "goal.create", goalId: "g1" });
   });
 });
+
+describe("goal display title", () => {
+  async function titleOf(record: Record<string, unknown>): Promise<string> {
+    const root = await mkdtemp(join(tmpdir(), "snapshot-title-"));
+    await mkdir(join(root, "goals"));
+    await writeFile(join(root, "goals", "g1.json"), JSON.stringify({ id: "g1", status: "clarifying", workspaceId: SCOPE_A, ...record }));
+    return readSnapshot({ stateDir: root, workspaceId: SCOPE_A }).goals[0]!.title;
+  }
+
+  it("shows the semantic summary of a clarified goal", async () => {
+    expect(await titleOf({ summary: "导出 CSV 账本", rawInput: "把账本导出成 CSV" })).toBe("导出 CSV 账本");
+  });
+  it("caps a long description at the display budget", async () => {
+    const title = await titleOf({ rawInput: "把每个月的账本导出成 CSV 并且可以按月下载".repeat(2) });
+    expect([...title].length).toBeLessThanOrEqual(35);
+    expect(title.endsWith("…")).toBe(true);
+  });
+  it("uses the pending specification before the goal is confirmed", async () => {
+    expect(await titleOf({ pendingSpec: { title: "Pending export" }, restatement: "Restated", rawInput: "Original" })).toBe("Pending export");
+  });
+  it("falls back to an old record without a summary", async () => {
+    expect(await titleOf({ spec: { title: "Legacy title" }, rawInput: "Original" })).toBe("Legacy title");
+    expect(await titleOf({ restatement: "Legacy restatement", rawInput: "Original" })).toBe("Legacy restatement");
+  });
+  it("falls back to a short id when a record carries no text", async () => {
+    expect(await titleOf({ id: "g1" })).toBe("g1");
+  });
+});

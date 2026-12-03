@@ -89,7 +89,8 @@ describe("clarification answers through the RPC", () => {
       expect(await store.read("goals", "interrupted")).toMatchObject({ status: "blocked", questionnaireAnswers: answers });
       const retry = handled.get("goal-agent.goal.retry-clarification") as (input: unknown) => Promise<GoalRecord>;
       await retry({ workspaceId: scope, goalId: "interrupted", provider: "custom/model/4" });
-      expect(paseo.agents.create).toHaveBeenCalledWith(expect.objectContaining({ prompt: expect.stringContaining("Recover this answer") }));
+      // The retry answers as soon as the run is claimed; the agent is launched in the background.
+      await vi.waitFor(() => expect(paseo.agents.create).toHaveBeenCalledWith(expect.objectContaining({ prompt: expect.stringContaining("Recover this answer") })));
     } finally {
       await dispose();
     }
@@ -111,13 +112,16 @@ describe("clarification answers through the RPC", () => {
         questionnaire, questionnaireAnswers: [{ ...answers[0], selectedOptionIds: ["small"], customResponse: "Old draft" }],
       }));
       const submit = handled.get("goal-agent.goal.questionnaire") as (value: unknown) => Promise<GoalRecord>;
-      expect(await submit({ ...input, answers })).toMatchObject({ status: "blocked", questionnaireAnswers: answers });
+      // The submission is answered while the run is claimed; the unavailable provider only blocks
+      // the Goal once the background run has tried the model.
+      expect(await submit({ ...input, answers })).toMatchObject({ status: "clarifying", clarificationPhase: "understanding", questionnaireAnswers: answers });
+      await vi.waitFor(async () => expect(await store.read("goals", input.goalId)).toMatchObject({ status: "blocked", questionnaireAnswers: answers }));
       const retry = handled.get("goal-agent.goal.retry-clarification") as (value: unknown) => Promise<GoalRecord>;
       await retry({ ...input, provider: "custom/model/4" });
-      expect(paseo.agents.create).toHaveBeenCalledWith(expect.objectContaining({
+      await vi.waitFor(() => expect(paseo.agents.create).toHaveBeenCalledWith(expect.objectContaining({
         config: expect.objectContaining({ provider: "custom/model/4" }),
         prompt: expect.stringContaining("Submit the wider scope"),
-      }));
+      })));
     } finally {
       await dispose();
     }
@@ -175,7 +179,8 @@ describe("clarification answers through the RPC", () => {
       await answer({ workspaceId: scope, goalId: "goal_claim", answer: "later" });
       const stored = await store.read<GoalRecord>("goals", "goal_claim");
       expect(stored?.clarificationAnswers).toEqual(["earlier", "later"]);
-      expect(stored?.clarificationPhase).toBe("answering");
+      // The claim parks the Goal in `generating`; the background run returns it to `answering`.
+      await vi.waitFor(async () => expect((await store.read<GoalRecord>("goals", "goal_claim"))?.clarificationPhase).toBe("answering"));
     } finally {
       await dispose();
     }

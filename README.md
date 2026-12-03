@@ -40,6 +40,8 @@ proposes cleanup, and monthly maintenance proposes skills; permanent deletion an
 user actions.
 
 See [docs/rsi-memory-operations.md](docs/rsi-memory-operations.md) for configuration and acceptance details.
+See [docs/four-capabilities-upgrade.md](docs/four-capabilities-upgrade.md) for the asset activation,
+integration, delivery evidence, and learning feedback upgrade, including its remaining deployment boundaries.
 
 > **Trust boundary:** this plugin is trusted, non-sandboxed server code. It can start Paseo agents and run
 > confirmed argv commands. Install it only from a source you trust.

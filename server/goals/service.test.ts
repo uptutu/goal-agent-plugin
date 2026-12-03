@@ -50,7 +50,14 @@ describe("GoalService", () => {
   it("returns a proposed spec to clarification without approving it", async () => {
     const goal = await service.create({ workspaceId: "wks_a", rawInput: "Add export" });
     await service.propose(goal.id, spec);
-    expect((await service.requestChanges(goal.id)).status).toBe("clarifying");
+    await store.write("goals", goal.id, { ...(await service.get(goal.id)), restatement: "Keep export focused on CSV." });
+    const reworked = await service.requestChanges(goal.id);
+    expect(reworked).toMatchObject({
+      status: "clarifying",
+      clarificationPhase: "answering",
+      restatement: "Keep export focused on CSV.",
+    });
+    expect(reworked.questionnaire).toBeUndefined();
     await expect(service.confirm(goal.id, spec)).rejects.toThrow(/awaiting-confirmation/i);
   });
   it("resumes a permission-blocked run and expires its old lease", async () => {
@@ -89,6 +96,27 @@ describe("GoalService", () => {
     const reworked = await service.requestChanges(goal.id);
     expect(reworked.status).toBe("clarifying");
     expect(reworked.goalUnderstanding).toBeUndefined();
+  });
+  it("keeps a clarification summary until the user edits the title", async () => {
+    const goal = await service.create({ workspaceId: "wks_a", rawInput: "Add export" });
+    await store.write("goals", goal.id, { ...goal, status: "awaiting-confirmation", summary: "导出 CSV 账本", pendingSpec: spec });
+    const confirmed = await service.confirm(goal.id, spec, "paseo-client", undefined, { restatement: "Export the ledger", assumptions: [] });
+    expect(confirmed.summary).toBe("导出 CSV 账本");
+  });
+  it("syncs the summary with a title the user edited", async () => {
+    const goal = await service.create({ workspaceId: "wks_a", rawInput: "Add export" });
+    await store.write("goals", goal.id, { ...goal, status: "awaiting-confirmation", summary: "导出 CSV 账本", pendingSpec: spec });
+    const edited = { ...spec, title: "Ship a monthly ledger export" };
+    const confirmed = await service.confirm(goal.id, edited, "paseo-client", undefined, { restatement: "Export the ledger", assumptions: [] });
+    // The old summary must not keep describing a Goal the user renamed.
+    expect(confirmed.summary).toBe("Ship a monthly ledger export");
+    expect(confirmed.spec?.title).toBe("Ship a monthly ledger export");
+  });
+  it("drops a stale summary when a specification is proposed directly", async () => {
+    const goal = await service.create({ workspaceId: "wks_a", rawInput: "Add export" });
+    await store.write("goals", goal.id, { ...goal, summary: "导出 CSV 账本" });
+    const proposed = await service.propose(goal.id, spec);
+    expect(proposed.summary).toBeUndefined();
   });
 });
 

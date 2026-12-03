@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { EventRow, EvidenceRow, ExecutionRow, GoalSnapshot, LessonRow, NightlyReportRow, ProposalRow, RunSummary } from "../shared/snapshot";
 import type { ProjectSummary } from "../shared/project";
 import type { ClarificationMessage, ClarificationQuestionnaire, ClarificationAnswer, GoalUnderstanding } from "../shared/model";
+import { goalDisplayTitle } from "../shared/goal-title";
 import { RsiPolicySchema, type MaintenanceRun, type MemoryRecord, type PolicySuggestion, type RsiOpportunity, type RsiPolicy, type RsiReport, type SkillProposal } from "../shared/rsi-model";
 import { DomainError } from "./errors";
 
@@ -53,9 +54,11 @@ type StoredGoal = {
   mergedSha?: string | null;
   specHash?: string;
   specRevision?: number;
-  pendingSpec?: unknown;
+  pendingSpec?: { title?: string } | null;
   rawInput?: string;
   restatement?: string;
+  /** Semantic summary of a clarified Goal; the title a person reads. */
+  summary?: string;
   assumptions?: string[];
   clarificationQuestions?: string[];
   clarificationAnswers?: string[];
@@ -148,7 +151,15 @@ export function readSnapshot(options: SnapshotOptions): GoalSnapshot {
     owner: goal.owner ?? null,
     status: goal.status,
     workspaceId: goal.workspaceId,
-    title: goal.spec?.goal ?? goal.spec?.title ?? goal.goalText ?? goal.id,
+    title: goalDisplayTitle({
+      id: goal.id,
+      summary: goal.summary,
+      spec: goal.spec,
+      pendingSpec: goal.pendingSpec,
+      restatement: goal.restatement,
+      rawInput: goal.rawInput,
+      goalText: goal.goalText,
+    }),
     source: goal.source?.kind ? `${goal.source.kind}#${goal.source.number ?? "?"}` : null,
     acceptance: (goal.spec?.acceptance_criteria ?? []).map((criterion) => ({
       id: criterion.id,

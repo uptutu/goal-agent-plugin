@@ -4,8 +4,8 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const output = "/tmp/goal-agent-visual/evidence";
 const temp = "/tmp/goal-agent-visual";
+const output = process.env.GOAL_AGENT_VISUAL_OUTPUT ?? path.join(temp, "evidence");
 const require = createRequire("/home/alex/codes/node_modules/playwright/index.js");
 const { chromium } = require("playwright");
 const esbuild = createRequire(`${temp}/node_modules/esbuild/lib/main.js`)("esbuild");
@@ -53,8 +53,8 @@ async function measureApp(page) {
   });
 }
 
-async function chooseProject(page) {
-  await page.getByRole("button", { name: /选择项目/ }).first().click();
+async function chooseProject(page, locale = "zh-CN") {
+  await page.getByRole("button", { name: locale === "en" ? /Select a project/ : /选择项目/ }).first().click();
   await page.getByText("目标控制台示例项目", { exact: true }).last().click();
   await settle(page);
 }
@@ -211,6 +211,171 @@ for (const theme of themes) {
   }
 }
 
+const clarificationCases = [
+  { phase: "generating", zh: "澄清已启动，正在等待代理返回", en: "Clarification started; waiting for the agent" },
+  { phase: "answering", zh: "等待你回答", en: "Your answers are being requested" },
+  { phase: "understanding", zh: "回答已提交，正在等待代理整理目标理解", en: "Answers submitted; waiting for the agent to shape the goal" },
+  { phase: "ready", zh: "目标理解已生成，等待你审阅", en: "Goal understanding is ready for your review" },
+  { phase: "blocked", zh: "澄清未能继续", en: "Clarification could not continue" },
+  { phase: "risk-blocked", visible: false },
+  { phase: "canceled", visible: false },
+];
+for (const locale of ["zh-CN", "en"]) {
+  for (const theme of themes) {
+    for (const width of [390, 1440]) {
+      for (const scenario of clarificationCases) {
+        const page = await browser.newPage({ viewport: { width, height: 1000 }, deviceScaleFactor: 1 });
+        page.on("pageerror", (error) => report.checks.push({ screen: `clarification-${scenario.phase}`, width, theme, locale, error: error.message }));
+        await page.goto(`${pathToFileURL(path.join(temp, "index.html")).href}?mode=main&theme=${theme}&locale=${locale}&clarification=${scenario.phase}`);
+        await chooseProject(page, locale);
+        await page.getByRole("button", { name: locale === "en" ? "Goals" : "目标", exact: true }).first().click();
+        await settle(page);
+        await page.getByRole("button", { name: /保留筛选条件分享链接/ }).click();
+        await settle(page);
+        const expected = scenario[locale === "en" ? "en" : "zh"];
+        const statusBanner = page.locator("#goal-agent-clarification-status");
+        const phaseCount = expected ? await statusBanner.getByText(expected, { exact: true }).count() : 0;
+        const canceledHasNoGeneratingPhase = scenario.phase !== "canceled"
+          || await statusBanner.getByText("澄清已启动，正在等待代理返回", { exact: true }).count() === 0;
+        report.checks.push({
+          screen: `clarification-${scenario.phase}`,
+          width,
+          theme,
+          locale,
+          phaseVisible: scenario.visible === false ? await statusBanner.count() === 0 && canceledHasNoGeneratingPhase : phaseCount > 0,
+        });
+        if (scenario.phase === "generating") {
+          report.checks.push({
+            screen: "clarification-generating-not-answerable",
+            width,
+            theme,
+            locale,
+            answerInputUnavailable: await page.getByRole("textbox", { name: locale === "en" ? "Clarification answer" : "澄清回答" }).count() === 0,
+          });
+        }
+        const file = path.join(output, `clarification-${scenario.phase}-${width}-${theme}-${locale}.png`);
+        await page.screenshot({ path: file, fullPage: true });
+        report.componentScreenshots.push({ screen: `clarification-${scenario.phase}`, width, theme, locale, file });
+        await page.getByRole("tab", { name: locale === "en" ? "Goal specification" : "目标规格" }).click();
+        report.checks.push({
+          screen: `clarification-${scenario.phase}-spec-tab`,
+          width,
+          theme,
+          locale,
+          phaseVisibleAfterTabChange: scenario.visible === false ? phaseCount === 0 : await page.getByText(expected, { exact: true }).count() > 0,
+          rawInputSeparated: scenario.phase === "generating" ? await page.getByText(locale === "en" ? "Your original input" : "你的原始输入", { exact: true }).count() === 1 : true,
+          cancelAvailable: ["generating", "risk-blocked"].includes(scenario.phase) ? await page.getByRole("button", { name: locale === "en" ? "Cancel goal" : "取消目标", exact: true }).count() === 1 : true,
+        });
+        if (scenario.phase === "ready") {
+          await page.getByRole("tab", { name: locale === "en" ? "Clarification" : "澄清", exact: true }).click();
+          const reviewAction = page.getByRole("button", { name: locale === "en" ? "Review understanding" : "查看目标理解", exact: true });
+          const reviewActionAvailable = await reviewAction.count() === 1;
+          await reviewAction.click();
+          report.checks.push({
+            screen: "clarification-ready-review-entry",
+            width,
+            theme,
+            locale,
+            reviewActionAvailable,
+            confirmationAvailable: await page.getByRole("button", { name: locale === "en" ? "Confirm and start execution" : "确认并开始执行", exact: true }).count() === 1,
+          });
+        }
+        if (scenario.phase === "answering") {
+          const answerAction = page.getByRole("button", { name: locale === "en" ? "Answer questions" : "回答澄清问题", exact: true });
+          const refreshButtons = page.getByRole("button", { name: locale === "en" ? "Refresh status" : "刷新状态", exact: true });
+          report.checks.push({
+            screen: "clarification-answering-entry",
+            width,
+            theme,
+            locale,
+            directAnswerAvailable: await answerAction.count() === 1,
+            singleRefreshEntry: await refreshButtons.count() === 1,
+          });
+          await answerAction.click();
+          report.checks.push({
+            screen: "clarification-answering-single-refresh",
+            width,
+            theme,
+            locale,
+            singleRefreshEntry: await refreshButtons.count() === 1,
+          });
+        }
+        if (scenario.phase === "blocked") {
+          report.checks.push({
+            screen: "clarification-blocked-retry",
+            width,
+            theme,
+            locale,
+            retryAvailable: await page.getByRole("button", { name: locale === "en" ? /Retry clarification/ : /重试澄清/ }).count() === 1,
+          });
+        }
+        if (scenario.phase === "risk-blocked") {
+          report.checks.push({
+            screen: "risk-blocked-approval-controls",
+            width,
+            theme,
+            locale,
+            retryUnavailable: await page.getByRole("button", { name: locale === "en" ? /Retry clarification/ : /重试澄清/ }).count() === 0,
+            approvalAvailable: await page.getByRole("button", { name: locale === "en" ? "Approve risk" : "批准风险", exact: true }).count() === 1,
+            cancelAvailable: await page.getByRole("button", { name: locale === "en" ? "Cancel goal" : "取消目标", exact: true }).count() === 1,
+          });
+        }
+        if (scenario.phase === "answering" && locale === "zh-CN" && theme === "light" && width === 390) {
+          await page.getByRole("tab", { name: "澄清" }).click();
+          await page.locator("#goal-agent-content").hover();
+          await page.mouse.wheel(0, 1500);
+          await settle(page);
+          await page.getByText("URL query", { exact: true }).click();
+          await page.getByRole("button", { name: /提交全部答案/ }).click();
+          await page.getByText("回答已提交，正在等待代理整理目标理解", { exact: true }).waitFor();
+          report.checks.push({
+            screen: "clarification-submit-to-understanding",
+            width,
+            theme,
+            locale,
+            questionnaireHidden: await page.getByText("筛选条件如何分享？", { exact: true }).count() === 0,
+          });
+        }
+        await page.close();
+      }
+    }
+  }
+}
+
+{
+  const page = await browser.newPage({ viewport: { width: 390, height: 1000 }, deviceScaleFactor: 1 });
+  page.on("pageerror", (error) => report.checks.push({ screen: "no-questionnaire-rework", error: error.message }));
+  await page.goto(`${pathToFileURL(path.join(temp, "index.html")).href}?mode=main&theme=light&locale=zh-CN&clarification=rework`);
+  await chooseProject(page);
+  await page.getByRole("button", { name: "目标", exact: true }).first().click();
+  await settle(page);
+  await page.getByRole("button", { name: /保留筛选条件分享链接/ }).click();
+  await settle(page);
+  await page.getByRole("button", { name: "理解有误，重新澄清" }).click();
+  await page.getByRole("tab", { name: "澄清", exact: true }).waitFor({ state: "visible" });
+  const answer = page.getByRole("textbox", { name: "澄清回答" });
+  await answer.waitFor({ state: "visible" });
+  const originalMessageVisible = await page.getByText("希望筛选条件可分享", { exact: true }).count() === 1;
+  const storedProviderVisible = await page.getByText("已选择 Agent：custom/model/4", { exact: true }).count() === 1;
+  const reworkAnswerVisible = await answer.count() === 1;
+  await answer.fill("Keep filters in the URL and preserve the original goal.");
+  await page.getByRole("button", { name: "发送回答", exact: true }).click();
+  await page.getByText("澄清已启动，正在等待代理返回", { exact: true }).waitFor();
+  const calls = await page.evaluate(() => (globalThis).__visualRpcCalls ?? []);
+  report.checks.push({
+    screen: "no-questionnaire-rework",
+    width: 390,
+    theme: "light",
+    locale: "zh-CN",
+    originalMessageVisible,
+    storedProviderVisible,
+    reworkAnswerVisible,
+    submittedThroughGoalAnswerRpc: calls.some((call) => call.name.endsWith(".goal.answer") && call.input.answer === "Keep filters in the URL and preserve the original goal."),
+    remainsInConversation: await page.getByText("希望筛选条件可分享", { exact: true }).count() === 1,
+  });
+  await page.close();
+}
+
 const prototypePath = path.join(root, "docs/superpowers/specs/2026-12-01-goal-agent-uiux-prototype.html");
 for (const theme of themes) {
   for (const width of widths) {
@@ -277,7 +442,7 @@ for (const [screen, actualIds, prototypeSelectors] of [
     withinTolerance: actualRatio !== null && prototypeRatio !== null && Math.abs(actualRatio - prototypeRatio) <= 0.08,
   });
 }
-const failed = report.checks.filter((check) => check.error || check.horizontalOverflow || check.pageTitleVisible === false || check.opens === false || check.reachable === false || check.noHorizontalOverflow === false || check.titleVisible === false || check.matchesRequest === false || check.configuredCopyVisible === false || check.remainingMinutesVisible === false || check.contractBannerVisible === false || check.pauseActionInHeader === false || check.fullWidthProblemSection === false || check.responsiveColumnsMatch === false || check.withinTolerance === false);
+const failed = report.checks.filter((check) => check.error || check.horizontalOverflow || check.pageTitleVisible === false || check.opens === false || check.reachable === false || check.noHorizontalOverflow === false || check.titleVisible === false || check.matchesRequest === false || check.configuredCopyVisible === false || check.remainingMinutesVisible === false || check.contractBannerVisible === false || check.pauseActionInHeader === false || check.fullWidthProblemSection === false || check.responsiveColumnsMatch === false || check.withinTolerance === false || check.phaseVisible === false || check.phaseVisibleAfterTabChange === false || check.retryAvailable === false || check.retryUnavailable === false || check.approvalAvailable === false || check.reviewActionAvailable === false || check.confirmationAvailable === false || check.directAnswerAvailable === false || check.singleRefreshEntry === false || check.originalMessageVisible === false || check.storedProviderVisible === false || check.reworkAnswerVisible === false || check.submittedThroughGoalAnswerRpc === false || check.remainsInConversation === false || check.answerInputUnavailable === false || check.questionnaireHidden === false || check.rawInputSeparated === false || check.cancelAvailable === false);
 const parityMeasurements = widths.map((width) => {
   const actual = report.measurements.find((item) => item.screen === "overview" && item.width === width && item.theme === "light")?.metrics;
   const prototype = report.prototypeScreenshots.find((item) => item.screen === "overview" && item.width === width && item.theme === "light")?.metrics;
@@ -368,53 +533,19 @@ const internalRegionMeasurements = Object.entries(internalRegionMapping).flatMap
   };
 }));
 const frameMetrics = report.prototypeScreenshots.find((item) => item.screen === "overview" && item.width === 1440 && item.theme === "light")?.metrics?.[".app"];
-const reportMarkdown = [
-  "# 2026-12-02 视觉验收",
-  "",
-  `- 实际组件截图：${report.componentScreenshots.length} 张；原型截图：${report.prototypeScreenshots.length} 张。`,
-  `- 视口：${widths.join(", ")}px；主题：浅色、深色。`,
-  `- 自动断言失败：${failed.length} 项。`,
-  `- 截图与完整量测：\`${output}\`。`,
-  "",
-  "## 公共外壳偏差",
-  "",
-  "| 容器宽度 | 实现侧栏 | 原型侧栏 | 侧栏偏差 | 实现顶栏高 | 原型顶栏高 | 高度偏差 | 内容宽偏差 |",
-  "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-  ...parityMeasurements.map((item) => `| ${item.width} | ${item.sidebarWidth} | ${item.prototypeSidebarWidth ?? "n/a"} | ${item.sidebarDelta ?? "n/a"} | ${item.topbarHeight ?? "n/a"} | ${item.prototypeTopbarHeight ?? "n/a"} | ${item.topbarDelta ?? "n/a"} | ${item.contentDelta ?? "n/a"} |`),
-  "",
-  "### 页面区域（1440px）",
-  "",
-  "| 页面 | 实现宽×高 | 原型宽×高 | 宽偏差 | 高偏差 |",
-  "| --- | ---: | ---: | ---: | ---: |",
-  ...pageRegionMeasurements.map((item) => `| ${item.screen} | ${item.actualWidth ?? "n/a"}×${item.actualHeight ?? "n/a"} | ${item.prototypeWidth ?? "n/a"}×${item.prototypeHeight ?? "n/a"} | ${item.widthDelta ?? "n/a"} | ${item.heightDelta ?? "n/a"} |`),
-  "",
-  "### 页面标题字号（1440px）",
-  "",
-  "| 页面 | 实现 | 原型 |",
-  "| --- | ---: | ---: |",
-  ...titleTypography.map((item) => `| ${item.screen} | ${item.actual} | ${item.prototype} |`),
-  "",
-  "### 页面内部区域（1440px）",
-  "",
-  "| 页面区域 | 实现宽×高 | 原型宽×高 | 宽偏差 | 高偏差 |",
-  "| --- | ---: | ---: | ---: | ---: |",
-  ...internalRegionMeasurements.map((item) => `| ${item.region} | ${item.actualWidth ?? "n/a"}×${item.actualHeight ?? "n/a"} | ${item.prototypeWidth ?? "n/a"}×${item.prototypeHeight ?? "n/a"} | ${item.widthDelta ?? "n/a"} | ${item.heightDelta ?? "n/a"} |`),
-  "",
-  `- 原型外壳从视口 x=${frameMetrics?.x ?? "n/a"}px 开始；这是 4px stage frame，组件 harness 根容器从 x=0 开始。`,
-  "",
-  "## 已知差异",
-  "",
-  "- 夹具使用真实仓库 React Native 页面组件；Paseo RPC、翻译宿主及 UI primitive 由固定替身提供，因此验证客户端结构与布局，不代表真实宿主渲染。",
-  "- RSI、记忆、对齐和设置扩展展示真实组件的空态或固定结构化夹具；无值不以原型演示数据冒充真实项目结果。",
-  "- 原型使用蓝紫强调色和 4px 外壳边距；组件使用 Paseo 宿主绿色主题并铺满容器，这些外壳差异不作像素一致声明。",
-  "- SVG 图标仅近似常见轮廓，Paseo 图标集、字形和宿主最终绘制未验证；夹具中的计数/状态密度也与原型演示值不同。",
-  "- Paseo 宿主运行时不可用，宿主主题/通知和真实宿主控件交互未运行。",
-  "",
-  "重跑：`node scripts/visual-acceptance/run.mjs`。临时依赖位于 `/tmp/goal-agent-visual`，截图输出位于上述目录。",
-  "",
-];
-await writeFile(path.join(root, "docs/superpowers/visual-acceptance-2026-12-02.md"), reportMarkdown.join("\n"));
 await writeFile(path.join(output, "visual-acceptance.json"), `${JSON.stringify(report, null, 2)}\n`);
+await writeFile(path.join(output, "visual-acceptance.md"), [
+  "# Clarification UX acceptance",
+  "",
+  `- Generated: ${report.generatedAt}`,
+  `- Component screenshots: ${report.componentScreenshots.length}`,
+  `- Prototype screenshots: ${report.prototypeScreenshots.length}`,
+  `- Assertions: ${report.checks.length}`,
+  `- Failures: ${failed.length}`,
+  `- Evidence: \`${output}\``,
+  ...(failed.length ? ["", "## Failed checks", "", ...failed.map((check) => `- \`${check.screen}\`: ${JSON.stringify(check)}`)] : []),
+  "",
+].join("\n"));
 await writeFile(path.join(output, "index.html"), appHtml);
 await browser.close();
-console.log(JSON.stringify({ output, components: report.componentScreenshots.length, prototypes: report.prototypeScreenshots.length, checks: report.checks.length, failed: failed.length }));
+console.log(JSON.stringify({ output, components: report.componentScreenshots.length, prototypes: report.prototypeScreenshots.length, checks: report.checks.length, failed: failed.length, failures: failed }));

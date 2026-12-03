@@ -20,6 +20,7 @@ import { SetupCard } from "./setup-card";
 import { createGoalAgentTheme, type GoalAgentTheme } from "./theme";
 import { ProjectPicker } from "./project-picker";
 import { useProjectSelection } from "./use-project-selection";
+import { clarificationPollInterval } from "./clarification-state";
 
 type ViewId = "overview" | "goals" | "execution" | "evidence" | "learning" | "settings";
 
@@ -60,7 +61,7 @@ export function GoalAgentScreen({ theme, layout, i18n }: PluginScreenProps & { i
   const query = useQuery({
     queryKey: ["goal-agent", "snapshot", scope],
     queryFn: () => snapshot({ workspaceId: scope! }),
-    refetchInterval: 15_000,
+    refetchInterval: (currentQuery) => clarificationPollInterval(currentQuery.state.data?.goals ?? []),
     // Every snapshot is Project-scoped, so there is nothing to read before a Project is selected.
     // Selection-gated too: never paint a scoped read before the Project binding (and its
     // `configured` overlay) has completed, so the first paint cannot flash `configured: false`.
@@ -133,7 +134,7 @@ export function GoalAgentScreen({ theme, layout, i18n }: PluginScreenProps & { i
             <NoProjectSelected theme={uiTheme} styles={styles} />
           ) : query.isPending ? (
             <View style={styles.centered}><Loading /></View>
-          ) : query.isError ? (
+          ) : query.isError && !data ? (
             <View style={styles.error}>
               <Text style={styles.errorText}>{t("shell.readError")}</Text>
               <Text style={styles.meta}>{String(query.error)}</Text>
@@ -143,6 +144,15 @@ export function GoalAgentScreen({ theme, layout, i18n }: PluginScreenProps & { i
             </View>
           ) : !data ? null : (
             <>
+              {query.isError ? (
+                <View accessibilityLiveRegion="polite" style={[styles.refreshWarning, { borderColor: uiTheme.colors.warning }]}>
+                  <Text style={[styles.meta, { color: uiTheme.colors.text }]}>{t("shell.refreshFailed")}</Text>
+                  <Text style={[styles.meta, { color: uiTheme.colors.muted }]}>{t("shell.showingLastSnapshot")}</Text>
+                  <Pressable accessibilityRole="button" onPress={refresh} style={styles.secondaryButton}>
+                    <Text style={styles.buttonText}>{t("shell.retry")}</Text>
+                  </Pressable>
+                </View>
+              ) : null}
               {view === "overview" ? (
                 <OverviewView
                   data={data}
@@ -501,6 +511,7 @@ function createStyles(theme: ReturnType<typeof createGoalAgentTheme>, mode: "wid
     bottomLabel: { fontSize: 9, textAlign: "center" },
     centered: { flex: 1, alignItems: "center", justifyContent: "center", minHeight: 160 },
     error: { flex: 1, padding: 24, gap: 12, justifyContent: "center" },
+    refreshWarning: { marginBottom: 16, borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, padding: 12, gap: 6 },
     errorText: { color: theme.colors.text, fontSize: 18, fontWeight: "600" },
     meta: { color: theme.colors.muted, fontSize: 12, lineHeight: 18 },
     secondaryButton: {

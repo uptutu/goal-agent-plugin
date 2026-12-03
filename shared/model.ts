@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { WorkspaceIdSchema } from "./workspace";
+import { MemoryScopeSchema } from "./rsi-model";
 
 const iso = z.iso.datetime();
 export const GoalStatusSchema = z.enum([
@@ -89,6 +90,12 @@ export const GoalRecordV1Schema = z.object({
   clarificationPhase: z.enum(["idle", "generating", "answering", "understanding", "ready", "blocked"]).default("idle"),
   clarificationRequestId: z.string().optional(), goalUnderstanding: GoalUnderstandingSchema.optional(),
   restatement: z.string().optional(), assumptions: z.array(z.string()).default([]),
+  /**
+   * Semantic summary of the Goal in the user's language, produced by the clarification agent and
+   * capped at the display budget. It is the title a person reads; the original request, the
+   * restatement and the specification are kept unchanged next to it.
+   */
+  summary: z.string().optional(),
   riskApproval: z.object({ decision: z.enum(["approve", "reject"]), reason: z.string(), at: iso }).optional(),
 });
 export type GoalRecordV1 = z.infer<typeof GoalRecordV1Schema>;
@@ -115,8 +122,20 @@ export type GoalRecord = z.infer<typeof GoalRecordSchema>;
 export function goalOwnerId(goal: GoalRecord): string | undefined {
   return goal.workspaceId;
 }
+export const RunMemoryTraceEntrySchema = z.object({
+  memoryId: z.string().min(1),
+  scope: MemoryScopeSchema,
+  version: z.number().int().positive(),
+});
+export type RunMemoryTraceEntry = z.infer<typeof RunMemoryTraceEntrySchema>;
+export const RunMemoryTraceSchema = z.object({
+  schemaVersion: z.literal(1),
+  entries: z.array(RunMemoryTraceEntrySchema).max(50).default([]),
+});
+export type RunMemoryTrace = z.infer<typeof RunMemoryTraceSchema>;
 export const WorkflowRunSchema = z.object({
   schemaVersion: z.literal(1), id: z.string(), goalId: z.string(), attempt: z.number(), status: z.string(),
+  specHash: z.string().optional(),
   baseSha: z.string().optional(), headSha: z.string().optional(), worktreePath: z.string().optional(),
   verificationEvidenceIds: z.array(z.string()).optional(),
   /** Ephemeral execution Worktree (Paseo Workspace) created for this run. */
@@ -127,6 +146,7 @@ export const WorkflowRunSchema = z.object({
   startedAt: iso, finishedAt: iso.optional(), stopReason: z.string().optional(),
   plan: z.array(z.object({ id: z.string(), title: z.string(), outcome: z.string(), dependsOn: z.array(z.string()), acceptanceIds: z.array(z.string()), stopCondition: z.string() })).default([]),
   usage: z.object({ inputTokens: z.number().optional(), outputTokens: z.number().optional(), costUsd: z.number().optional() }).optional(),
+  memoryTrace: RunMemoryTraceSchema.optional(),
 });
 export type WorkflowRun = z.infer<typeof WorkflowRunSchema>;
 export const EvidenceRecordSchema = z.object({
