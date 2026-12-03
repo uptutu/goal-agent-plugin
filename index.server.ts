@@ -61,6 +61,7 @@ import { migrateToProjectScope } from "./server/projects/migration";
 import { composeHostSettings, hostSettingsRevision, HOST_SETTINGS_COLLECTION, HOST_SETTINGS_ID, mergeOverlay, normalizeOverlay, reconcileOverlay, stableStringify, type HostSettingsOverlay } from "./server/host-settings";
 import { projectWorkflowInitializeRpc, projectWorkflowRpc } from "./shared/project-workflow-rpc";
 import { buildWorkflowBootstrapInput, inspectProjectWorkflow, requireWorkflowReady, workflowBootstrapSpec } from "./server/projects/workflow";
+import { requireBaseCommit } from "./server/projects/base-branch";
 import { USER_FACING_LANGUAGE_CONTRACT } from "./server/prompts/user-facing";
 
 async function runPrompt(paseo: PaseoApi, input: {
@@ -309,7 +310,11 @@ export default function contribute(server: PluginServerContext) {
     if (resolved.repoPath !== config.repoPath) {
       throw new DomainError("INVALID_INPUT", `Project directory changed since it was bound: ${scope}`);
     }
-    return { ...config, kind: resolved.projectKind };
+    const executable = await projectRegistry!.prepareExecution(scope, resolved);
+    if (executable.paused || executable.conflictReason || executable.repoPath !== resolved.repoPath) {
+      throw new DomainError("INVALID_INPUT", `Project binding changed before execution: ${scope}`);
+    }
+    return { ...executable, kind: resolved.projectKind };
   };
 
   function requireMigrationsReady(): void {
@@ -380,22 +385,24 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(projectWorkflowRpc, async (input) => {
     const project = await requireProjectConfig(input.workspaceId);
-    return { workflow: await inspectProjectWorkflow(project.repoPath) };
+    return { workflow: await inspectProjectWorkflow(project.repoPath, { store: store!, scope: project.scope }) };
   });
 
   server.handle(projectWorkflowInitializeRpc, async (input) => {
     const { goals: service } = requireState();
     const project = await requireActiveProject(input.workspaceId);
-    const workflow = await inspectProjectWorkflow(project.repoPath);
+    if (project.kind !== "git") throw new DomainError("INVALID_INPUT", "Project workflow initialization requires an active Git project");
+    await requireBaseCommit(project.repoPath, project.baseBranch);
+    const workflow = await inspectProjectWorkflow(project.repoPath, { store: store!, scope: project.scope });
+    if (workflow.pendingBranchReview) throw new DomainError("WORKFLOW_NOT_READY", "Continue or recover the existing workflow initialization Goal; its local branches are pending independent review");
     if (workflow.status === "ready") throw new DomainError("INVALID_TRANSITION", "Project workflow is already initialized");
     if (workflow.status === "unavailable") throw new DomainError("WORKFLOW_NOT_READY", "Project workflow files are not readable; repair their permissions before initialization");
-    if (project.kind !== "git") throw new DomainError("INVALID_INPUT", "Project workflow initialization requires an active Git project");
     const override = input.provider === automaticProvider ? undefined : input.provider;
     const provider = override ?? project.provider;
     if (project.automationMode !== "observe") await resolveAgentChoice(paseo!, project.repoPath, provider);
     const goal = await service.create({
       workspaceId: input.workspaceId, provider: override, workflowBootstrap: true,
-      rawInput: buildWorkflowBootstrapInput(workflow),
+      rawInput: `${buildWorkflowBootstrapInput(workflow)}\nDelivery baseline: ${project.baseBranch}. Keep this bound baseline when creating main/dev.`,
     });
     if (project.automationMode !== "observe") await clarify(goal);
     return service.get(goal.id, input.workspaceId);
@@ -1062,9 +1069,11 @@ export default function contribute(server: PluginServerContext) {
       }
       await requireActiveProject(currentGoal.workspaceId);
     };
-    const executor = new PaseoExecutor({ paseo: paseo!, checkpoint: asCheckpointStore(checkpoints), beforeAgentLaunch: async goal => {
+    const executor = new PaseoExecutor({ paseo: paseo!, checkpoint: asCheckpointStore(checkpoints), workflowBranchStore: store!, claimExecution: async workspace => {
+      await projectRegistry!.claimExecution(workspace);
+    }, beforeAgentLaunch: async goal => {
       if (goal.kind === "rsi") await requireRsiApproval(goal);
-    }, assertMayContinue: assertRunMayContinue, workflowGate: requireWorkflowReady, memoryContext: async (workspaceId, goal, run) => {
+    }, assertMayContinue: assertRunMayContinue, workflowGate: (workspace, goal) => requireWorkflowReady(workspace, goal, store!), memoryContext: async (workspaceId, goal, run) => {
       const memories = await retrieveMemories({
         store: memoryStore, workspaceId, ...memoryTaskSignals(goal),
         globalMemoryMode: (host.globalMemoryMode as "off" | "read-only" | "propose" | undefined) ?? "read-only",
@@ -1118,15 +1127,15 @@ export default function contribute(server: PluginServerContext) {
       const ownerId = goal?.workspaceId;
       const project = ownerId && projectRegistry ? await projectRegistry.get(ownerId) : null;
       if (!project) throw new DomainError("NOT_FOUND", `No project binding for goal ${goalId}`);
-      return { git: gitFor(project.repoPath), github: githubFor(project.repoPath), baseBranch: project.baseBranch };
+      const latest = (await store!.list<WorkflowRun>("runs")).filter(run => run.goalId === goalId)
+        .sort((left, right) => right.attempt - left.attempt)[0];
+      return { git: gitFor(project.repoPath), github: githubFor(project.repoPath), baseBranch: latest?.baseBranch ?? project.baseBranch };
     };
     await recoverState({ store, deliveries: deliveriesFor, now: () => new Date().toISOString() });
     const opportunities = new OpportunityService({ store });
     const analysis = new AnalysisEngine({ analyzeDimension: (input) => analyzeWithAgent(paseo!, input) });
     const headShaFor = (workspace: ProjectConfig) => async () => {
-      const result = await runCommand(["git", "rev-parse", "--verify", "--end-of-options", `${workspace.baseBranch}^{commit}`], { cwd: workspace.repoPath });
-      if (result.exitCode !== 0) throw new DomainError("EFFECT_UNKNOWN", result.stderr || "Could not read baseline SHA");
-      return result.stdout.trim();
+      return requireBaseCommit(workspace.repoPath, workspace.baseBranch);
     };
     const rsiServiceFor = (workspace: ProjectConfig, analysisMode: "git" | "directory") => new ProjectRsiService({
       store: store!, goals: goals!, analysis, opportunities,
@@ -1222,7 +1231,7 @@ export default function contribute(server: PluginServerContext) {
     }));
     const scheduler = new Scheduler({ store, services: {
       run: async (workspaceId, goal) => {
-        let workspace = await requireProjectConfig(workspaceId);
+        let workspace = await requireActiveProject(workspaceId);
         // What a Goal may do next is decided by its own state, not by the status alone: an
         // interrupted run is continued, an interrupted verification is resumed on the recorded
         // commit, and work that cannot be continued safely is blocked with a reason instead of

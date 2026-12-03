@@ -7,6 +7,9 @@ const workflowOutput = z.object({
     status: z.enum(["ready", "missing", "incomplete", "unavailable"]),
     files: z.array(z.object({ path: z.string(), exists: z.boolean(), readable: z.boolean() })),
     missingPaths: z.array(z.string()),
+    branches: z.array(z.object({ name: z.enum(["main", "dev"]), sha: z.string().nullable() })),
+    missingBranches: z.array(z.string()),
+    pendingBranchReview: z.boolean().optional(),
   }),
 });
 

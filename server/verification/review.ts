@@ -1,5 +1,6 @@
 import type { AcceptanceCriterion, GoalRecord, WorkflowRun } from "../../shared/model";
 import { PROJECT_WORKFLOW_CONTRACT } from "../prompts/workflow";
+import { workflowBootstrapIncludesBranches } from "../projects/workflow";
 
 export const REVIEW_VERDICTS = ["PASS", "FAIL", "BLOCKED"] as const;
 export type ReviewVerdict = (typeof REVIEW_VERDICTS)[number];
@@ -164,6 +165,10 @@ export function buildIndependentReviewPrompt(input: { goal: GoalRecord; run: Wor
   lines.push(PROJECT_WORKFLOW_CONTRACT);
   if (goal.workflowBootstrap) {
     lines.push("This change initializes project workflow files. Verify that existing content was preserved, each new rule is supported by repository evidence, no product files changed, and LESSONS.md names the recorded base HEAD without invented lessons.");
+    lines.push(workflowBootstrapIncludesBranches(goal)
+      ? "Verify local main (stable) and dev (development) exist, goal/<id> isolates execution, existing local refs were not moved, and AGENTS.md records actual branches, delivery baseline and initial worktree SHA. Confirm only a missing minimal branch convention was appended when consistent with existing decisions, and existing Goal/execution baselines were not rebound. Do not create refs during review."
+      : "This is a legacy file-only initialization Goal. Review its original confirmed scope; branch creation and new routing conventions require a newly confirmed specification or maintenance Goal. Do not create refs during review.");
+    if (workflowBootstrapIncludesBranches(goal)) lines.push("The host may append one unique branch-initialization receipt to the root routing file, preserving all existing content. Review its before/after main/dev refs, frozen delivery baseline and initial worktree SHA even when this receipt is the only diff. A receipt proves initialization intent, not a merge. Report BLOCKED for a missing or conflicting receipt when refs were initialized.");
   }
   lines.push("");
   if (spec) {
@@ -182,6 +187,7 @@ export function buildIndependentReviewPrompt(input: { goal: GoalRecord; run: Wor
   lines.push("");
   lines.push("Reviewed change");
   lines.push(`- Base SHA: ${run.baseSha ?? "not recorded"}`);
+  lines.push(`- Delivery baseline: ${run.baseBranch ?? "not recorded"}`);
   lines.push(`- Head SHA: ${run.headSha ?? "not recorded"}`);
   lines.push(`- Worktree: ${input.cwd ?? "the current worktree"}`);
   lines.push(`- Inspect the change with: git diff ${run.baseSha ?? "HEAD~1"}..${run.headSha ?? "HEAD"} and read files at ${run.headSha ?? "HEAD"}.`);

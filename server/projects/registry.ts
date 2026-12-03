@@ -4,6 +4,9 @@ import { workspaceStateKey } from "../workspaces/key";
 import { StateStore } from "../state/store";
 import { stableStringify } from "../host-settings";
 import { DomainError } from "../errors";
+import type { GoalRecord, WorkflowRun } from "../../shared/model";
+import type { ExecutionCheckpoint } from "../execution/checkpoint";
+import { readBaseCommit } from "./base-branch";
 import {
   ProjectConfigSchema,
   ProjectSettingsPatchSchema,
@@ -101,7 +104,7 @@ export class ProjectRegistry {
       const existing = await this.store.read<ProjectConfig>(CONFIG_COLLECTION, key);
       let config: ProjectConfig;
       if (existing) {
-        config = this.refreshBinding(existing, resolved);
+        config = await this.repairUnstartedBinding(this.refreshBinding(existing, resolved), resolved);
       } else {
         if (resolved.summary.status === "missing") throw new DomainError("NOT_FOUND", `Unknown project: ${projectId}`);
         if (!resolved.repoPath) throw new DomainError("INVALID_INPUT", `Project directory is not accessible: ${projectId}`);
@@ -134,6 +137,59 @@ export class ProjectRegistry {
     const projectId = parseProjectScope(scope);
     if (!projectId) return null;
     return this.store.read<ProjectConfig>(CONFIG_COLLECTION, workspaceStateKey(projectScope(projectId)));
+  }
+
+  async prepareExecution(scope: string, resolved: ResolvedProject): Promise<ProjectConfig> {
+    const projectId = parseProjectScope(scope);
+    if (!projectId) throw new DomainError("INVALID_INPUT", "Select a project before starting execution");
+    const canonical = projectScope(projectId);
+    const key = workspaceStateKey(canonical);
+    for (;;) {
+      const existing = await this.get(canonical);
+      if (!existing) throw new DomainError("NOT_FOUND", `Unknown project: ${canonical}`);
+      const repaired = await this.repairUnstartedBinding(existing, resolved);
+      if (repaired === existing) return existing;
+      const won = await this.store.compareAndSwap<ProjectConfig>(CONFIG_COLLECTION, key,
+        current => current !== null && stableStringify(current) === stableStringify(existing), repaired);
+      if (won) return repaired;
+    }
+  }
+
+  async claimExecution(workspace: ProjectConfig): Promise<void> {
+    const key = workspaceStateKey(workspace.scope);
+    for (;;) {
+      const existing = await this.get(workspace.scope);
+      if (!existing || existing.paused || existing.conflictReason
+        || existing.repoPath !== workspace.repoPath || existing.baseBranch !== workspace.baseBranch
+        || existing.bindingVersion !== workspace.bindingVersion) {
+        throw new DomainError("GOAL_CHANGED", "Project binding changed before execution could claim its baseline");
+      }
+      if (existing.executionBaselineLocked) return;
+      const won = await this.store.compareAndSwap<ProjectConfig>(CONFIG_COLLECTION, key,
+        current => current !== null && stableStringify(current) === stableStringify(existing),
+        { ...existing, executionBaselineLocked: true });
+      if (won) return;
+    }
+  }
+
+  private async repairUnstartedBinding(existing: ProjectConfig, resolved: ResolvedProject): Promise<ProjectConfig> {
+    if (existing.executionBaselineLocked || existing.paused || existing.conflictReason
+      || existing.baseBranch === resolved.baseBranch) return existing;
+    if (resolved.summary.scope !== existing.scope || !resolved.summary.available
+      || resolved.repoPath !== existing.repoPath || resolved.projectKind !== "git") return existing;
+    if (await readBaseCommit(existing.repoPath, existing.baseBranch).catch(() => null)) return existing;
+    const branch = resolved.baseBranch;
+    if (!await readBaseCommit(existing.repoPath, branch).catch(() => null)) return existing;
+    const goals = new Set((await this.store.list<GoalRecord>("goals"))
+      .filter(goal => goal.workspaceId === existing.scope).map(goal => goal.id));
+    const runs = await this.store.list<WorkflowRun>("runs");
+    if (runs.some(run => (run.ownerWorkspaceId === existing.scope || goals.has(run.goalId))
+      && (run.baseSha || run.workspaceId || run.worktreePath || run.agentIds?.length))) return existing;
+    const checkpoints = await this.store.list<ExecutionCheckpoint>("execution-checkpoints");
+    if (checkpoints.some(checkpoint => (checkpoint.ownerWorkspaceId === existing.scope || goals.has(checkpoint.goalId))
+      && (checkpoint.executionWorkspaceId || checkpoint.worktreePath || checkpoint.plannerAgentId
+        || checkpoint.implementationAgentId || checkpoint.pendingAgentLaunch))) return existing;
+    return { ...existing, kind: "git", baseBranch: branch, bindingVersion: existing.bindingVersion + 1 };
   }
 
   /**

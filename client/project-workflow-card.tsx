@@ -44,14 +44,15 @@ export function ProjectWorkflowCard({ scope, theme, onInitialized }: { scope: st
     );
   }
   if (!workflow || workflow.status === "ready") return null;
-  const unavailable = workflow.status === "unavailable";
+  const unavailable = workflow.status === "unavailable" || workflow.pendingBranchReview === true;
   return (
     <View nativeID="goal-agent-project-workflow" accessibilityLiveRegion="polite" style={[styles.card, { borderColor: theme.colors.warning, backgroundColor: theme.colors.surface }]}>
       <Icon name="Info" size={18} color={theme.colors.warning} />
       <View style={styles.copy}>
         <Text style={[styles.title, { color: theme.colors.text }]}>{t("project.workflow.title")}</Text>
-        <Text style={[styles.detail, { color: theme.colors.muted }]}>{t(`project.workflow.${workflow.status}`)}</Text>
+        <Text style={[styles.detail, { color: theme.colors.muted }]}>{t(workflow.pendingBranchReview ? "project.workflow.pendingReview" : `project.workflow.${workflow.status}`)}</Text>
         <Text style={[styles.detail, { color: theme.colors.muted }]}>{t("project.workflow.files", { files: workflow.files.map((file) => `${file.path}: ${file.exists ? file.readable ? t("project.workflow.present") : t("project.workflow.unreadable") : t("project.workflow.missingFile")}`).join(" · ") })}</Text>
+        <Text style={[styles.detail, { color: theme.colors.muted }]}>{t("project.workflow.branches", { branches: (workflow.branches ?? []).map(branch => `${branch.name}: ${branch.sha ? t("project.workflow.present") : t("project.workflow.missingFile")}`).join(" · ") })}</Text>
         <Text style={[styles.detail, { color: theme.colors.muted }]}>{t("project.workflow.preserve")}</Text>
         <Pressable
           accessibilityRole="button"

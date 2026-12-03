@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { GoalRecordSchema, WorkflowRunSchema, type AcceptanceCriterion, type GoalRecord } from "../../shared/model";
 import { buildIndependentReviewPrompt, enforceReviewOutput, evaluateReview, parseReviewOutput, reviewCriteria } from "./review";
+import { workflowBootstrapSpec } from "../projects/workflow";
 
 const NOW = "2026-12-02T00:00:00.000Z";
 const BASE_SHA = "a".repeat(40);
@@ -114,6 +115,15 @@ describe("evaluateReview", () => {
 });
 
 describe("buildIndependentReviewPrompt", () => {
+  it("reviews branch initialization only within the newly confirmed specification", () => {
+    const current = buildIndependentReviewPrompt({ goal: goal({ workflowBootstrap: true, spec: workflowBootstrapSpec() }), run: run() });
+    expect(current).toContain("Verify local main (stable) and dev (development) exist");
+    expect(current).toContain("existing Goal/execution baselines were not rebound");
+    const legacy = buildIndependentReviewPrompt({ goal: goal({ workflowBootstrap: true, spec: workflowBootstrapSpec(1) }), run: run() });
+    expect(legacy).toContain("This is a legacy file-only initialization Goal");
+    expect(legacy).not.toContain("Verify local main (stable) and dev (development) exist");
+  });
+
   it("applies the shared workflow contract and bootstrap preservation checks", () => {
     const prompt = buildIndependentReviewPrompt({ goal: { ...goal(), workflowBootstrap: true }, run: run(), cwd: "/tmp/worktree" });
     expect(prompt).toContain("Project workflow contract");

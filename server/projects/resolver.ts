@@ -4,6 +4,7 @@ import { ProjectSummarySchema, parseProjectScope, projectScope } from "../../sha
 import { DomainError } from "../errors";
 import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
+import { detectBaseBranch } from "./base-branch";
 
 /** Human-readable reasons for non-active Projects, indexed by status. */
 export const UNAVAILABLE_REASONS: Record<Exclude<ProjectStatus, "active">, string> = {
@@ -23,7 +24,7 @@ export interface ResolvedProject {
   summary: ProjectSummary;
   /** Project root path from the host registry. Empty string when the host exposes none. */
   repoPath: string;
-  /** Trusted base ref for new work: the Host default branch, never a session's current branch. */
+  /** Trusted repository base for new work, never a session's current branch. */
   baseBranch: string;
   projectKind: "directory" | "git" | "non_git";
 }
@@ -153,7 +154,7 @@ export class PaseoProjectResolver {
       projectId: project.projectId,
       title: project.projectDisplayName || project.projectId,
       directory: project.projectRootPath ?? "",
-      branch: this.baseBranchOf(project),
+      branch: await this.baseBranchOf(project),
       kind: project.projectKind,
       status,
       configured: false,
@@ -188,7 +189,7 @@ export class PaseoProjectResolver {
     return {
       summary,
       repoPath: project.projectRootPath ?? "",
-      baseBranch: this.baseBranchOf(project),
+      baseBranch: summary.branch,
       projectKind: project.projectKind,
     };
   }
@@ -197,11 +198,13 @@ export class PaseoProjectResolver {
    * The trusted base ref for a Project.
    *
    * A Project has no branch of its own in the host registry: branches belong to Workspaces. The
-   * plugin therefore uses the Host's configured default branch and never a session's current
-   * branch, which would silently change the baseline of an already confirmed Goal.
+   * plugin prefers the Host's configured branch when it exists, then repository default-branch
+   * evidence or a sole local branch. Existing execution bindings are preserved by the registry.
    */
-  private baseBranchOf(project: PaseoProject): string {
-    return this.defaultBranch || "main";
+  private async baseBranchOf(project: PaseoProject): Promise<string> {
+    const preferred = this.defaultBranch || "main";
+    if (project.projectKind !== "git" || !project.projectRootPath) return preferred;
+    return await detectBaseBranch(project.projectRootPath, preferred) ?? preferred;
   }
 
   private missingResolved(projectId: string): ResolvedProject {

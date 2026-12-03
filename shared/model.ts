@@ -120,7 +120,7 @@ export const GoalRecordV1Schema = z.object({
    * restatement and the specification are kept unchanged next to it.
    */
   summary: z.string().optional(),
-  /** This maintenance Goal initializes missing project workflow files only. */
+  /** This maintenance Goal initializes the project workflow within its confirmed canonical spec. */
   workflowBootstrap: z.boolean().optional(),
   riskApproval: z.object({
     decision: z.enum(["approve", "reject"]),
@@ -173,6 +173,7 @@ export type RunMemoryTrace = z.infer<typeof RunMemoryTraceSchema>;
 export const WorkflowRunSchema = z.object({
   schemaVersion: z.literal(1), id: z.string(), goalId: z.string(), attempt: z.number(), status: z.string(),
   specHash: z.string().optional(),
+  baseBranch: z.string().optional(),
   baseSha: z.string().optional(), headSha: z.string().optional(), worktreePath: z.string().optional(),
   verificationEvidenceIds: z.array(z.string()).optional(),
   /** Ephemeral execution Worktree (Paseo Workspace) created for this run. */

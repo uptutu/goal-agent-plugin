@@ -29,8 +29,13 @@ The Project ID, display name, root directory, and kind come from `paseo.projects
 opaque Project scope. A Project stays selectable when all its sessions are archiving or when session counting
 fails; an inaccessible Project root or missing Project blocks new work while preserving local history.
 
-The first Project binding uses Host defaults, the Project root from Paseo, and the Host default branch. Session
-directories and current session branches never become a Project's repository path or execution baseline.
+The first Project binding uses Host defaults and the Project root from Paseo. It prefers the configured
+default branch when that branch exists, then the repository's `origin` default, `main`/`master`, or a sole local
+branch. It never guesses between ambiguous branches. A historical missing binding can be repaired only before
+execution has claimed it and before any run or checkpoint records execution work. Claiming and repairing use
+the same configuration CAS, so a concurrent repair cannot change a baseline that execution has already claimed.
+Each new run also records its delivery branch for recovery. Session directories and an arbitrary session's
+current branch never become a Project's repository path or execution baseline.
 
 ### Host settings
 
@@ -93,12 +98,31 @@ read-only RSI analysis, but never enters code execution or auto-implementation.
 
 0. Select a Project. Creation targets a bound, active, unpaused Project; the clarification agent runs with
    the Project root as its cwd and that Project's provider.
-   The console also inspects `AGENTS.md`, `LESSONS.md` and `docs/code-standards.md`. When files are
-   missing, **Initialize project workflow** creates a maintenance Goal restricted to those files and the
-   optional `CLAUDE.md` import bridge. It derives rules from repository evidence, preserves existing
-   content, and sets the lessons watermark to the base HEAD. Confirm and independently review that Goal
-   before feature work. Normal implementation is blocked until the three workflow files are readable.
-   Directories, symlinks and unreadable files require manual repair and are never overwritten.
+   The console also inspects `AGENTS.md`, `LESSONS.md`, `docs/code-standards.md` and the local
+   `main`/`dev` branches. **Initialize project workflow** creates a maintenance Goal to complete the
+   workflow files, the optional `CLAUDE.md` import bridge and the missing branches. Confirm that Goal
+   before execution. Reading project status or starting an ordinary Goal does not create branches.
+   The initialization preserves existing files and branch tips and derives rules from repository
+   evidence. The routing document records `main` as the stable branch, `dev` as the development
+   branch, and `goal/<goalId>` as the isolated execution branch, together with the Project's actual
+   delivery baseline. The lessons watermark names the base HEAD.
+   Missing local branches use their existing `origin` counterpart when available; otherwise `main`
+   starts from the trusted Project baseline and `dev` from `main`. Initialization does not switch the
+   checkout, move existing branches, stage files, commit or push. It does not change an existing
+   execution baseline. The run's lifecycle and Project pause state are checked before each ref write
+   and before worktree creation. A repository without any commits needs an authorized initial commit first.
+   Missing branches can be initialized even when all workflow files already exist. The initialization
+   persists a pending review intent before changing refs. Retries use its saved target SHAs even if
+   remote-tracking refs advance, and conflicting local refs are preserved and reported.
+   The host appends an idempotent receipt with
+   the before/after refs, frozen baseline and initial worktree SHA to the routing file in the isolated
+   worktree, so a branch-only initialization still has a commit to review. Existing decisions and receipts
+   are preserved. Normal implementation waits until the workflow files are readable, both local branches
+   exist and the exact initialization receipt has passed independent review. A failed or interrupted review
+   stays pending; continue or recover its existing Goal rather than creating a competing initialization.
+   A previously confirmed file-only initialization Goal retains its scope;
+   confirm a new branch-and-file initialization Goal to authorize branch creation.
+   Directories, symlinks and unreadable workflow files require manual repair and are never overwritten.
 1. Create a goal. It enters `clarifying`; a background Paseo agent reads project rules and returns questions
    or a structured proposal.
 2. Answer questions. A proposal enters `awaiting-confirmation`; no implementation worktree exists yet.

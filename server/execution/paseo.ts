@@ -9,6 +9,11 @@ import { waitForAgentFinish } from "./wait";
 import { resolveAgentLaunch, type AgentLaunch } from "../provider";
 import type { ExecutionCheckpoint, ExecutionCheckpointStore, ExecutionCheckpointUpdate, PendingMemoryInjection } from "./checkpoint";
 import { PROJECT_WORKFLOW_CONTRACT } from "../prompts/workflow";
+import { readHeadCommit, requireBaseCommit } from "../projects/base-branch";
+import { ensureWorkflowBranches } from "../projects/workflow-branches";
+import { assertWorkflowBootstrapSpec, workflowBootstrapIncludesBranches } from "../projects/workflow";
+import type { StateStore } from "../state/store";
+import { beginWorkflowBranchReview, completeWorkflowBranchInitialization } from "../projects/workflow-branch-review";
 
 export type Notifier = (input: { title: string; body: string; goalId: string }) => Promise<void>;
 export type PreparedMemoryContext = { context: string; references: RunMemoryTraceEntry[]; onInjected: () => Promise<void> };
@@ -44,7 +49,7 @@ const STOPPED_AGENT_STATUSES = new Set(["idle", "error", "closed"]);
 
 export class PaseoExecutor {
   private injectedContexts = new WeakSet<PreparedMemoryContext>();
-  constructor(private options: { paseo: PaseoApi; notifier?: Notifier; command?: CommandRunner; isStopped?: (goalId: string) => Promise<boolean>; assertMayContinue?: (goalId: string, runId: string) => Promise<void>; memoryContext?: MemoryContextBuilder; recoverMemoryInjection?: (goal: GoalRecord, run: WorkflowRun, pending: PendingMemoryInjection) => Promise<void>; checkpoint?: CheckpointHook; workspaceFor?: WorkspaceResolver; beforeAgentLaunch?: (goal: GoalRecord, run?: WorkflowRun) => Promise<void>; workflowGate?: (workspace: ProjectConfig, goal: GoalRecord) => Promise<void> }) {}
+  constructor(private options: { paseo: PaseoApi; notifier?: Notifier; command?: CommandRunner; isStopped?: (goalId: string) => Promise<boolean>; assertMayContinue?: (goalId: string, runId: string) => Promise<void>; claimExecution?: (workspace: ProjectConfig) => Promise<void>; workflowBranchStore?: StateStore; memoryContext?: MemoryContextBuilder; recoverMemoryInjection?: (goal: GoalRecord, run: WorkflowRun, pending: PendingMemoryInjection) => Promise<void>; checkpoint?: CheckpointHook; workspaceFor?: WorkspaceResolver; beforeAgentLaunch?: (goal: GoalRecord, run?: WorkflowRun) => Promise<void>; workflowGate?: (workspace: ProjectConfig, goal: GoalRecord) => Promise<void> }) {}
 
   private async checkpoint(run: WorkflowRun, update: ExecutionCheckpointUpdate): Promise<void> {
     await this.options.checkpoint?.record(run, update);
@@ -153,6 +158,13 @@ export class PaseoExecutor {
     return (await this.options.checkpoint?.get(runId)) ?? null;
   }
 
+  private async assertInitialWorktreeHead(worktreePath: string, baseSha?: string): Promise<void> {
+    const head = await readHeadCommit(worktreePath, this.options.command ?? runCommand).catch(() => null);
+    if (!baseSha || head !== baseSha) {
+      throw new DomainError("HEAD_CHANGED", "The unstarted worktree has no verified initial HEAD matching its recorded baseline; inspect it before continuing");
+    }
+  }
+
   private async recordMemoryInjection(prepared: string | PreparedMemoryContext, run: WorkflowRun): Promise<void> {
     if (typeof prepared === "string" || this.injectedContexts.has(prepared)) return;
     await prepared.onInjected();
@@ -175,15 +187,34 @@ export class PaseoExecutor {
 
   async startRun(workspace: ProjectConfig, goal: GoalRecord, run: WorkflowRun): Promise<ExecutionResult> {
     if (!goal.spec) throw new DomainError("INVALID_SPEC", "Cannot execute an unconfirmed goal");
-    await this.assertNotStopped(goal);
+    assertWorkflowBootstrapSpec(goal, goal.spec);
+    await this.assertNotStopped(goal, run.id);
     await this.options.workflowGate?.(workspace, goal);
     run.specHash = goal.specHash;
     const command = this.options.command ?? runCommand;
-    const gitBase = await command(["git", "rev-parse", workspace.baseBranch], { cwd: workspace.repoPath });
-    if (gitBase.exitCode === 0) run.baseSha = gitBase.stdout.trim();
+    const gitBase = await requireBaseCommit(workspace.repoPath, workspace.baseBranch, command);
+    if (run.baseSha && run.baseSha !== gitBase) {
+      throw new DomainError("HEAD_CHANGED", "The bound branch no longer matches the recorded baseline; restore it before retrying");
+    }
+    if (run.baseBranch && run.baseBranch !== workspace.baseBranch) {
+      throw new DomainError("HEAD_CHANGED", "The run delivery branch no longer matches its frozen baseline");
+    }
+    await this.options.claimExecution?.(workspace);
+    run.baseBranch ??= workspace.baseBranch;
     run.ownerWorkspaceId = workspace.scope;
+    await this.checkpoint(run, { runId: run.id, goalId: goal.id, ownerWorkspaceId: workspace.scope, stage: "planning" });
     const agentLaunch = await resolveAgentLaunch(this.options.paseo, workspace.repoPath, goal.provider ?? workspace.provider);
-    await this.assertNotStopped(goal);
+    await this.assertNotStopped(goal, run.id);
+    if (workflowBootstrapIncludesBranches(goal)) {
+      const intent = this.options.workflowBranchStore
+        ? await beginWorkflowBranchReview({ store: this.options.workflowBranchStore, workspace, goal, run, command })
+        : null;
+      await ensureWorkflowBranches(workspace.repoPath, workspace.baseBranch, command, () => this.assertNotStopped(goal, run.id), intent?.after);
+      if (this.options.workflowBranchStore) {
+        await completeWorkflowBranchInitialization({ store: this.options.workflowBranchStore, workspace, goal, run, command });
+      }
+    }
+    await this.assertNotStopped(goal, run.id);
     const workspaceHandle = await this.options.paseo.workspaces.create({
       source: { kind: "worktree", cwd: workspace.repoPath, action: "branch-off", baseBranch: workspace.baseBranch, branchName: `goal/${goal.id}`, worktreeSlug: `goal-${goal.id}` },
       metadata: { goalId: goal.id, runId: run.id, specHash: goal.specHash ?? "", ownerWorkspaceId: workspace.scope },
@@ -192,6 +223,16 @@ export class PaseoExecutor {
     // still leaves the recovery a worktree to inspect instead of an orphan directory.
     run.workspaceId = workspaceHandle.id;
     run.worktreePath = workspaceHandle.directory ?? undefined;
+    const initialHead = run.worktreePath ? await readHeadCommit(run.worktreePath, command).catch(() => null) : null;
+    if (!initialHead || run.baseSha && run.baseSha !== initialHead) {
+      await this.checkpoint(run, {
+        runId: run.id, goalId: goal.id, ownerWorkspaceId: workspace.scope,
+        executionWorkspaceId: workspaceHandle.id, worktreePath: run.worktreePath,
+        providerLaunch: agentLaunch, stage: "planning",
+      });
+      throw new DomainError("HEAD_CHANGED", "The created worktree does not match the recorded baseline or has no readable initial HEAD");
+    }
+    run.baseSha ??= initialHead;
     await this.checkpoint(run, {
       runId: run.id, goalId: goal.id, ownerWorkspaceId: workspace.scope,
       executionWorkspaceId: workspaceHandle.id, worktreePath: run.worktreePath,
@@ -200,7 +241,7 @@ export class PaseoExecutor {
     const preparedMemory = await this.options.memoryContext?.(workspace.scope, goal, run) ?? "";
     const memoryContext = typeof preparedMemory === "string" ? preparedMemory : preparedMemory.context;
     run.currentStep = "planning";
-    const planner = await this.createPlanner(workspaceHandle, goal, run, agentLaunch, memoryContext);
+    const planner = await this.createPlanner(workspaceHandle, goal, run, agentLaunch, memoryContext, workspace);
     run.agentIds = [planner.id];
     await this.checkpoint(run, {
       runId: run.id, goalId: goal.id, ownerWorkspaceId: workspace.scope,
@@ -213,7 +254,7 @@ export class PaseoExecutor {
     if (planned.status !== "idle") return { status: planned.status === "permission" ? "permission" : "error", workspaceId: workspaceHandle.id, agentId: planner.id, pendingPermissions: [], error: planned.error ?? `Planning ${planned.status}` };
     run.plan = parsePlanningResponse(planned.lastMessage ?? "").steps;
     run.currentStep = "implement";
-    const agent = await this.createImplementation(workspaceHandle, goal, run, agentLaunch, memoryContext);
+    const agent = await this.createImplementation(workspaceHandle, goal, run, agentLaunch, memoryContext, "", workspace);
     // The implementation agent is the handle the recovery re-attaches to. The planner stays on the
     // record as the first handle: `resumeRun` continues the last agent, which is the one that
     // may still be running.
@@ -229,20 +270,29 @@ export class PaseoExecutor {
     return this.report(goal, run, agent, result);
   }
 
-  private async createPlanner(handle: ExecutionWorkspaceHandle, goal: GoalRecord, run: WorkflowRun, launch: AgentLaunch, memoryContext: string): Promise<PaseoAgentHandle> {
+  private workflowExecutionContext(workspace: ProjectConfig | null, goal: GoalRecord, run: WorkflowRun): string {
+    const context = `Delivery baseline: ${run.baseBranch ?? workspace?.baseBranch ?? "unavailable; inspect the recorded project binding"}. Initial worktree SHA: ${run.baseSha ?? "not recorded"}. Intended isolated branch: goal/${goal.id}. Inspect the actual worktree branch before recording it; preserve the bound delivery baseline.`;
+    if (!goal.workflowBootstrap) return context;
+    if (!workflowBootstrapIncludesBranches(goal)) {
+      return `${context}\nThis is a legacy file-only initialization Goal. Preserve its original confirmed specification and existing files; do not create refs or append new branch conventions. Missing main/dev requires a newly confirmed branch-and-file specification or a new maintenance Goal.`;
+    }
+    return `${context}\n${goal.rawInput}\nThe host has ensured missing local main/dev before worktree creation. Verify their actual refs, record actual branch purposes and delivery baseline in AGENTS.md, and report conflicts without overwriting existing decisions. Do not recreate or move branches.`;
+  }
+
+  private async createPlanner(handle: ExecutionWorkspaceHandle, goal: GoalRecord, run: WorkflowRun, launch: AgentLaunch, memoryContext: string, workspace?: ProjectConfig | null): Promise<PaseoAgentHandle> {
     await this.assertNotStopped(goal);
     await this.options.beforeAgentLaunch?.(goal);
     await this.assertNotStopped(goal);
     return this.launchAgent(handle, goal, run, "planner",
-      () => handle.agents.create({ title: `Plan ${goal.id}`, background: true, config: { ...launch }, prompt: `${PROJECT_WORKFLOW_CONTRACT}\nCreate an implementation plan for confirmed goal ${goal.id}. Spec: ${JSON.stringify(goal.spec)}. ${memoryContext} Return only JSON {steps:[{id,title,outcome,dependsOn,acceptanceIds,stopCondition}]}. Do not edit code.` }),
+      () => handle.agents.create({ title: `Plan ${goal.id}`, background: true, config: { ...launch }, prompt: `${PROJECT_WORKFLOW_CONTRACT}\n${this.workflowExecutionContext(workspace ?? null, goal, run)}\nCreate an implementation plan for confirmed goal ${goal.id}. Spec: ${JSON.stringify(goal.spec)}. ${memoryContext} Return only JSON {steps:[{id,title,outcome,dependsOn,acceptanceIds,stopCondition}]}. Do not edit code.` }),
       { runId: run.id, goalId: goal.id, ownerWorkspaceId: run.ownerWorkspaceId, executionWorkspaceId: run.workspaceId, worktreePath: run.worktreePath, providerLaunch: launch, stage: "planning" });
   }
 
-  private async createImplementation(handle: ExecutionWorkspaceHandle, goal: GoalRecord, run: WorkflowRun, launch: AgentLaunch, memoryContext: string, recoveryContext = ""): Promise<PaseoAgentHandle> {
+  private async createImplementation(handle: ExecutionWorkspaceHandle, goal: GoalRecord, run: WorkflowRun, launch: AgentLaunch, memoryContext: string, recoveryContext = "", workspace?: ProjectConfig | null): Promise<PaseoAgentHandle> {
     await this.assertNotStopped(goal, run.id);
     await this.options.beforeAgentLaunch?.(goal, run);
     await this.assertNotStopped(goal, run.id);
-    const prompt = `${PROJECT_WORKFLOW_CONTRACT}\nImplement only the confirmed goal ${goal.id}, spec hash ${goal.specHash}.\nSpec: ${JSON.stringify(goal.spec)}\nApproved workflow: ${JSON.stringify(run.plan)}\n${recoveryContext}\n${memoryContext}\nAllowed paths: ${goal.boundaries.allowPaths.join(", ") || "repository default"}\nForbidden paths: ${goal.boundaries.forbidPaths.join(", ")}\nDo not weaken acceptance, expand scope, commit secrets, or answer permission requests. Report exact tests run and Not run checks.`;
+    const prompt = `${PROJECT_WORKFLOW_CONTRACT}\n${this.workflowExecutionContext(workspace ?? null, goal, run)}\nImplement only the confirmed goal ${goal.id}, spec hash ${goal.specHash}.\nSpec: ${JSON.stringify(goal.spec)}\nApproved workflow: ${JSON.stringify(run.plan)}\n${recoveryContext}\n${memoryContext}\nAllowed paths: ${goal.boundaries.allowPaths.join(", ") || "repository default"}\nForbidden paths: ${goal.boundaries.forbidPaths.join(", ")}\nDo not weaken acceptance, expand scope, commit secrets, or answer permission requests. Report exact tests run and Not run checks.`;
     return this.launchAgent(handle, goal, run, "implementation",
       () => handle.agents.create({ title: `Goal ${goal.id}`, background: true, config: { ...launch }, prompt }),
       { runId: run.id, goalId: goal.id, ownerWorkspaceId: run.ownerWorkspaceId, executionWorkspaceId: run.workspaceId, worktreePath: run.worktreePath, providerLaunch: launch, stage: "implementing" });
@@ -331,6 +381,8 @@ export class PaseoExecutor {
       sourceWorktreePath ??= discovered[0].workspaceDirectory ?? undefined;
     }
     if (!sourceWorkspaceId && !sourceWorktreePath && !checkpoint?.plannerAgentId && !checkpoint?.implementationAgentId && !source.agentIds.length) {
+      run.baseSha ??= source.baseSha;
+      run.baseBranch ??= source.baseBranch;
       return this.startRun(workspace, goal, run);
     }
     if (!sourceWorkspaceId || !sourceWorktreePath) {
@@ -392,6 +444,7 @@ export class PaseoExecutor {
         pendingAgentLaunchReason: null,
       });
     }
+    if (!knownAgentIds.size) await this.assertInitialWorktreeHead(sourceWorktreePath, source.baseSha ?? run.baseSha);
     const launch = checkpoint?.providerLaunch ?? await resolveAgentLaunch(this.options.paseo, workspace.repoPath, goal.provider ?? workspace.provider);
     const preparedMemory = await this.options.memoryContext?.(workspace.scope, goal, run) ?? "";
     const memoryContext = typeof preparedMemory === "string" ? preparedMemory : preparedMemory.context;
@@ -403,7 +456,7 @@ export class PaseoExecutor {
     run.plan = source.plan;
     run.currentStep = "implement";
     const handle = this.options.paseo.workspaces.ref(sourceWorkspaceId);
-    const agent = await this.createImplementation(handle, goal, run, launch, memoryContext, `Prior attempt ${source.id} failed. Preserve all existing work in this worktree and continue from it; do not branch off or reset. Failure evidence and saved context:\n${failureContext}`);
+    const agent = await this.createImplementation(handle, goal, run, launch, memoryContext, `Prior attempt ${source.id} failed. Preserve all existing work in this worktree and continue from it; do not branch off or reset. Failure evidence and saved context:\n${failureContext}`, workspace);
     run.agentIds = [agent.id];
     await this.checkpoint(run, {
       runId: run.id, goalId: goal.id, ownerWorkspaceId: run.ownerWorkspaceId,
@@ -562,7 +615,7 @@ export class PaseoExecutor {
     const memoryContext = typeof preparedMemory === "string" ? preparedMemory : preparedMemory.context;
     const handle = this.options.paseo.workspaces.ref(run.workspaceId);
     const agent = await this.createImplementation(handle, goal, run, launch, memoryContext,
-      `The previous session ${stoppedAgentId} of this run was stopped. Its last answer is not a result of this attempt. Inspect the worktree, keep the code that is already there, and continue the remaining work.`);
+      `The previous session ${stoppedAgentId} of this run was stopped. Its last answer is not a result of this attempt. Inspect the worktree, keep the code that is already there, and continue the remaining work.`, workspace);
     run.agentIds = [...new Set([...run.agentIds, agent.id])];
     await this.checkpoint(run, {
       runId: run.id, goalId: goal.id, ownerWorkspaceId: run.ownerWorkspaceId,
@@ -585,6 +638,10 @@ export class PaseoExecutor {
   private async continueImplementation(goal: GoalRecord, run: WorkflowRun, checkpoint: ExecutionCheckpoint | null, workspace: ProjectConfig | null): Promise<ExecutionResult> {
     if (!run.workspaceId) throw new DomainError("NOT_FOUND", "The interrupted run has no execution worktree");
     if (workspace) await this.options.workflowGate?.(workspace, goal);
+    if (!run.agentIds?.length && !checkpoint?.plannerAgentId && !checkpoint?.implementationAgentId) {
+      if (!run.worktreePath) throw new DomainError("HEAD_CHANGED", "The unstarted worktree has no recorded directory");
+      await this.assertInitialWorktreeHead(run.worktreePath, run.baseSha);
+    }
     const handle = this.options.paseo.workspaces.ref(run.workspaceId);
     const launch = checkpoint?.providerLaunch
       ?? (workspace ? await resolveAgentLaunch(this.options.paseo, workspace.repoPath, goal.provider ?? workspace.provider) : undefined);
@@ -593,7 +650,7 @@ export class PaseoExecutor {
     const memoryContext = typeof preparedMemory === "string" ? preparedMemory : preparedMemory.context;
     if (!run.plan?.length) {
       run.currentStep = "planning";
-      const planner = await this.createPlanner(handle, goal, run, launch, memoryContext);
+      const planner = await this.createPlanner(handle, goal, run, launch, memoryContext, workspace);
       run.agentIds = [...new Set([...run.agentIds, planner.id])];
       await this.checkpoint(run, { runId: run.id, goalId: goal.id, ownerWorkspaceId: run.ownerWorkspaceId, plannerAgentId: planner.id, providerLaunch: launch, stage: "planning", memoryInjection: this.pendingMemoryInjection(preparedMemory, run) });
       await this.recordMemoryInjection(preparedMemory, run);
@@ -604,7 +661,7 @@ export class PaseoExecutor {
       run.plan = parsePlanningResponse(planned.lastMessage ?? "").steps;
     }
     run.currentStep = "implement";
-    const agent = await this.createImplementation(handle, goal, run, launch, memoryContext);
+    const agent = await this.createImplementation(handle, goal, run, launch, memoryContext, "", workspace);
     run.agentIds = [...new Set([...run.agentIds, agent.id])];
     await this.checkpoint(run, { runId: run.id, goalId: goal.id, ownerWorkspaceId: run.ownerWorkspaceId, implementationAgentId: agent.id, providerLaunch: launch, stage: "implementing", memoryInjection: this.pendingMemoryInjection(preparedMemory, run) });
     await this.recordMemoryInjection(preparedMemory, run);

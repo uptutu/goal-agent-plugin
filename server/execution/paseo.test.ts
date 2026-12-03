@@ -73,7 +73,7 @@ describe("PaseoExecutor", () => {
     agents.ref = vi.fn();
     const workspaces = (paseo as unknown as { workspaces: { ref: (id: string) => unknown } }).workspaces;
     workspaces.ref = vi.fn().mockReturnValue(paseo.workspace);
-    const run = { ...makeRun(), workspaceId: "ws1", worktreePath: "/repo-a/.worktrees/goal_1", plan: [], ownerWorkspaceId: projectScope("proj_a") } as WorkflowRun;
+    const run = { ...makeRun(), workspaceId: "ws1", worktreePath: "/repo-a/.worktrees/goal_1", baseSha: "a".repeat(40), plan: [], ownerWorkspaceId: projectScope("proj_a") } as WorkflowRun;
     await new PaseoExecutor({ paseo: paseo as never, command, workspaceFor: async () => workspaceA }).resumeRun(goalA, run);
     expect(paseo.workspace.agents.create).toHaveBeenCalledTimes(2);
     for (const [request] of paseo.workspace.agents.create.mock.calls) expect(request.prompt).toContain(PROJECT_WORKFLOW_CONTRACT);
@@ -166,7 +166,7 @@ describe("PaseoExecutor", () => {
     const workspaceB = ProjectConfigSchema.parse({ ...workspaceA, scope: projectScope("proj_b"), repoPath: "/repo-b", baseBranch: "develop" });
     const run = makeRun();
     await new PaseoExecutor({ paseo: paseo as never, command }).startRun(workspaceB, goalA, run);
-    expect(command).toHaveBeenCalledWith(["git", "rev-parse", "develop"], { cwd: "/repo-b" });
+    expect(command).toHaveBeenCalledWith(["git", "rev-parse", "--verify", "--end-of-options", "refs/heads/develop^{commit}"], { cwd: "/repo-b" });
     expect(paseo.workspaces.create).toHaveBeenCalledWith(
       expect.objectContaining({ source: expect.objectContaining({ kind: "worktree", cwd: "/repo-b", baseBranch: "develop", branchName: "goal/goal_1" }) }),
     );
@@ -231,14 +231,20 @@ describe("PaseoExecutor", () => {
   it("records the worktree, the planner, and the implementation as they are created", async () => {
     const paseo = fakePaseo();
     const updates: ExecutionCheckpointUpdate[] = [];
-    const checkpoint = { record: vi.fn(async (_run: WorkflowRun, update: ExecutionCheckpointUpdate) => { updates.push(update); }), get: vi.fn(async () => null) };
+    const checkpoint = { record: vi.fn(async (run: WorkflowRun, update: ExecutionCheckpointUpdate) => {
+      expect(run.baseBranch).toBe(workspaceA.baseBranch);
+      updates.push(update);
+    }), get: vi.fn(async () => null) };
     await new PaseoExecutor({ paseo: paseo as never, command, checkpoint }).startRun(workspaceA, goalA, makeRun());
-    expect(updates.map((update) => update.stage)).toEqual(["planning", "planning", "planning", "planning", "implementing", "implementing", "implementing"]);
-    expect(updates[0]).toMatchObject({ executionWorkspaceId: "ws1", worktreePath: "/repo-a/.worktrees/goal_1" });
-    expect(updates[1]).toMatchObject({ pendingAgentLaunch: "planner" });
-    expect(updates[2]).toMatchObject({ plannerAgentId: "agent1", pendingAgentLaunch: null });
-    expect(updates[4]).toMatchObject({ pendingAgentLaunch: "implementation" });
-    expect(updates[5]).toMatchObject({ implementationAgentId: "agent1", pendingAgentLaunch: null });
+    expect(updates[0]).toMatchObject({ ownerWorkspaceId: workspaceA.scope });
+    expect(updates[0].executionWorkspaceId).toBeUndefined();
+    const handleUpdates = updates.slice(1);
+    expect(handleUpdates.map((update) => update.stage)).toEqual(["planning", "planning", "planning", "planning", "implementing", "implementing", "implementing"]);
+    expect(handleUpdates[0]).toMatchObject({ executionWorkspaceId: "ws1", worktreePath: "/repo-a/.worktrees/goal_1" });
+    expect(handleUpdates[1]).toMatchObject({ pendingAgentLaunch: "planner" });
+    expect(handleUpdates[2]).toMatchObject({ plannerAgentId: "agent1", pendingAgentLaunch: null });
+    expect(handleUpdates[4]).toMatchObject({ pendingAgentLaunch: "implementation" });
+    expect(handleUpdates[5]).toMatchObject({ implementationAgentId: "agent1", pendingAgentLaunch: null });
   });
 
   it("archives a late Agent returned after cancellation before launching another stage", async () => {

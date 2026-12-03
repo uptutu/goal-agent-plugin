@@ -30,6 +30,7 @@ describe("confirmed injection recovery", () => {
     const run = WorkflowRunSchema.parse({
       schemaVersion: 1, id: "r1", goalId: goal.id, ownerWorkspaceId: scope,
       workspaceId: "execution1", worktreePath: "/repo/.worktrees/goal-g1",
+      baseSha: "a".repeat(40),
       attempt: 1, status: "running", startedAt: now, specHash: goal.specHash,
       plan: [{ id: "step1", title: "Fix", outcome: "Works", dependsOn: [], acceptanceIds: [], stopCondition: "Failure" }],
     });
@@ -47,6 +48,7 @@ describe("confirmed injection recovery", () => {
       refresh: vi.fn(async () => ({ agent: { status: "idle" } })), lastUsage: null,
     };
     const createAgent = vi.fn(async () => worker);
+    const command = vi.fn(async () => ({ exitCode: 0, stdout: "a".repeat(40), stderr: "", timedOut: false, durationMs: 1 }));
     const paseo = {
       workspaces: { ref: vi.fn(() => ({ agents: { create: createAgent } })) },
       agents: { ref: vi.fn(() => worker) },
@@ -71,7 +73,7 @@ describe("confirmed injection recovery", () => {
       return compareAndSwap(...args);
     });
     await expect(new PaseoExecutor({
-      paseo: paseo as never, checkpoint: asCheckpointStore(checkpoints), workspaceFor: async () => project, memoryContext,
+      paseo: paseo as never, command, checkpoint: asCheckpointStore(checkpoints), workspaceFor: async () => project, memoryContext,
     }).resumeRun(goal, run)).rejects.toThrow("Interrupted injection write");
     expect(createAgent).toHaveBeenCalledTimes(1);
     expect(await store.list(MEMORY_USAGE_COLLECTION)).toHaveLength(1);
@@ -100,7 +102,7 @@ describe("confirmed injection recovery", () => {
     const restartedUsage = new MemoryUsageService({ store, memoryStore });
     const rebuild = vi.fn(async (): Promise<string> => { throw new Error("Context must not be rebuilt"); });
     await expect(new PaseoExecutor({
-      paseo: paseo as never, checkpoint: asCheckpointStore(checkpoints), workspaceFor: async () => project, memoryContext: rebuild,
+      paseo: paseo as never, command, checkpoint: asCheckpointStore(checkpoints), workspaceFor: async () => project, memoryContext: rebuild,
       recoverMemoryInjection: async (currentGoal, currentRun, pending) => {
         await restartedUsage.recordInjectionReferences({
           workspaceId: scope, goal: currentGoal, run: currentRun,
@@ -110,6 +112,7 @@ describe("confirmed injection recovery", () => {
     }).resumeRun(goal, persistedRun!)).resolves.toMatchObject({ status: "idle" });
     expect(rebuild).not.toHaveBeenCalled();
     expect(createAgent).toHaveBeenCalledTimes(1);
+    expect(command).toHaveBeenCalledTimes(1);
     expect((await memoryStore.read("m1", "project"))?.usageCount).toBe(1);
     expect(await store.list(MEMORY_USAGE_COLLECTION)).toHaveLength(1);
     expect((await store.read<WorkflowRun>("runs", run.id))?.memoryTrace?.entries).toEqual([

@@ -181,6 +181,7 @@ export const ProjectConfigSchema = z.object({
   kind: z.enum(["directory", "git", "non_git"]).default("directory"),
   /** Trusted base branch. */
   baseBranch: z.string().min(1),
+  executionBaselineLocked: z.boolean().optional(),
   bindingVersion: z.number().int().positive().default(1),
   boundAt: iso,
   lastSeenAt: iso,

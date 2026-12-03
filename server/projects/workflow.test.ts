@@ -2,13 +2,17 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { runCommand } from "../security/command";
+import { hashSpec } from "../goals/lifecycle";
 
 import { ProjectConfigSchema, projectScope } from "../../shared/project";
 import {
   buildWorkflowBootstrapInput,
+  assertWorkflowBootstrapSpec,
   inspectProjectWorkflow,
   requireWorkflowReady,
   workflowBootstrapSpec,
+  workflowBootstrapIncludesBranches,
 } from "./workflow";
 
 const roots: string[] = [];
@@ -22,6 +26,18 @@ afterEach(async () => {
 });
 
 describe("project workflow", () => {
+  it("keeps the previous canonical spec hash valid without granting branch creation", () => {
+    const legacy = workflowBootstrapSpec(1);
+    const current = workflowBootstrapSpec();
+    const legacyGoal = { workflowBootstrap: true, spec: legacy } as never;
+    expect(hashSpec(legacy)).toBe("3881739301d947229589e96e552167158c01550d75f3c57689a40c3f68ea4521");
+    expect(() => assertWorkflowBootstrapSpec(legacyGoal, legacy)).not.toThrow();
+    expect(workflowBootstrapIncludesBranches(legacyGoal)).toBe(false);
+    expect(workflowBootstrapIncludesBranches({ workflowBootstrap: true, spec: current } as never)).toBe(true);
+    expect(workflowBootstrapIncludesBranches({ workflowBootstrap: false, spec: current } as never)).toBe(false);
+    expect(hashSpec(current)).not.toBe(hashSpec(legacy));
+  });
+
   it("distinguishes missing, incomplete and ready projects", async () => {
     const root = await repository();
     expect(await inspectProjectWorkflow(root)).toMatchObject({ status: "missing", missingPaths: ["AGENTS.md", "LESSONS.md", "docs/code-standards.md"] });
@@ -30,6 +46,12 @@ describe("project workflow", () => {
     await mkdir(join(root, "docs"));
     await writeFile(join(root, "docs", "code-standards.md"), "# Existing standards\n");
     await writeFile(join(root, "LESSONS.md"), "<!-- reviewed-through: existing -->\n");
+    expect(await inspectProjectWorkflow(root)).toMatchObject({ status: "incomplete", missingPaths: [], missingBranches: ["main", "dev"] });
+    for (const args of [
+      ["init", "-b", "main"], ["add", "."],
+      ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "Workflow"],
+      ["branch", "dev"],
+    ]) expect((await runCommand(["git", ...args], { cwd: root })).exitCode).toBe(0);
     expect(await inspectProjectWorkflow(root)).toMatchObject({ status: "ready", missingPaths: [] });
   });
 
@@ -86,6 +108,9 @@ describe("project workflow", () => {
     expect(input).toContain("reviewed-through watermark");
     expect(input).toContain("never invent commands");
     expect(input).toContain("LESSONS.md, docs/code-standards.md");
+    expect(input).toContain("main is stable, dev is development");
+    expect(input).toContain("append only a missing minimal branch convention");
+    expect(input).toContain("preserve them and report the conflict");
     const spec = workflowBootstrapSpec();
     expect(spec.allowedPaths).toEqual(["AGENTS.md", "CLAUDE.md", "LESSONS.md", "docs/code-standards.md"]);
     expect(spec.acceptanceCriteria).toEqual([expect.objectContaining({ kind: "independent_review", required: true })]);

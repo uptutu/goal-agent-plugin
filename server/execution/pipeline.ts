@@ -12,6 +12,7 @@ import { hasRsiBaselineExpectation, isRequiredRsiBehavioralCheck } from "../rsi/
 import type { Verifier } from "../verification/verifier";
 import { evaluateReview } from "../verification/review";
 import { evaluateMerge, hasRequiredEvidence } from "../security/policy";
+import { appendWorkflowBranchReceipt, assertWorkflowBranchReviewComplete, markWorkflowBranchReviewed } from "../projects/workflow-branch-review";
 
 /**
  * The independent reviewer. It receives the confirmed goal — which carries the acceptance
@@ -301,7 +302,7 @@ export class WorkflowPipeline {
         schemaVersion: 1, id: request.targetRunId, goalId: goal.id,
         attempt: Math.max(0, ...priorRuns.map(run => run.attempt)) + 1,
         status: request.action === "retry-implementation" ? "running" : request.action === "retry-verification" ? "verifying" : "pr-open",
-        specHash: goal.specHash, baseSha: source.baseSha, headSha: source.headSha,
+        specHash: goal.specHash, baseSha: source.baseSha, baseBranch: source.baseBranch, headSha: source.headSha,
         worktreePath: source.worktreePath ?? sourceCheckpoint?.worktreePath,
         workspaceId: source.workspaceId ?? sourceCheckpoint?.executionWorkspaceId,
         ownerWorkspaceId: source.ownerWorkspaceId ?? sourceCheckpoint?.ownerWorkspaceId,
@@ -317,6 +318,7 @@ export class WorkflowPipeline {
     }
     if (target.specHash !== goal.specHash || source.specHash && target.specHash !== source.specHash
       || source.baseSha && target.baseSha !== source.baseSha
+      || source.baseBranch && target.baseBranch !== source.baseBranch
       || (source.worktreePath ?? sourceCheckpoint?.worktreePath) && target.worktreePath !== (source.worktreePath ?? sourceCheckpoint?.worktreePath)
       || (source.workspaceId ?? sourceCheckpoint?.executionWorkspaceId) && target.workspaceId !== (source.workspaceId ?? sourceCheckpoint?.executionWorkspaceId)
       || (source.ownerWorkspaceId ?? sourceCheckpoint?.ownerWorkspaceId) && target.ownerWorkspaceId !== (source.ownerWorkspaceId ?? sourceCheckpoint?.ownerWorkspaceId)) {
@@ -501,6 +503,7 @@ export class WorkflowPipeline {
     const runs = (await this.store.list<WorkflowRun>("runs")).filter((run) => run.goalId === goal.id).sort((a, b) => b.attempt - a.attempt);
     const run = runs[0];
     if (!run?.headSha || !run.worktreePath) throw new DomainError("EFFECT_UNKNOWN", "PR run state is incomplete");
+    workspace = { ...workspace, baseBranch: run.baseBranch ?? workspace.baseBranch };
     if (run.specHash !== goal.specHash || await this.git.headSha(run.worktreePath) !== run.headSha
       || await this.git.hasTrackedChanges(run.worktreePath)) {
       throw new DomainError("HEAD_CHANGED", "The PR worktree HEAD, cleanliness, or specification no longer matches the reviewed evidence");
@@ -523,6 +526,7 @@ export class WorkflowPipeline {
     }
     const assertPrTree = async (requireConfirmedPr = false) => {
       const latestGoal = await this.assertGoalMayContinue(goal.id, run.id);
+      await assertWorkflowBranchReviewComplete({ store: this.store, workspace, goal: latestGoal, run });
       const latestRun = await this.store.read<WorkflowRun>("runs", run.id);
       if (latestGoal.specHash !== run.specHash) {
         throw new DomainError("GOAL_CHANGED", "The Goal specification changed after this run recorded its evidence");
@@ -688,6 +692,7 @@ export class WorkflowPipeline {
    * open the pull request and merge it once every gate allows it.
    */
   private async verifyAndDeliver(workspace: ProjectConfig, initialGoal: GoalRecord, run: WorkflowRun, start: ResumePoint): Promise<{ status: string; runId: string }> {
+    workspace = { ...workspace, baseBranch: run.baseBranch ?? workspace.baseBranch };
     let goal = initialGoal;
     let updatedGoal: GoalRecord;
     const cwd = run.worktreePath;
@@ -703,6 +708,8 @@ export class WorkflowPipeline {
     let changedPaths: string[] = [];
 
     if (start === "prepare") {
+      await this.assertGoalMayContinue(goal.id, run.id);
+      await appendWorkflowBranchReceipt({ store: this.store, workspace, goal, run });
       const headSha = await this.git.headSha(cwd);
       const changed = await this.git.changedPaths(baseSha, cwd);
       if (!changed.length && headSha === baseSha) {
@@ -807,6 +814,7 @@ export class WorkflowPipeline {
     }
     await this.assertGoalMayContinue(goal.id, run.id);
     await assertVerifiedTree();
+    await markWorkflowBranchReviewed({ store: this.store, workspace, goal, run });
     run.currentStep = "push";
     await this.store.write("runs", run.id, run);
     const branch = `goal/${goal.id}`;
