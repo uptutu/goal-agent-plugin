@@ -84,11 +84,14 @@ export function GoalRecoveryControls({ goal, runs, theme, onChanged }: {
         <View style={[styles.attempt, { borderColor: theme.colors.border, backgroundColor: theme.colors.control }]}>
           <Text style={[styles.attemptTitle, { color: theme.colors.text }]}>{t("goals.recovery.latestAttempt", { attempt: latestRun.attempt })}</Text>
           <Text style={[styles.body, { color: theme.colors.muted }]}>{t("goals.recovery.resumeFrom", { stage: executionStepLabel(latestRun.currentStep, t) })}</Text>
-          <Text style={[styles.body, { color: theme.colors.muted }]}>{latestRun.stopReason ?? goal.blockedReason ?? t("goals.recovery.noFailureReason")}</Text>
+          <Text style={[styles.body, { color: theme.colors.muted }]}>{latestRun.failureDiagnosis?.summary ?? latestRun.stopReason ?? goal.blockedReason ?? t("goals.recovery.noFailureReason")}</Text>
+          {latestRun.failureDiagnosis ? <Text style={[styles.body, { color: theme.colors.muted }]}>{t(`goals.failureNext.${latestRun.failureDiagnosis.nextAction}`)}</Text> : null}
           <Text style={[styles.body, { color: theme.colors.muted }]}>{t("goals.recovery.runTime", { time: formatDateTime(latestRun.finishedAt ?? latestRun.startedAt, locale) })}</Text>
           {latestRun.headSha ? <Text style={[styles.body, { color: theme.colors.muted }]}>{t("goals.savedCommit", { sha: latestRun.headSha.slice(0, 12) })}</Text> : null}
           {latestRun.retryOfRunId ? <Text style={[styles.body, { color: theme.colors.muted }]}>{t("goals.recovery.newAttemptAfter", { attempt: retrySourceRun?.attempt ?? "—" })}</Text> : null}
-          {latestRun.recoveryAction ? <Text style={[styles.body, { color: theme.colors.muted }]}>{t("goals.recovery.startedBy", { action: actionCopy(latestRun.recoveryAction).label })}</Text> : null}
+          {latestRun.recoveryAction ? <Text style={[styles.body, { color: theme.colors.muted }]}>{t("goals.recovery.startedBy", {
+            action: latestRun.automaticRepair ? t("goals.automaticRepair") : actionCopy(latestRun.recoveryAction).label,
+          })}</Text> : null}
         </View>
       ) : null}
       {recoveryState.actions.map((action) => {

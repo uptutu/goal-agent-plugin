@@ -215,6 +215,7 @@ export const en = {
   executionStep: {
     planning: "Planning",
     implement: "Implement",
+    prepare: "Prepare commit",
     verify: "Verify",
     review: "Review",
     checks: "Checks",
@@ -520,6 +521,7 @@ export const zhCN = {
   executionStep: {
     planning: "规划",
     implement: "实施",
+    prepare: "准备提交",
     verify: "验证",
     review: "审查",
     checks: "检查",

@@ -95,7 +95,7 @@ export async function planGoalExecution(input: ExecutionRecoveryInput): Promise<
         reason: `Goal ${goal.id} already recorded an outbound effect (${effects.map((effect) => effect.kind).join(", ")}), so its verification cannot be resumed without duplicating it. State recovery reconciles those effects; cancel or reject this Goal in the console if it stays blocked.`,
       };
     }
-    if (input.currentHeadSha) {
+    if (input.currentHeadSha && !(run.automaticRepair && run.currentStep === "prepare")) {
       let head: string | null = null;
       try {
         head = await input.currentHeadSha(run.worktreePath);

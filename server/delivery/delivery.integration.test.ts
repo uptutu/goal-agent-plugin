@@ -77,6 +77,63 @@ afterEach(async () => {
 });
 
 describe("git delivery against a real repository", () => {
+  it("pushes and confirms against the pinned remote despite changes to origin and pushInsteadOf", async () => {
+    const replacement = join(root, "replacement.git");
+    git(root, "init", "-q", "--bare", replacement);
+    git(project, "remote", "set-url", "origin", replacement);
+    git(project, "config", `url.${replacement}.pushInsteadOf`, remote);
+    const sha = git(project, "rev-parse", "HEAD");
+    const run = runFor(project, sha);
+    await expect(new GitDelivery({ cwd: project }).push({
+      goal: goalWith({}), run, branch: "goal/pinned", createOnly: true, remoteUrl: remote,
+    })).resolves.toEqual({ headSha: sha });
+    expect(git(remote, "rev-parse", "refs/heads/goal/pinned")).toBe(sha);
+    expect(git(replacement, "for-each-ref", "--format=%(refname)")).toBe("");
+  });
+
+  it("rejects insteadOf rewriting the pinned URL before touching either repository", async () => {
+    const replacement = join(root, "replacement.git");
+    git(root, "init", "-q", "--bare", replacement);
+    git(project, "config", `url.${replacement}.insteadOf`, remote);
+    const sha = git(project, "rev-parse", "HEAD");
+    const run = runFor(project, sha);
+    await expect(new GitDelivery({ cwd: project }).push({
+      goal: goalWith({}), run, branch: "goal/pinned", remoteUrl: remote,
+    })).rejects.toThrow("Git URL rewriting changed the pinned delivery remote");
+    for (const repository of [remote, replacement]) {
+      expect(git(repository, "for-each-ref", "--format=%(refname)")).toBe("");
+    }
+  });
+
+  it("pushes to the pinned repository when URL rewriting changes during the final gate", async () => {
+    const replacement = join(root, "replacement.git");
+    git(root, "init", "-q", "--bare", replacement);
+    const sha = git(project, "rev-parse", "HEAD");
+    const run = runFor(project, sha);
+
+    await expect(new GitDelivery({ cwd: project }).push({
+      goal: goalWith({}), run, branch: "goal/pinned", createOnly: true, remoteUrl: remote,
+      beforePush: async () => {
+        git(project, "config", `url.${replacement}.insteadOf`, remote);
+        git(project, "config", "--add", `url.${replacement}.insteadOf`, "goal-agent-delivery:");
+        git(project, "config", `url.${replacement}.pushInsteadOf`, "goal-agent-delivery:");
+      },
+    })).resolves.toEqual({ headSha: sha });
+
+    expect(git(remote, "rev-parse", "refs/heads/goal/pinned")).toBe(sha);
+    expect(git(replacement, "for-each-ref", "--format=%(refname)")).toBe("");
+  });
+
+  it("stops before writing to Git when the final delivery gate rejects", async () => {
+    const sha = git(project, "rev-parse", "HEAD");
+    const run = runFor(project, sha);
+    await expect(new GitDelivery({ cwd: project }).push({
+      goal: goalWith({}), run, branch: "goal/paused", createOnly: true,
+      beforePush: async () => { throw new Error("Project paused"); },
+    })).rejects.toThrow("Project paused");
+    expect(git(remote, "for-each-ref", "--format=%(refname)")).toBe("");
+  });
+
   it("collects tracked, staged, untracked, deleted and pre-committed work", async () => {
     const base = git(project, "rev-parse", "HEAD");
     await writeFile(join(project, "committed.txt"), "by the agent\n");
@@ -140,6 +197,22 @@ describe("git delivery against a real repository", () => {
     const pushed = await delivery.push({ goal: goalWith({}), run: { ...run, headSha: prepared.headSha }, branch: "goal/g1", sha: prepared.headSha });
     expect(pushed.headSha).toBe(prepared.headSha);
     expect(git(remote, "rev-parse", "refs/heads/goal/g1")).toBe(prepared.headSha);
+  });
+
+  it("recovers a push once without overwriting an existing branch", async () => {
+    const base = git(project, "rev-parse", "HEAD");
+    await writeFile(join(project, "readme.md"), "after\n");
+    const delivery = new GitDelivery({ cwd: project });
+    const initial = runFor(project, base);
+    const goal = goalWith({});
+    const prepared = await delivery.prepareBranch({ goal, run: initial, baseSha: base, message: "delivery" });
+    const run = { ...initial, headSha: prepared.headSha };
+    git(project, "push", "-q", "origin", `${base}:refs/heads/goal/already-created`);
+    await expect(delivery.push({ goal, run, branch: "goal/already-created", createOnly: true })).rejects.toThrow(/stale info/);
+    expect(git(remote, "rev-parse", "refs/heads/goal/already-created")).toBe(base);
+    const input = { goal, run, branch: "goal/g1", createOnly: true };
+    await expect(delivery.push(input)).resolves.toEqual({ headSha: prepared.headSha });
+    await expect(delivery.push(input)).resolves.toEqual({ headSha: prepared.headSha });
   });
 
   it("reports tracked changes in the worktree", async () => {

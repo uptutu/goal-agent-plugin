@@ -136,11 +136,15 @@ describe("workspace-scoped snapshot", () => {
     }));
   });
 
-  it("offers delivery verification for a reviewed push with a pending PR effect", async () => {
+  it.each([
+    "pending-push", "unknown-push", "pending-pr", "repeated-push", "changed-ancestor", "wrong-branch",
+  ] as const)("projects delivery retry availability for %s", async scenario => {
     const { root } = await dualReadState();
     await mkdir(join(root, "effects"));
+    const chained = scenario === "repeated-push" || scenario === "changed-ancestor";
+    const evidenceRunId = chained ? "r_reviewed" : "r_a";
     await writeFile(join(root, "goals", "g_a.json"), JSON.stringify({
-      id: "g_a", status: "failed", workspaceId: SCOPE_A, rawInput: "Alpha goal",
+      id: "g_a", status: "failed", workspaceId: SCOPE_A, rawInput: "Alpha goal", specHash: "spec_recovery",
       spec: {
         acceptanceCriteria: [{
           id: "ac1", description: "Tests pass", kind: "objective_gate", command: ["npm", "test"],
@@ -148,36 +152,58 @@ describe("workspace-scoped snapshot", () => {
         }],
       },
     }));
-    await writeFile(join(root, "runs", "r_a.json"), JSON.stringify({
-      id: "r_a", goalId: "g_a", attempt: 1, status: "failed", currentStep: "review",
+    const latestRun = {
+      id: "r_a", goalId: "g_a", attempt: chained ? 3 : 1,
+      status: "failed", currentStep: scenario === "pending-pr" ? "review" : "push",
+      ...(chained ? { recoveryAction: "retry-delivery", retryOfRunId: "r_previous" } : {}),
+      specHash: "spec_recovery", ownerWorkspaceId: SCOPE_A, workspaceId: "execution_a",
       startedAt: "2026-12-03T00:00:00.000Z", finishedAt: "2026-12-03T00:05:00.000Z",
       stopReason: "verification failed", headSha: "a".repeat(40), baseSha: "b".repeat(40),
       worktreePath: "/repo/.worktrees/r_a", verificationEvidenceIds: ["e_a", "e_review", "e_optional", "e_test"],
-    }));
+    };
+    await writeFile(join(root, "runs", "r_a.json"), JSON.stringify(latestRun));
+    if (chained) {
+      await writeFile(join(root, "runs", "r_previous.json"), JSON.stringify({
+        ...latestRun, id: "r_previous", attempt: 2, retryOfRunId: evidenceRunId,
+        baseSha: scenario === "changed-ancestor" ? "c".repeat(40) : latestRun.baseSha,
+      }));
+      await writeFile(join(root, "runs", `${evidenceRunId}.json`), JSON.stringify({
+        ...latestRun, id: evidenceRunId, attempt: 1, recoveryAction: undefined, retryOfRunId: undefined,
+      }));
+    }
     await writeFile(join(root, "evidence", "e_a.json"), JSON.stringify({
-      id: "e_a", goalId: "g_a", runId: "r_a", kind: "review", label: "tests",
+      id: "e_a", goalId: "g_a", runId: evidenceRunId, kind: "review", label: "tests",
       status: "passed", summary: "passed", observedSha: "a".repeat(40),
     }));
     await writeFile(join(root, "evidence", "e_review.json"), JSON.stringify({
-      id: "e_review", goalId: "g_a", runId: "r_a", kind: "review", label: "Independent review",
+      id: "e_review", goalId: "g_a", runId: evidenceRunId, kind: "review", label: "Independent review",
       status: "passed", summary: "review passed", observedSha: "a".repeat(40),
     }));
     await writeFile(join(root, "evidence", "e_optional.json"), JSON.stringify({
-      id: "e_optional", goalId: "g_a", runId: "r_a", kind: "command", label: "optional",
+      id: "e_optional", goalId: "g_a", runId: evidenceRunId, kind: "command", label: "optional",
       status: "not_run", required: false, summary: "optional check unavailable",
     }));
     await writeFile(join(root, "evidence", "e_test.json"), JSON.stringify({
-      id: "e_test", goalId: "g_a", runId: "r_a", kind: "command", criterionId: "ac1",
+      id: "e_test", goalId: "g_a", runId: evidenceRunId, kind: "command", criterionId: "ac1",
       label: "Tests", status: "passed", required: true, observedSha: "a".repeat(40), summary: "passed",
     }));
     await writeFile(join(root, "effects", "push.json"), JSON.stringify({
-      id: "g_a-push", goalId: "g_a", kind: "push", status: "confirmed", sha: "a".repeat(40),
+      id: "g_a-push", goalId: "g_a", kind: "push",
+      status: scenario === "pending-pr" ? "confirmed" : scenario === "unknown-push" ? "unknown" : "pending",
+      branch: scenario === "wrong-branch" ? "goal/other" : "goal/g_a", sha: "a".repeat(40),
     }));
-    await writeFile(join(root, "effects", "pr.json"), JSON.stringify({
-      id: "g_a-pr", goalId: "g_a", kind: "pr", status: "pending", sha: "a".repeat(40),
-    }));
+    if (scenario === "pending-pr") {
+      await writeFile(join(root, "effects", "pr.json"), JSON.stringify({
+        id: "g_a-pr", goalId: "g_a", kind: "pr", status: "pending", sha: "a".repeat(40),
+      }));
+    }
     const snapshot = readSnapshot({ stateDir: root, workspaceId: SCOPE_A });
-    expect(snapshot.executions[0]?.recoveryDeliveryAvailable).toBe(true);
+    const latest = snapshot.executions.find(run => run.id === latestRun.id);
+    const available = scenario !== "changed-ancestor" && scenario !== "wrong-branch";
+    expect(latest?.recoveryDeliveryAvailable).toBe(available);
+    expect(recoveryActions(snapshot.goals[0]!, latest)).toContainEqual(expect.objectContaining({
+      action: "retry-delivery", available,
+    }));
   });
 
   it("does not expose delivery retry when required acceptance evidence is absent", async () => {

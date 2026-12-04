@@ -1,6 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
-import { ClarificationAnswerSchema, ClarificationMessageSchema, ClarificationQuestionnaireSchema, GoalUnderstandingSchema } from "./model";
+import { ClarificationAnswerSchema, ClarificationMessageSchema, ClarificationQuestionnaireSchema, FailureDiagnosisSchema, GoalUnderstandingSchema } from "./model";
 import { MaintenanceRunSchema, MemoryRecordSchema, PolicySuggestionSchema, RsiOpportunitySchema, RsiPolicySchema, RsiReportSchema, SkillProposalSchema } from "./rsi-model";
 import { ProjectScopeSchema, ProjectSummarySchema } from "./project";
 import { WorkspaceIdSchema } from "./workspace";
@@ -132,6 +132,9 @@ export const ExecutionRowSchema = z.object({
   agentIds: z.array(z.string()).default([]), currentStep: z.string(), startedAt: z.string(), finishedAt: z.string().nullable().default(null), stopReason: z.string().nullable().default(null),
   retryOfRunId: z.string().nullable().default(null),
   recoveryAction: z.enum(["continue", "retry-implementation", "retry-verification", "retry-delivery"]).nullable().default(null),
+  automaticRepair: z.literal(true).optional(),
+  failureDiagnosis: FailureDiagnosisSchema.optional(),
+  repairSummary: z.string().optional(),
   recoveryDeliveryAvailable: z.boolean().nullable().default(null),
   plan: z.array(z.object({ id: z.string(), title: z.string(), outcome: z.string(), dependsOn: z.array(z.string()), acceptanceIds: z.array(z.string()), stopCondition: z.string() })).default([]),
 });

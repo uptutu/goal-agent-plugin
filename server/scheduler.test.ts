@@ -2,8 +2,9 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { GoalRecordSchema, type GoalRecord } from "../shared/model";
+import { GoalRecordSchema, type Effect, type GoalRecord, type WorkflowRun } from "../shared/model";
 import { ProjectConfigSchema, projectScope, type ProjectConfig } from "../shared/project";
+import { transitionGoal } from "./goals/lifecycle";
 import { StateStore } from "./state/store";
 import { workspaceStateKey } from "./workspaces/key";
 import { Scheduler, type ExecutionLock } from "./scheduler";
@@ -332,6 +333,75 @@ describe("Scheduler", () => {
     const lock = await store.read<ExecutionLock>("locks", goal.id);
     expect(lock?.status).toBe("failed");
     expect(Date.parse(lock!.leaseExpiresAt)).toBeLessThanOrEqual(Date.parse(now()));
+  });
+
+  it.each([
+    { status: "verifying", retry: false },
+    { status: "reviewing", retry: false },
+    { status: "merging", retry: false },
+    { status: "pr-open", retry: false },
+    { status: "merged", retry: false },
+    { status: "merged", retry: true },
+    { status: "paused", retry: false },
+    { status: "canceled", retry: false },
+  ] as const)("settles a post-receipt write failure ($status, retry=$retry)", async ({ status, retry }) => {
+    await seedWorkspace(SCOPE_A);
+    const stopped = status === "paused" || status === "canceled";
+    const goal = await seedGoal("goal_merge", stopped || status === "merged" ? "pr-open" : status);
+    const run: WorkflowRun = {
+      schemaVersion: 1, id: "run_merge", goalId: goal.id, ownerWorkspaceId: SCOPE_A, attempt: 2,
+      status: "pr-open", currentStep: "checks", startedAt: now(), headSha: "a".repeat(40), agentIds: [], plan: [],
+    };
+    const previous = { ...run, id: "run_previous", attempt: 1, status: "failed", finishedAt: now() };
+    const mergedAt = "2026-12-01T00:59:00.000Z";
+    const receipt: Effect & { runId: string } = {
+      schemaVersion: 1, id: `${goal.id}-merge`, goalId: goal.id, runId: run.id,
+      kind: "merge", status: "confirmed", sha: "b".repeat(40), prNumber: 1, mergedAt,
+    };
+    const execute = vi.fn(async () => {
+      await store.write("runs", previous.id, previous);
+      await store.write("runs", run.id, run);
+      await store.write("effects", receipt.id, receipt);
+      if (status === "merged") {
+        await store.write("goals", goal.id, { ...goal, status, mergedSha: receipt.sha, mergedAt });
+      }
+      if (stopped) {
+        const compareAndSwap = store.compareAndSwap.bind(store);
+        vi.spyOn(store, "compareAndSwap").mockImplementationOnce(async (collection, id, matches, next) => {
+          expect(collection).toBe("goals");
+          const stoppedGoal = transitionGoal(goal, { type: status === "paused" ? "pause" : "cancel" });
+          await store.write("goals", goal.id, { ...stoppedGoal, revision: goal.revision + 1 });
+          return compareAndSwap(collection, id, matches, next);
+        });
+      }
+      if (retry) vi.spyOn(store, "compareAndSwap").mockRejectedValueOnce(new Error("repair write failed"));
+      throw new Error("local write failed after merge receipt");
+    });
+    const scheduler = new Scheduler({ store, services: { run: execute }, now });
+
+    await scheduler.tick();
+    await scheduler.stop();
+    if (retry || stopped) {
+      expect(await store.read("runs", run.id)).toEqual(run);
+      expect(await store.read("locks", goal.id)).toMatchObject({ status: "pending" });
+      await scheduler.tick();
+      await scheduler.stop();
+    }
+
+    const settledGoal = await store.read<GoalRecord>("goals", goal.id);
+    const settledRun = await store.read<WorkflowRun>("runs", run.id);
+    if (stopped) {
+      expect(settledGoal).toMatchObject({ status, resumeStatus: goal.status, revision: goal.revision + 1 });
+      expect(settledGoal).not.toHaveProperty("mergedSha");
+      expect(settledRun).toEqual(run);
+    } else {
+      expect(settledGoal).toMatchObject({ status: "merged", mergedSha: receipt.sha, mergedAt, revision: goal.revision + Number(status !== "merged") });
+      expect(settledRun).toMatchObject({ status: "merged", currentStep: "done", finishedAt: mergedAt });
+    }
+    expect(await store.read("runs", previous.id)).toEqual(previous);
+    expect(await store.read("effects", receipt.id)).toEqual(receipt);
+    expect(await store.read("locks", goal.id)).toMatchObject({ status: "confirmed", leaseExpiresAt: now() });
+    expect(execute).toHaveBeenCalledTimes(1);
   });
 
   it("records a scheduler exception against the active run without overwriting a concurrent pause", async () => {

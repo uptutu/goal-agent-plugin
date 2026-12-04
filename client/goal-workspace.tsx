@@ -110,7 +110,9 @@ export function GoalWorkspace({ goal, executions, evidence, events, onChanged, o
             <View key={run.id} style={[styles.row, { borderColor: theme.colors.border }]}>
               <View style={styles.rowHeading}><Icon name="GitBranch" size={16} color={theme.colors.accent} /><Text style={[styles.rowTitle, { color: theme.colors.text }]}>{t(index === 0 ? "goals.currentAttempt" : "goals.previousAttempt", { attempt: run.attempt })}</Text><Text style={[styles.meta, { color: theme.colors.muted }]}>{t("overview.attempt", { attempt: run.attempt })}</Text></View>
               <Text style={[styles.meta, { color: theme.colors.muted }]}>{executionStepLabel(run.currentStep, t)} · {run.headSha?.slice(0, 12) ?? t("overview.noHead")}</Text>
-              {run.stopReason ? <Text style={[styles.meta, { color: theme.colors.muted }]}>{run.stopReason}</Text> : null}
+              {run.automaticRepair ? <Text style={[styles.rowTitle, { color: theme.colors.text }]}>{t("goals.automaticRepair")}</Text> : null}
+              {run.failureDiagnosis || run.stopReason ? <Text style={[styles.meta, { color: theme.colors.muted }]}>{run.failureDiagnosis?.summary ?? run.stopReason}</Text> : null}
+              {run.repairSummary ? <Text style={[styles.meta, { color: theme.colors.muted }]}>{run.repairSummary}</Text> : null}
               <Text style={[styles.meta, { color: theme.colors.muted }]}>{run.finishedAt
                 ? formatDateTime(run.finishedAt, locale)
                 : goal.status === "canceled" && index === 0 ? t("goals.cancellation.stopping.title") : t("status.running")}</Text>

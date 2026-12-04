@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { DomainError } from "../errors";
 
 export type CommandResult = { exitCode: number; stdout: string; stderr: string; timedOut: boolean; durationMs: number };
-export type CommandOptions = { cwd?: string; timeoutMs?: number; maxOutputBytes?: number; exactStdout?: boolean };
+export type CommandOptions = { cwd?: string; timeoutMs?: number; maxOutputBytes?: number; exactStdout?: boolean; input?: string };
 
 export function redact(text: string): string {
   return text
@@ -15,7 +15,9 @@ export function runCommand(argv: string[], options: CommandOptions = {}): Promis
   if (!argv.length || !argv[0]) return Promise.reject(new DomainError("INVALID_INPUT", "Command argv is required"));
   const started = Date.now();
   return new Promise((resolve, reject) => {
-    const child = spawn(argv[0], argv.slice(1), { cwd: options.cwd, shell: false, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(argv[0], argv.slice(1), { cwd: options.cwd, shell: false, detached: process.platform !== "win32", stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(options.input);
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let outputBytes = 0;
@@ -28,8 +30,8 @@ export function runCommand(argv: string[], options: CommandOptions = {}): Promis
       if (remaining) chunks.push(chunk.subarray(0, remaining));
       outputBytes += Math.min(remaining, chunk.length);
     };
-    child.stdout.on("data", (chunk: Buffer) => collect(stdout, chunk));
-    child.stderr.on("data", (chunk: Buffer) => collect(stderr, chunk));
+    child.stdout!.on("data", (chunk: Buffer) => collect(stdout, chunk));
+    child.stderr!.on("data", (chunk: Buffer) => collect(stderr, chunk));
     const timer = setTimeout(() => {
       timedOut = true;
       try { if (child.pid && process.platform !== "win32") process.kill(-child.pid, "SIGKILL"); else child.kill("SIGKILL"); } catch { /* already exited */ }

@@ -151,10 +151,15 @@ read-only RSI analysis, but never enters code execution or auto-implementation.
    counts as queued, never as a pass. A Goal whose record lost its veto deadline gets a full window back,
    counted from the moment the loss is noticed, so a missing deadline delays a merge and never allows an early
    one.
-8. Merge uses `gh pr merge --match-head-commit <reviewedSha>`, then confirms the remote merge SHA. The reviewed
-   commit is the commit that is pushed; a worktree that moved after the review is refused before anything
-   reaches the remote. `gh` addresses the repository the `origin` remote names: a checkout path is never passed
-   as a repository, and a remote on a host `gh` cannot address stops the delivery instead of guessing one.
+8. GitHub merge uses `gh pr merge --match-head-commit <reviewedSha>` and confirms the remote merge SHA. Delivery
+   pushes the reviewed commit and stops if the worktree moved after review. A self-hosted Gitea repository uses its HTTPS API when the Paseo
+   daemon sets `GOAL_AGENT_GITEA_ORIGIN` to the exact HTTPS origin, for example `https://git.example.org`.
+   The Git credential helper must work in the daemon's environment and supply a credential that can push to
+   the repository and use its pull requests. For a systemd service, set `HOME` to the service account's home
+   if the credential helper is configured there. The plugin checks the configured Gitea origin, repository
+   and permissions before pushing. Gitea checks use the reviewed commit's combined status, and a missing
+   result leaves the PR pending. A maintainer merges Gitea PRs. The plugin reads the merge receipt and
+   confirms the expected repository, source branch, base branch and reviewed commit before marking the Goal merged.
 
 Pause, resume, cancel, and risk decisions are available in the console. Permission requests block the goal
 and produce an audit notification; the plugin never answers them. After handling the request in Paseo,
@@ -307,6 +312,19 @@ nor changes its Goal, effect, lock, or cooldown state. Mapping the Goal is the o
 Expired execution leases become `unknown` and are reconciled before new work. If a permission request or
 external failure blocks a goal, resolve it in Paseo or inspect the effect, then use the console's risk
 approval with a reason.
+
+### Failed executions
+
+New failed attempts record the failed stage, a summary of the available evidence, and a suggested
+next action. The Goal's activity history retains the failure and any subsequent agent report.
+
+In `auto-low-risk` mode, a low-risk non-RSI Goal can receive one automatic implementation retry
+when a required trusted command reports a recognizable test or compiler failure before delivery.
+The repair agent reuses the original worktree, investigates and reproduces the failure, then makes
+a scoped fix if it finds a cause in the repository. The delivery pipeline repeats verification and
+independent review. Review findings, unavailable checks, environment and access failures, and Goals
+with a recorded delivery effect use the existing manual recovery actions. When a delivery effect
+has an uncertain result, reconcile the remote state before retrying.
 
 ### Interrupted executions
 

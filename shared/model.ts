@@ -67,6 +67,7 @@ export const GoalRecoveryRequestSchema = z.object({
   targetRunId: z.string().min(1),
   requestedAt: iso,
   specHash: z.string().optional(),
+  automaticRepair: z.literal(true).optional(),
 });
 export type GoalRecoveryRequest = z.infer<typeof GoalRecoveryRequestSchema>;
 export const ClarificationMessageSchema = z.object({
@@ -134,6 +135,7 @@ export const GoalRecordV1Schema = z.object({
     }).nullable().optional(),
   }).optional(),
   recoveryRequest: GoalRecoveryRequestSchema.optional(),
+  automaticRepairSourceRunId: z.string().optional(),
 });
 export type GoalRecordV1 = z.infer<typeof GoalRecordV1Schema>;
 
@@ -170,6 +172,13 @@ export const RunMemoryTraceSchema = z.object({
   entries: z.array(RunMemoryTraceEntrySchema).max(50).default([]),
 });
 export type RunMemoryTrace = z.infer<typeof RunMemoryTraceSchema>;
+export const FailureDiagnosisSchema = z.object({
+  summary: z.string(),
+  evidenceIds: z.array(z.string()),
+  nextAction: z.enum(["inspect-run", "review-findings", "retry-verification", "reconcile-delivery", "retry-delivery", "retry-implementation"]),
+  repairCandidate: z.literal(true).optional(),
+});
+export type FailureDiagnosis = z.infer<typeof FailureDiagnosisSchema>;
 export const WorkflowRunSchema = z.object({
   schemaVersion: z.literal(1), id: z.string(), goalId: z.string(), attempt: z.number(), status: z.string(),
   specHash: z.string().optional(),
@@ -183,6 +192,9 @@ export const WorkflowRunSchema = z.object({
   agentIds: z.array(z.string()).default([]), currentStep: z.string().default("planning"),
   retryOfRunId: z.string().optional(),
   recoveryAction: GoalRecoveryActionSchema.optional(),
+  automaticRepair: z.literal(true).optional(),
+  failureDiagnosis: FailureDiagnosisSchema.optional(),
+  repairSummary: z.string().optional(),
   startedAt: iso, finishedAt: iso.optional(), stopReason: z.string().optional(),
   plan: z.array(z.object({ id: z.string(), title: z.string(), outcome: z.string(), dependsOn: z.array(z.string()), acceptanceIds: z.array(z.string()), stopCondition: z.string() })).default([]),
   usage: z.object({ inputTokens: z.number().optional(), outputTokens: z.number().optional(), costUsd: z.number().optional() }).optional(),
@@ -240,6 +252,7 @@ export type StoredEvent = z.infer<typeof StoredEventSchema>;
 export const EffectSchema = z.object({
   schemaVersion: z.literal(1), id: z.string(), goalId: z.string(), kind: z.enum(["push", "pr", "merge"]),
   status: z.enum(["pending", "confirmed", "unknown", "failed"]), branch: z.string().optional(), prNumber: z.number().optional(), sha: z.string().optional(),
+  repository: z.string().optional(), mergedAt: iso.optional(), reviewedSha: z.string().optional(),
 });
 export type Effect = z.infer<typeof EffectSchema>;
 export const ExecutionClaimSchema = z.object({ executionId: z.string(), goalId: z.string(), step: z.string(), leaseExpiresAt: iso, status: z.enum(["pending", "confirmed", "failed", "unknown"]).default("pending") });

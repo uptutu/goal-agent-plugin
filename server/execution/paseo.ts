@@ -2,6 +2,7 @@ import type { PaseoApi, PaseoAgentHandle } from "../paseo-types";
 import type { GoalRecord, RunMemoryTraceEntry, WorkflowRun } from "../../shared/model";
 import type { ProjectConfig } from "../../shared/project";
 import { DomainError } from "../errors";
+import { GitDelivery } from "../delivery/github";
 import { runCommand, type CommandOptions, type CommandResult } from "../security/command";
 type CommandRunner = (argv: string[], options?: CommandOptions) => Promise<CommandResult>;
 import { parsePlanningResponse } from "../goals/clarification";
@@ -67,6 +68,14 @@ export class PaseoExecutor {
   ): Promise<PaseoAgentHandle> {
     await this.checkpoint(run, { ...update, pendingAgentLaunch: kind, pendingAgentLaunchReason: null });
     try {
+      if (kind === "implementation" && run.automaticRepair && goal.recoveryRequest?.automaticRepair) {
+        const cwd = run.worktreePath;
+        if (!cwd || !run.headSha) throw new DomainError("HEAD_CHANGED", "Automatic repair requires the recorded worktree and commit");
+        const git = new GitDelivery({ cwd, command: this.options.command });
+        if (await git.headSha() !== run.headSha || await git.hasTrackedChanges(cwd)) {
+          throw new DomainError("HEAD_CHANGED", "The worktree changed before the automatic repair Agent could start");
+        }
+      }
       await this.assertNotStopped(goal, run.id);
     } catch (error) {
       try {

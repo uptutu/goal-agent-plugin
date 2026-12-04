@@ -4,6 +4,7 @@
   "version": "0.0.0",
   "files": [
     "paseo-plugin.json",
+    "tsconfig.json",
     "OVERVIEW.md",
     "OVERVIEW.*.md",
     "index.client.ts",

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { StateStore } from "./state/store";
 import { reconcileGoalEffects, recoverState } from "./recovery";
+import { Scheduler } from "./scheduler";
 import { DomainError } from "./errors";
 import { workspaceStateKey } from "./workspaces/key";
 import type { Effect, GoalRecord, WorkflowRun } from "../shared/model";
@@ -71,15 +72,19 @@ describe("recovery", () => {
     const git = {
       remoteHead: vi.fn().mockRejectedValue(new DomainError("EFFECT_UNKNOWN", "Remote branch not found: goal/goal_1")),
     };
+    const repository = "gitea.example/acme/widgets";
+    const remoteUrl = `https://${repository}.git`;
+    const github = githubMock({ bindRepository: vi.fn().mockResolvedValue(repository), gitRemote: vi.fn().mockResolvedValue(remoteUrl) });
 
     const result = await reconcileGoalEffects({
-      store, goalId: "goal_1", deliveries: staticDeliveries(git, {}), now: () => "2026-12-03T10:00:00.000Z",
+      store, goalId: "goal_1", deliveries: staticDeliveries(git, github), now: () => "2026-12-03T10:00:00.000Z",
     });
 
+    expect(git.remoteHead).toHaveBeenCalledWith("goal/goal_1", undefined, remoteUrl);
     expect(result.verifiedAbsent).toEqual(["effect_1"]);
     expect(result.blocked).toEqual([]);
     expect(await store.read("effects", "effect_1")).toMatchObject({
-      status: "failed", reconciliation: { result: "verified-absent" },
+      status: "failed", repository, reconciliation: { result: "verified-absent" },
     });
   });
 
@@ -227,6 +232,72 @@ describe("recovery", () => {
     expect(await store.read("goals", "goal_1")).toMatchObject({ status: "merged", mergedSha: "b".repeat(40) });
     expect(await store.read("runs", "run_1")).toMatchObject({ status: "merged" });
   });
+
+  it.each(["boot", "explicit"] as const)("repairs local merge bookkeeping after a %s recovery conflict without a lock", async mode => {
+    const store = new StateStore(await mkdtemp(join(tmpdir(), "recovery-")));
+    const goal = workspaceGoal({ status: "merging" });
+    const reviewedSha = "a".repeat(40);
+    const mergedSha = "b".repeat(40);
+    const now = () => "2026-12-01T00:00:00.000Z";
+    await store.write("goals", goal.id, goal);
+    await store.write("effects", "effect_1", effect("unknown", "merge"));
+    await store.write("runs", "run_1", run({ headSha: reviewedSha }));
+    const inspectPr = vi.fn().mockResolvedValue({ exists: true, state: "MERGED", headSha: reviewedSha, mergedSha });
+    const deliveries = staticDeliveries({}, githubMock({ inspectPr }));
+    const compareAndSwap = store.compareAndSwap.bind(store);
+    let faultInjected = false;
+    vi.spyOn(store, "compareAndSwap").mockImplementation(async (collection, id, matches, next) => {
+      if (collection === "runs" && !faultInjected) {
+        faultInjected = true;
+        if (mode === "boot") throw new Error("temporary run write failure");
+        await store.write("runs", id, { ...run({ headSha: reviewedSha }), agentIds: ["new_agent"] });
+      }
+      return compareAndSwap(collection, id, matches, next);
+    });
+
+    if (mode === "boot") {
+      const report = await recoverState({ store, deliveries, now });
+      expect(report.blockedGoals).toEqual([]);
+      expect(report.pendingMergeSettlements).toEqual(["effect_1"]);
+    } else {
+      const result = await reconcileGoalEffects({ store, goalId: goal.id, deliveries, now });
+      expect(result.confirmed).toEqual([]);
+      expect(result.blocked).toEqual([expect.objectContaining({ reason: expect.stringContaining("local merge settlement") })]);
+    }
+    expect(faultInjected).toBe(true);
+    expect(await store.read("effects", "effect_1")).toMatchObject({ status: "confirmed", sha: mergedSha });
+    expect(await store.read("locks", goal.id)).toBeNull();
+
+    const execute = vi.fn();
+    const scheduler = new Scheduler({ store, services: { run: execute }, now });
+    await scheduler.tick();
+    await scheduler.stop();
+    expect(await store.read("goals", goal.id)).toMatchObject({ status: "merged", mergedSha });
+    expect(await store.read("runs", "run_1")).toMatchObject({
+      status: "merged", finishedAt: now(), agentIds: mode === "boot" ? [] : ["new_agent"],
+    });
+    expect(inspectPr).toHaveBeenCalledTimes(1);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("retries local settlement of a confirmed merge on explicit reconciliation without querying the remote", async () => {
+    const store = new StateStore(await mkdtemp(join(tmpdir(), "recovery-")));
+    const goal = workspaceGoal({ status: "merging" });
+    const mergedSha = "b".repeat(40);
+    await store.write("goals", goal.id, goal);
+    await store.write("effects", "effect_1", { ...effect("confirmed", "merge"), runId: "run_1", sha: mergedSha });
+    await store.write("runs", "run_1", run({ headSha: "a".repeat(40) }));
+    const deliveries = vi.fn().mockRejectedValue(new Error("remote unavailable"));
+
+    const result = await reconcileGoalEffects({ store, goalId: goal.id, deliveries });
+
+    expect(result.confirmed).toEqual(["effect_1"]);
+    expect(result.blocked).toEqual([]);
+    expect(deliveries).not.toHaveBeenCalled();
+    expect(await store.read("goals", goal.id)).toMatchObject({ status: "merged", mergedSha });
+    expect(await store.read("runs", "run_1")).toMatchObject({ status: "merged" });
+  });
+
   it("blocks a merge whose pull request carried another commit", async () => {
     const store = new StateStore(await mkdtemp(join(tmpdir(), "recovery-")));
     await store.write("goals", "goal_1", workspaceGoal({ status: "merging" }));
@@ -284,6 +355,25 @@ describe("recovery", () => {
     expect(report.reconciledEffects).toBe(1);
     expect(await store.read("effects", "effect_1")).toMatchObject({ status: "confirmed", prNumber: 42, sha: "a".repeat(40) });
     expect(await store.read("goals", "goal_1")).toMatchObject({ status: "pr-open" });
+  });
+  it.each(["pr", "merge"] as const)("reads a numbered %s effect on the owning run's frozen base", async kind => {
+    const store = new StateStore(await mkdtemp(join(tmpdir(), "recovery-")));
+    const sha = "a".repeat(40);
+    const repository = "gitea.example/acme/widgets";
+    await store.write("goals", "goal_1", workspaceGoal({ status: kind === "pr" ? "reviewing" : "merging" }));
+    await store.write("effects", "effect_1", { ...effect("pending", kind), runId: "run_1", sha, repository });
+    await store.write("runs", "run_1", run({ headSha: sha, baseBranch: "frozen" }));
+    await store.write("runs", "run_2", run({ id: "run_2", attempt: 2, headSha: sha, baseBranch: "different" }));
+    const inspectPr = vi.fn().mockRejectedValue(new DomainError("EFFECT_UNKNOWN", "PR targets a different branch"));
+    const bindRepository = vi.fn().mockResolvedValue(repository);
+    const result = await reconcileGoalEffects({
+      store, goalId: "goal_1", deliveries: staticDeliveries({}, githubMock({ bindRepository, inspectPr })),
+    });
+    expect(bindRepository).toHaveBeenCalledWith(repository);
+    expect(inspectPr).toHaveBeenCalledWith(42, undefined, { branch: "goal/goal_1", base: "frozen" });
+    expect(result.confirmed).toEqual([]);
+    expect(result.verifiedAbsent).toEqual([]);
+    expect(result.blocked).toEqual([expect.objectContaining({ effectId: "effect_1", kind })]);
   });
   it("blocks a pull request that carries another commit and never opens one", async () => {
     const store = new StateStore(await mkdtemp(join(tmpdir(), "recovery-")));
@@ -349,6 +439,31 @@ describe("recovery", () => {
     expect(await store.read("effects", "goal_1-merge")).toMatchObject({ status: "unknown" });
     expect(await store.list("events")).toContainEqual(expect.objectContaining({ action: "recovery.blocked", goalId: "goal_1" }));
   });
+  it("settles a Goal and its finished run after the merge that blocked recovery is confirmed", async () => {
+    const store = new StateStore(await mkdtemp(join(tmpdir(), "recovery-")));
+    const goal = workspaceGoal({ status: "merging" });
+    const sha = "a".repeat(40);
+    const mergedSha = "b".repeat(40);
+    const now = () => "2026-12-01T00:00:00.000Z";
+    await store.write("goals", goal.id, goal);
+    await store.write("effects", "effect_1", { ...effect("pending", "merge"), runId: "run_1", sha });
+    await store.write("runs", "run_1", run({ headSha: sha }));
+    const inspectPr = vi.fn().mockResolvedValueOnce({ exists: true, state: "OPEN", headSha: sha })
+      .mockResolvedValueOnce({ exists: true, state: "MERGED", headSha: sha, mergedSha });
+    const deliveries = staticDeliveries({}, githubMock({ inspectPr }));
+    await recoverState({ store, deliveries, now });
+    expect(await store.read("goals", goal.id)).toMatchObject({ status: "blocked" });
+    expect(await store.read("runs", "run_1")).toMatchObject({ status: "blocked", finishedAt: now() });
+
+    const result = await reconcileGoalEffects({ store, goalId: goal.id, deliveries, now });
+
+    expect(result.confirmed).toEqual(["effect_1"]);
+    expect(result.blocked).toEqual([]);
+    expect(await store.read("goals", goal.id)).toMatchObject({ status: "merged", mergedSha });
+    expect(await store.read("goals", goal.id)).not.toHaveProperty("blockedReason");
+    expect(await store.read("runs", "run_1")).toMatchObject({ status: "merged", currentStep: "done" });
+  });
+
   it("restores pr-open from a confirmed PR even when the goal write was lost", async () => {
     const store = new StateStore(await mkdtemp(join(tmpdir(), "recovery-")));
     await store.write("goals", "goal_1", workspaceGoal({ status: "reviewing" }));
@@ -473,6 +588,56 @@ describe("recovery", () => {
     await recoverState({ store, deliveries: staticDeliveries({}, {}), now: () => "2026-12-01T01:00:00.000Z" });
     expect(await store.read<WorkflowRun>("runs", "run_1"))
       .toMatchObject({ status: "canceled", stopReason: "Goal canceled", finishedAt: "2026-12-01T01:00:00.000Z" });
+  });
+
+  it("keeps a concurrent run update when startup settles a stopped Goal", async () => {
+    const store = new StateStore(await mkdtemp(join(tmpdir(), "recovery-")));
+    await store.write("goals", "goal_1", workspaceGoal({ status: "canceled" }));
+    const currentRun = run({ status: "running" });
+    await store.write("runs", currentRun.id, currentRun);
+    const swap = store.compareAndSwap.bind(store);
+    vi.spyOn(store, "compareAndSwap").mockImplementationOnce(async (collection, id, matches, next) => {
+      expect(collection).toBe("runs");
+      await store.write(collection, id, { ...currentRun, agentIds: ["new_agent"] });
+      return swap(collection, id, matches, next);
+    });
+
+    await recoverState({ store, deliveries: staticDeliveries({}, {}), now: () => "2026-12-01T01:00:00.000Z" });
+
+    expect(await store.read("runs", currentRun.id)).toMatchObject({
+      status: "canceled", stopReason: "Goal canceled", agentIds: ["new_agent"], finishedAt: "2026-12-01T01:00:00.000Z",
+    });
+  });
+
+  it("retries stopped run settlement on the scheduler after repeated startup conflicts", async () => {
+    const store = new StateStore(await mkdtemp(join(tmpdir(), "recovery-")));
+    const goal = workspaceGoal({ status: "canceled" });
+    const now = () => "2026-12-01T01:00:00.000Z";
+    const currentRun = run({ status: "running" });
+    await store.write("goals", goal.id, goal);
+    await store.write("runs", currentRun.id, currentRun);
+    const swap = store.compareAndSwap.bind(store);
+    let conflicts = 0;
+    const mockedSwap = vi.spyOn(store, "compareAndSwap").mockImplementation(async (collection, id, matches, next) => {
+      if (collection === "runs") {
+        conflicts++;
+        await store.write(collection, id, { ...currentRun, agentIds: [`agent_${conflicts}`] });
+      }
+      return swap(collection, id, matches, next);
+    });
+
+    const recovery = await recoverState({ store, deliveries: staticDeliveries({}, {}), now });
+    mockedSwap.mockRestore();
+    expect(recovery.pendingStoppedRunSettlements).toEqual([goal.id]);
+    const execute = vi.fn();
+    const scheduler = new Scheduler({ store, services: { run: execute }, now, pendingStoppedRunSettlements: recovery.pendingStoppedRunSettlements });
+    await scheduler.tick();
+    await scheduler.stop();
+
+    expect(await store.read("runs", currentRun.id)).toMatchObject({
+      status: "canceled", finishedAt: now(), agentIds: [`agent_${conflicts}`],
+    });
+    expect(execute).not.toHaveBeenCalled();
   });
 
   it("never lets a settled Goal hold its Project with an hour-long lease", async () => {

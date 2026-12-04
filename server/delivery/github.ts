@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { EvidenceRecord, GoalRecord, WorkflowRun } from "../../shared/model";
 import type { ProjectConfig } from "../../shared/project";
 import { DomainError } from "../errors";
@@ -11,6 +12,7 @@ export const GH_EXECUTABLE = "gh";
 
 /** Message of the error raised when a delivery has nothing to deliver. */
 export const NO_CHANGES = "No changes to commit";
+type GitRemoteTarget = { name: string; config: string[] };
 
 /**
  * Runs an argv and turns a missing executable into an explicit domain error. Without this the
@@ -125,21 +127,56 @@ export class GitDelivery {
    * The reviewed SHA is pushed, never whatever the worktree points at, and a worktree that
    * moved after the review is refused before anything is sent to the remote.
    */
-  async push(input: { goal: GoalRecord; run: WorkflowRun; branch: string; sha?: string }): Promise<{ headSha: string }> {
+  async push(input: { goal: GoalRecord; run: WorkflowRun; branch: string; sha?: string; createOnly?: boolean; remoteUrl?: string; beforePush?: () => Promise<void> }): Promise<{ headSha: string }> {
     const cwd = input.run.worktreePath ?? this.options.cwd;
     const expected = input.sha ?? input.run.headSha;
     if (!expected) throw new DomainError("EFFECT_UNKNOWN", "No reviewed commit to push");
     const head = await this.headSha(cwd);
     if (head !== expected) throw new DomainError("HEAD_CHANGED", "Worktree HEAD moved after the review");
-    await this.git(["push", "--set-upstream", this.remote, `${expected}:refs/heads/${input.branch}`], cwd);
-    const remoteSha = await this.remoteHead(input.branch, cwd);
+    const target = await this.remoteTarget(cwd, input.remoteUrl);
+    const ref = `refs/heads/${input.branch}`;
+    if (!input.createOnly || await this.readRemoteHead(input.branch, target, cwd) !== expected) {
+      const lease = input.createOnly ? [`--force-with-lease=${ref}:`] : [];
+      await input.beforePush?.();
+      const upstream = input.remoteUrl ? [] : ["--set-upstream"];
+      await this.git([...target.config, "push", ...upstream, ...lease, target.name, `${expected}:${ref}`], cwd);
+    }
+    const remoteSha = await this.readRemoteHead(input.branch, target, cwd);
+    if (!remoteSha) throw new DomainError("EFFECT_UNKNOWN", `Remote branch not found: ${input.branch}`);
     if (remoteSha !== expected) throw new DomainError("HEAD_CHANGED", "Remote branch does not carry the reviewed commit");
     return { headSha: remoteSha };
   }
 
-  async remoteHead(branch: string, cwd?: string): Promise<string> {
-    const sha = (await this.git(["ls-remote", this.remote, `refs/heads/${branch}`], cwd)).split(/\s+/)[0];
-    if (!/^[a-f0-9]{40}$/i.test(sha ?? "")) throw new DomainError("EFFECT_UNKNOWN", `Remote branch not found: ${branch}`);
+  async remoteHead(branch: string, cwd?: string, remoteUrl?: string): Promise<string> {
+    const sha = await this.readRemoteHead(branch, await this.remoteTarget(cwd, remoteUrl), cwd);
+    if (!sha) throw new DomainError("EFFECT_UNKNOWN", `Remote branch not found: ${branch}`);
+    return sha;
+  }
+
+  private async remoteTarget(cwd?: string, remoteUrl?: string): Promise<GitRemoteTarget> {
+    if (!remoteUrl) return { name: this.remote, config: [] };
+    const effectiveUrl = await this.git(["ls-remote", "--get-url", remoteUrl], cwd);
+    if (effectiveUrl !== remoteUrl) {
+      throw new DomainError("EFFECT_UNKNOWN", "Git URL rewriting changed the pinned delivery remote");
+    }
+    const name = `goal-agent-delivery-${randomUUID()}`;
+    const alias = `goal-agent-delivery:${name}`;
+    const config = [
+      "-c", `remote.${name}.url=${alias}`,
+      "-c", `remote.${name}.pushurl=${alias}`,
+      "-c", `url.${remoteUrl}.insteadOf=${alias}`,
+    ];
+    return { name, config };
+  }
+
+  private async readRemoteHead(branch: string, target: GitRemoteTarget, cwd?: string): Promise<string | null> {
+    const ref = `refs/heads/${branch}`;
+    const output = await this.git([...target.config, "ls-remote", target.name, ref], cwd);
+    if (!output) return null;
+    const [sha, observedRef] = output.split(/\s+/);
+    if (!/^[a-f0-9]{40}$/i.test(sha) || observedRef !== ref || output.includes("\n")) {
+      throw new DomainError("EFFECT_UNKNOWN", `Could not verify the remote ref ${ref}`);
+    }
     return sha;
   }
 }
@@ -162,13 +199,20 @@ export function pathMatches(path: string, rule: string): boolean {
   return path === rule || path.startsWith(`${rule}/`);
 }
 
-export type CreatePrInput = { workspace: ProjectConfig; goal: GoalRecord; run: WorkflowRun; evidence: EvidenceRecord[]; branch: string; headSha: string };
-export type MergeInput = { workspace: ProjectConfig; prNumber: number; reviewedSha: string; remoteHeadSha: string; mergeMethod?: ProjectConfig["mergeMethod"] };
+export type CreatePrInput = { workspace: ProjectConfig; goal: GoalRecord; run: WorkflowRun; evidence: EvidenceRecord[]; branch: string; headSha: string; beforeWrite?: () => Promise<void> };
+export type MergeInput = { workspace: ProjectConfig; prNumber: number; reviewedSha: string; remoteHeadSha: string; mergeMethod?: ProjectConfig["mergeMethod"]; beforeWrite?: () => Promise<void> };
 
 /** What the CI checks of a pull request currently mean for the delivery. */
 export type CheckOutcome = "passed" | "pending" | "failed";
 export type ChecksResult = { outcome: CheckOutcome; passed: boolean; checks: Array<{ name: string; status: string }> };
 export type PullRequestSummary = { number: number; url?: string; state: string; headSha?: string };
+export type PullRequestTarget = { branch?: string; base?: string };
+export type CheckInput = { workspace: ProjectConfig; prNumber: number; headSha: string; branch?: string };
+
+export function formatPullRequestBody({ goal, evidence }: CreatePrInput): string {
+  const rows = evidence.map((item) => `| ${item.label} | ${item.status} | ${item.observedSha ?? "—"} | ${item.reason ?? item.summary} |`).join("\n");
+  return `## Goal ${goal.id}\nSpec: ${goal.specHash}\nRevision: ${goal.specRevision}\nRisk: ${goal.riskLevel}\n\n## Acceptance evidence\n| Check | Status | HEAD | Details |\n|---|---|---|---|\n${rows}\n\nRequired checks not run are explicitly listed and block automatic merge.`;
+}
 
 const PASSING_CHECK_STATES = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
 const FAILING_CHECK_STATES = new Set(["FAILURE", "FAILED", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"]);
@@ -178,7 +222,7 @@ const FAILING_CHECK_STATES = new Set(["FAILURE", "FAILED", "ERROR", "TIMED_OUT",
  */
 export class GitHubDelivery {
   private slugs = new Map<string, string | null>();
-  constructor(private options: { command?: CommandRunner; git?: CommandRunner; cwd?: string; repoPath?: string; remote?: string; baseBranch?: string } = {}) {}
+  constructor(private options: { command?: CommandRunner; git?: CommandRunner; cwd?: string; repoPath?: string; repoSlug?: string; remote?: string; baseBranch?: string } = {}) {}
   private runner(): CommandRunner { return this.options.command ?? runCommand; }
   private gitRunner(): CommandRunner { return this.options.git ?? runCommand; }
   private get remote(): string { return this.options.remote ?? "origin"; }
@@ -192,6 +236,7 @@ export class GitHubDelivery {
    * local path and never from another remote `gh` may prefer on its own.
  */
   private async repoArgs(repoPath?: string): Promise<string[]> {
+    if (this.options.repoSlug) return ["--repo", this.options.repoSlug];
     const path = repoPath ?? this.options.repoPath ?? this.options.cwd;
     if (!path) return [];
     return ["--repo", await this.repoSlug(path)];
@@ -211,8 +256,7 @@ export class GitHubDelivery {
   }
 
   async createPr(input: CreatePrInput): Promise<{ number: number; url: string; headSha: string }> {
-    const evidence = input.evidence.map((item) => `| ${item.label} | ${item.status} | ${item.observedSha ?? "—"} | ${item.reason ?? item.summary} |`).join("\n");
-    const body = `## Goal ${input.goal.id}\nSpec: ${input.goal.specHash}\nRevision: ${input.goal.specRevision}\nRisk: ${input.goal.riskLevel}\n\n## Acceptance evidence\n| Check | Status | HEAD | Details |\n|---|---|---|---|\n${evidence}\n\nRequired checks not run are explicitly listed and block automatic merge.`;
+    const body = formatPullRequestBody(input);
     const repo = await this.repoArgs(input.workspace.repoPath);
     // A pull request for this branch may already exist — the process may have died between
     // opening it and recording it. The existing one is reused when it carries the reviewed
@@ -221,6 +265,7 @@ export class GitHubDelivery {
     const match = existing.find((candidate) => candidate.headSha === input.headSha);
     if (existing.length && !match) throw new DomainError("HEAD_CHANGED", `An existing pull request carries another commit than the reviewed ${input.headSha}`);
     if (match) return { number: match.number, url: match.url ?? "", headSha: input.headSha };
+    await input.beforeWrite?.();
     const result = await this.gh(["pr", "create", ...repo, "--base", input.workspace.baseBranch, "--head", input.branch, "--title", input.goal.spec?.title ?? input.goal.id, "--body", body], input.workspace.repoPath);
     if (result.exitCode !== 0) throw new DomainError("EFFECT_UNKNOWN", result.stderr || "gh pr create failed");
     const url = result.stdout.trim().split("\n").at(-1) ?? "";
@@ -254,7 +299,7 @@ export class GitHubDelivery {
    * later on the same pull request; only a check that actually failed is reported as
    * `failed`. A `gh` that cannot answer is `pending` as well — never a failure.
    */
-  async waitForChecks(input: { workspace: ProjectConfig; prNumber: number; headSha: string }): Promise<ChecksResult> {
+  async waitForChecks(input: CheckInput): Promise<ChecksResult> {
     const repo = await this.repoArgs(input.workspace.repoPath);
     const result = await this.gh(["pr", "checks", String(input.prNumber), ...repo, "--json", "name,state"], input.workspace.repoPath);
     const parsed = parseCheckStates(result.stdout);
@@ -284,6 +329,7 @@ export class GitHubDelivery {
   async merge(input: MergeInput): Promise<{ mergedSha: string; mergedAt: string }> {
     if (input.reviewedSha !== input.remoteHeadSha) throw new DomainError("HEAD_CHANGED", "Reviewed head changed; re-verify and re-review required");
     const repo = await this.repoArgs(input.workspace.repoPath);
+    await input.beforeWrite?.();
     const result = await this.gh(["pr", "merge", String(input.prNumber), ...repo, "--match-head-commit", input.reviewedSha, `--${input.mergeMethod ?? input.workspace.mergeMethod}`], input.workspace.repoPath);
     if (result.exitCode !== 0) throw new DomainError("EFFECT_UNKNOWN", result.stderr || "gh pr merge failed");
     const confirmation = await this.gh(["pr", "view", String(input.prNumber), ...repo, "--json", "state,mergeCommit,mergedAt"], input.workspace.repoPath);

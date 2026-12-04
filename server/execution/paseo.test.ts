@@ -644,6 +644,44 @@ describe("PaseoExecutor", () => {
     expect(paseo.workspace.agents.create).toHaveBeenCalledOnce();
     expect(paseo.workspaces.create).not.toHaveBeenCalled();
   });
+  it("clears the automatic launch intent when the worktree becomes dirty before Agent creation", async () => {
+    const paseo = fakePaseo();
+    const source = {
+      ...makeRun(), id: "original", specHash: "confirmed", headSha: "a".repeat(40),
+      ownerWorkspaceId: workspaceA.scope, workspaceId: paseo.workspace.id, worktreePath: paseo.workspace.directory,
+      agentIds: ["original_agent"],
+    };
+    const target: WorkflowRun = { ...source, id: "repair", retryOfRunId: source.id, automaticRepair: true, agentIds: [] };
+    const goal: GoalRecord = {
+      ...goalA, specHash: source.specHash, workspaceId: workspaceA.scope,
+      recoveryRequest: {
+        id: "automatic", action: "retry-implementation", sourceRunId: source.id, targetRunId: target.id,
+        automaticRepair: true, requestedAt: "2026-12-01T00:00:00.000Z",
+      },
+    };
+    paseo.agents.ref.mockReturnValue({ id: source.agentIds[0], refresh: async () => ({ agent: { status: "idle" } }) });
+    paseo.workspaces.list.mockResolvedValue({ entries: [{
+      id: source.workspaceId, workspaceDirectory: source.worktreePath,
+      metadata: { goalId: goal.id, runId: source.id, ownerWorkspaceId: workspaceA.scope, specHash: goal.specHash },
+    }] } as never);
+    let dirty = false;
+    const checkpoint = {
+      record: vi.fn(async (_run: WorkflowRun, update: ExecutionCheckpointUpdate) => {
+        if (update.pendingAgentLaunch === "implementation") dirty = true;
+      }),
+      get: vi.fn(async () => null),
+    };
+    const executor = new PaseoExecutor({
+      paseo: paseo as never, checkpoint,
+      command: async (argv, options) => argv[1] === "diff" && dirty
+        ? { exitCode: 1, stdout: "", stderr: "", timedOut: false, durationMs: 1 }
+        : command(argv, options),
+    });
+    await expect(executor.retryImplementation(workspaceA, goal, source, target, "reproduce the failure"))
+      .rejects.toMatchObject({ code: "HEAD_CHANGED" });
+    expect(paseo.workspace.agents.create).not.toHaveBeenCalled();
+    expect(checkpoint.record.mock.lastCall?.[1]).toMatchObject({ pendingAgentLaunch: null });
+  });
   it("rejects a retry lineage that skips its declared parent", async () => {
     const paseo = fakePaseo();
     const goal = { ...goalA, specHash: "spec_current" } as GoalRecord;

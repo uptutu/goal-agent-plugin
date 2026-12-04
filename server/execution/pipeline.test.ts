@@ -7,11 +7,13 @@ import { ProjectConfigSchema, type ProjectConfig, projectScope } from "../../sha
 import { evaluateMerge } from "../security/policy";
 import { StateStore } from "../state/store";
 import { GitHubDelivery } from "../delivery";
-import { reconcileGoalEffects } from "../recovery";
+import { reconcileGoalEffects, recoverState } from "../recovery";
 import { WorkflowPipeline } from "./pipeline";
 import { DomainError } from "../errors";
 import { GoalRecoveryService } from "../goals/recovery";
 import { EXECUTION_CHECKPOINT_COLLECTION } from "./checkpoint";
+import { Scheduler } from "../scheduler";
+import { workspaceStateKey } from "../workspaces/key";
 
 const SCOPE_A = projectScope("proj_a");
 const HEAD = "a".repeat(40);
@@ -64,12 +66,22 @@ function fixtures() {
     push: vi.fn().mockResolvedValue({ headSha: HEAD }),
     remoteHead: vi.fn().mockResolvedValue(HEAD),
   };
-  const github = { createPr: vi.fn().mockResolvedValue({ number: 1, url: "https://example.test/pull/1", headSha: HEAD }), waitForChecks: vi.fn().mockResolvedValue({ outcome: "passed", passed: true, checks: [] }), merge: vi.fn().mockResolvedValue({ mergedSha: "b".repeat(40), mergedAt: now() }) };
+  const github = {
+    preflight: vi.fn().mockResolvedValue(undefined),
+    bindRepository: vi.fn(async (expected?: string, _cwd?: string) => expected),
+    gitRemote: vi.fn().mockResolvedValue(undefined),
+    createPr: vi.fn().mockResolvedValue({ number: 1, url: "https://example.test/pull/1", headSha: HEAD }),
+    findPr: vi.fn().mockResolvedValue([]),
+    inspectPr: vi.fn().mockResolvedValue({ exists: true, state: "OPEN", headSha: HEAD }),
+    waitForChecks: vi.fn().mockResolvedValue({ outcome: "passed", passed: true, checks: [] }),
+    canAutomaticallyMerge: vi.fn().mockResolvedValue(true),
+    merge: vi.fn().mockResolvedValue({ mergedSha: BASE, mergedAt: now() }),
+  };
   return { evidence, executor, verifier, git, github };
 }
 
-function pipeline(f: ReturnType<typeof fixtures>, reviewer?: () => Promise<string>) {
-  return new WorkflowPipeline({ store, executor: f.executor as never, verifier: f.verifier as never, git: f.git as never, github: f.github as never, now, reviewer });
+function pipeline(f: ReturnType<typeof fixtures>, reviewer?: () => Promise<string>, requireActiveProject?: (scope: string) => Promise<ProjectConfig>) {
+  return new WorkflowPipeline({ store, executor: f.executor as never, verifier: f.verifier as never, git: f.git as never, github: f.github as never, now, reviewer, requireActiveProject });
 }
 
 describe("WorkflowPipeline workspace binding", () => {
@@ -631,8 +643,279 @@ describe("WorkflowPipeline gates", () => {
     const goal = await seed();
     await pipeline(f, async () => "PASS").run(workspaceA, goal);
     expect(f.git.push).toHaveBeenCalledWith(expect.objectContaining({ sha: HEAD }));
+    expect(f.git.push.mock.calls[0][0]).not.toHaveProperty("createOnly");
+    expect(f.github.preflight).toHaveBeenCalledWith(workspaceA, "/tmp/worktree");
+    expect(f.github.preflight.mock.invocationCallOrder[0]).toBeLessThan(f.git.push.mock.invocationCallOrder[0]);
     const pending = writes.mock.calls.find(([collection, id, value]) => collection === "effects" && id === "goal_1-push" && (value as Effect).status === "pending");
     expect(pending?.[2]).toMatchObject({ branch: "goal/goal_1", sha: HEAD });
+  });
+
+  it("records no push intent when first-push preflight fails", async () => {
+    const f = fixtures();
+    const goal = await seed();
+    f.github.preflight.mockRejectedValue(new DomainError("EFFECT_UNKNOWN", "PR routing unavailable"));
+
+    await expect(pipeline(f, async () => "PASS").run(workspaceA, goal)).rejects.toThrow("PR routing unavailable");
+
+    expect(f.git.push).not.toHaveBeenCalled();
+    expect(await store.list("effects")).toEqual([]);
+  });
+
+  it("blocks the normal push when the project pauses during preflight", async () => {
+    const f = fixtures();
+    const goal = await seed();
+    let current = workspaceA;
+    f.github.preflight.mockImplementationOnce(async () => { current = { ...workspaceA, paused: true }; });
+    const requireActiveProject = vi.fn(async () => current);
+
+    await expect(pipeline(f, async () => "PASS", requireActiveProject).run(workspaceA, goal))
+      .rejects.toMatchObject({ code: "INVALID_TRANSITION" });
+
+    expect(requireActiveProject).toHaveBeenCalledWith(SCOPE_A);
+    expect(f.git.push).not.toHaveBeenCalled();
+  });
+});
+
+describe("Automatic Goal repair", () => {
+  const criterion = AcceptanceCriterionSchema.parse({
+    id: "tests", description: "Unit tests", kind: "objective_gate", command: ["npm", "test"],
+  });
+
+  async function exercise(failureOutput: string, repairPasses: boolean, workspace = workspaceOpen) {
+    const f = fixtures();
+    const seedGoal = await seed();
+    const goal = GoalRecordSchema.parse({
+      ...seedGoal, specHash: "confirmed",
+      spec: GoalSpecSchema.parse({
+        title: "Fix export", problem: "Export fails", desiredOutcome: "Export succeeds",
+        nonGoals: [], users: [], constraints: [], acceptanceCriteria: [criterion],
+        allowedPaths: ["src/**"], forbiddenPaths: [], requiredEvidence: [], manualApprovalTriggers: [],
+      }),
+    });
+    await store.write("goals", goal.id, goal);
+    await store.write("project-configs", workspaceStateKey(workspace.scope), workspace);
+    f.executor.startRun.mockImplementationOnce(async (_workspace, _goal, run: WorkflowRun) => {
+      Object.assign(run, { workspaceId: "execution", worktreePath: "/tmp/worktree", baseSha: BASE, baseBranch: "main" });
+      return { status: "idle", workspaceId: "execution", agentId: "original", lastMessage: "Original change" };
+    });
+    f.verifier.verify.mockImplementation(async ({ run }: { run: WorkflowRun }) => {
+      const passed = run.automaticRepair && repairPasses;
+      return [{
+        ...f.evidence[0], id: `${run.id}-tests`, runId: run.id, observedSha: run.headSha,
+        kind: "command", command: criterion.command, criterionId: criterion.id, label: criterion.description,
+        status: passed ? "passed" : "failed", exitCode: passed ? 0 : 1, summary: passed ? "Tests passed" : failureOutput,
+        reason: passed ? undefined : "Command exited with 1, expected 0",
+      }];
+    });
+    f.executor.retryImplementation.mockResolvedValue({
+      status: "idle", workspaceId: "execution", agentId: "repair", lastMessage: "Reproduced the failure and fixed the export path",
+    });
+    const reviewer = vi.fn(async () => "PASS");
+    const workflow = pipeline(f, reviewer);
+    const run = async (_scope: string, dispatched: GoalRecord) => {
+      if (dispatched.recoveryRequest) await workflow.recoverRequested(workspace, dispatched);
+      else await workflow.run(workspace, dispatched);
+    };
+    const scheduler = new Scheduler({ store, now, services: { run } });
+    await scheduler.tick();
+    await scheduler.stop();
+    const [original] = await store.list<WorkflowRun>("runs");
+    expect(original).toMatchObject({
+      status: "failed",
+      failureDiagnosis: { evidenceIds: [`${original.id}-tests`] },
+    });
+    expect(f.git.push).not.toHaveBeenCalled();
+    return { f, goal, original, reviewer, run };
+  }
+
+  it.each([true, false])("dispatches one durable retry and re-verifies it (repair passes: %s)", async repairPasses => {
+    const { f, goal, original, reviewer, run } = await exercise("AssertionError: wrong export path", repairPasses);
+    expect(original.failureDiagnosis).toMatchObject({ nextAction: "retry-implementation", repairCandidate: true });
+
+    const restarted = new Scheduler({ store, now, services: { run } });
+    for (let tick = 0; tick < 4; tick++) {
+      await restarted.tick();
+      await restarted.stop();
+    }
+
+    expect(f.executor.retryImplementation).toHaveBeenCalledTimes(1);
+    expect(f.executor.retryImplementation.mock.calls[0][4]).toContain("AssertionError: wrong export path");
+    expect(f.verifier.verify).toHaveBeenCalledTimes(2);
+    const repaired = (await store.list<WorkflowRun>("runs")).find(run => run.retryOfRunId === original.id);
+    expect(repaired).toMatchObject({
+      automaticRepair: true, worktreePath: original.worktreePath, repairSummary: expect.stringContaining("Reproduced"),
+    });
+    expect(await store.read<GoalRecord>("goals", goal.id)).toMatchObject({ status: repairPasses ? "merged" : "failed" });
+    expect(reviewer).toHaveBeenCalledTimes(repairPasses ? 1 : 0);
+    expect(f.git.push).toHaveBeenCalledTimes(repairPasses ? 1 : 0);
+  });
+
+  it.each([
+    ["Error: ENOSPC while running tests\nAssertionError: output truncated", workspaceOpen],
+    ["FAIL src/export.test.ts\nError: Missing required environment variable DATABASE_URL", workspaceOpen],
+    ["AssertionError: wrong export path", workspaceA],
+  ])("leaves the attempt failed when the failure or project mode requires manual recovery", async (output, workspace) => {
+    const { f, goal, original, run } = await exercise(output, true, workspace);
+    expect(original.failureDiagnosis).toMatchObject({ nextAction: "retry-verification" });
+    const scheduler = new Scheduler({ store, now, services: { run } });
+    await scheduler.tick();
+    await scheduler.stop();
+    expect(await store.read<GoalRecord>("goals", goal.id)).toMatchObject({ status: "failed" });
+    expect(f.executor.retryImplementation).not.toHaveBeenCalled();
+  });
+
+  it("never queues repair if a push effect appeared before recovery", async () => {
+    const { f, goal, original, run } = await exercise("AssertionError: wrong export path", true);
+    await store.write("effects", `${goal.id}-push`, { kind: "push", goalId: goal.id, runId: original.id, status: "unknown" });
+    const scheduler = new Scheduler({ store, now, services: { run } });
+    await scheduler.tick();
+    await scheduler.stop();
+    expect(await store.read<GoalRecord>("goals", goal.id)).toMatchObject({ status: "failed" });
+    expect(f.executor.retryImplementation).not.toHaveBeenCalled();
+  });
+
+  it("leaves manual recovery available when the worktree changes after repair is queued", async () => {
+    const { f, goal, run } = await exercise("AssertionError: wrong export path", true);
+    const scheduler = new Scheduler({ store, now, services: { run } });
+    await scheduler.tick();
+    const pending = await store.read<GoalRecord>("goals", goal.id);
+    expect(pending?.recoveryRequest).toMatchObject({ automaticRepair: true });
+
+    f.git.hasTrackedChanges.mockResolvedValue(true);
+    await scheduler.tick();
+    await scheduler.stop();
+    const stopped = await store.read<WorkflowRun>("runs", pending!.recoveryRequest!.targetRunId);
+    expect(stopped).toMatchObject({ status: "failed", automaticRepair: true, finishedAt: now() });
+    expect(f.executor.retryImplementation).not.toHaveBeenCalled();
+    expect(f.git.push).not.toHaveBeenCalled();
+    const recovery = new GoalRecoveryService({ store, now });
+    await expect(recovery.request({
+      goalId: goal.id, workspaceId: workspaceOpen.scope, requestId: "manual_repair",
+      action: "retry-implementation", sourceRunId: stopped!.id,
+    })).resolves.toMatchObject({ status: "approved" });
+  });
+
+  it("releases a queued repair that fails before creating a run without automatically replaying it", async () => {
+    const { f, goal, original, run } = await exercise("AssertionError: wrong export path", true);
+    const scheduler = new Scheduler({ store, now, services: { run } });
+    await scheduler.tick();
+    const effectId = `${goal.id}-push`;
+    await store.write("effects", effectId, { kind: "push", goalId: goal.id, runId: original.id, status: "unknown" });
+    await scheduler.tick();
+    await scheduler.stop();
+    const failed = await store.read<GoalRecord>("goals", goal.id);
+    expect(failed).toMatchObject({ status: "failed", automaticRepairSourceRunId: original.id });
+    expect(failed).not.toHaveProperty("recoveryRequest");
+    expect(await store.list("runs")).toHaveLength(1);
+    expect(await store.read("runs", original.id)).toEqual(original);
+    await store.delete("effects", effectId);
+    await scheduler.tick();
+    await scheduler.stop();
+    expect(f.executor.retryImplementation).not.toHaveBeenCalled();
+    const recovery = new GoalRecoveryService({ store, now });
+    await expect(recovery.request({
+      goalId: goal.id, workspaceId: workspaceOpen.scope, requestId: "manual_repair",
+      action: "retry-implementation", sourceRunId: original.id,
+    })).resolves.toMatchObject({ status: "approved" });
+  });
+
+  async function interruptedRepair(goal: GoalRecord, original: WorkflowRun, step: "launching-implementation" | "prepare") {
+    const requested = await new GoalRecoveryService({ store, now }).requestAutomaticRepair(workspaceOpen.scope, goal.id, original.id);
+    const target = WorkflowRunSchema.parse({
+      ...original, id: requested.recoveryRequest!.targetRunId, attempt: original.attempt + 1, retryOfRunId: original.id,
+      automaticRepair: true, recoveryAction: "retry-implementation", currentStep: step,
+      status: step === "prepare" ? "verifying" : "running", agentIds: [],
+      finishedAt: undefined, stopReason: undefined, failureDiagnosis: undefined, verificationEvidenceIds: undefined,
+    });
+    await store.write("runs", target.id, target);
+    return target;
+  }
+
+  it("reattaches to a checkpointed repair Agent even when its run has no Agent ids", async () => {
+    const { f, goal, original, run } = await exercise("AssertionError: wrong export path", false);
+    const target = await interruptedRepair(goal, original, "launching-implementation");
+    await store.write(EXECUTION_CHECKPOINT_COLLECTION, target.id, {
+      runId: target.id, goalId: goal.id, ownerWorkspaceId: SCOPE_A, executionWorkspaceId: target.workspaceId,
+      worktreePath: target.worktreePath, stage: "implementing", implementationAgentId: "already-created", pendingAgentLaunch: null,
+    });
+    await recoverState({ store, deliveries: async () => { throw new Error("No remote reads expected"); }, now });
+    const scheduler = new Scheduler({ store, now, services: { run } });
+    await scheduler.tick();
+    await scheduler.stop();
+    expect(f.executor.resumeRun).toHaveBeenCalledTimes(1);
+    expect(f.executor.retryImplementation).not.toHaveBeenCalled();
+  });
+
+  it("prepares and re-verifies edits from a repair interrupted before commit preparation", async () => {
+    const { f, goal, original, run } = await exercise("AssertionError: wrong export path", true);
+    const target = await interruptedRepair(goal, original, "prepare");
+    await store.write("runs", target.id, { ...target, agentIds: ["repair"], repairSummary: "Fixed the export path" });
+    f.git.hasTrackedChanges.mockResolvedValueOnce(true).mockResolvedValue(false);
+    f.git.prepareBranch.mockImplementationOnce(async () => {
+      expect(await f.git.hasTrackedChanges("/tmp/worktree")).toBe(true);
+      return { branch: "goal/goal_1", headSha: HEAD, changedPaths: ["src/export.ts"] };
+    });
+    await recoverState({ store, deliveries: async () => { throw new Error("No remote reads expected"); }, now });
+    const scheduler = new Scheduler({ store, now, services: { run } });
+    await scheduler.tick();
+    await scheduler.stop();
+    expect(await store.read<GoalRecord>("goals", goal.id)).toMatchObject({ status: "merged" });
+    expect(f.git.prepareBranch).toHaveBeenCalledTimes(2);
+    expect(f.verifier.verify).toHaveBeenCalledTimes(2);
+    expect(f.executor.retryImplementation).not.toHaveBeenCalled();
+  });
+
+  it("preserves an unresolved push recorded during independent review", async () => {
+    const { f, goal, original, run, reviewer } = await exercise("AssertionError: wrong export path", true);
+    const effectId = `${goal.id}-push`;
+    const effect = { schemaVersion: 1, id: effectId, kind: "push", goalId: goal.id, runId: original.id, status: "unknown", sha: HEAD };
+    reviewer.mockImplementationOnce(async () => {
+      await store.write("effects", effectId, effect);
+      return "PASS";
+    });
+    const scheduler = new Scheduler({ store, now, services: { run } });
+    await scheduler.tick();
+    await scheduler.tick();
+    await scheduler.stop();
+    expect(f.git.push).not.toHaveBeenCalled();
+    expect(await store.read("effects", effectId)).toEqual(effect);
+    const failed = (await store.list<WorkflowRun>("runs")).find(run => run.automaticRepair)!;
+    const recovery = new GoalRecoveryService({ store, now });
+    const input = {
+      goalId: goal.id, workspaceId: workspaceOpen.scope, requestId: "manual_repair",
+      action: "retry-implementation" as const, sourceRunId: failed.id,
+    };
+    await expect(recovery.assertRequestCanBeReconciled(input)).resolves.toBe(true);
+    await expect(recovery.request(input)).rejects.toMatchObject({ code: "EFFECT_UNKNOWN" });
+    await store.write("effects", effectId, { ...effect, status: "failed", reconciliation: { result: "verified-absent" } });
+    await expect(recovery.request(input)).resolves.toMatchObject({ status: "approved" });
+  });
+
+  it("honors a Goal pause during the final project lookup before push", async () => {
+    const { f, goal, original, reviewer } = await exercise("AssertionError: wrong export path", true);
+    await new GoalRecoveryService({ store, now }).requestAutomaticRepair(workspaceOpen.scope, goal.id, original.id);
+    let checkingFinalPush = false;
+    const remoteWrite = vi.fn();
+    const workflow = pipeline(f, reviewer, async () => {
+      if (checkingFinalPush) {
+        const active = (await store.read<GoalRecord>("goals", goal.id))!;
+        await store.write("goals", goal.id, { ...active, status: "paused", pausedAt: now(), revision: active.revision + 1 });
+      }
+      return workspaceOpen;
+    });
+    f.git.push.mockImplementationOnce(async ({ beforePush }: { beforePush: () => Promise<void> }) => {
+      checkingFinalPush = true;
+      await beforePush();
+      remoteWrite();
+      return { headSha: HEAD };
+    });
+    const scheduler = new Scheduler({ store, now, services: { run: async (_scope, dispatched) => {
+      await workflow.recoverRequested(workspaceOpen, dispatched);
+    } } });
+    await scheduler.tick();
+    await scheduler.stop();
+    expect(await store.read<GoalRecord>("goals", goal.id)).toMatchObject({ status: "paused" });
+    expect(remoteWrite).not.toHaveBeenCalled();
   });
 });
 
@@ -753,6 +1036,139 @@ describe("WorkflowPipeline CI and veto window", () => {
     expect(run).toMatchObject({ status: "failed", currentStep: "checks", stopReason: "Required CI checks failed", finishedAt: now() });
   });
 
+  it("keeps a manual-only PR open after checks on first delivery and resume", async () => {
+    const f = fixtures();
+    const workflow = pipeline(f, async () => "PASS");
+    const goal = await seed();
+    const repository = "gitea.example.test/team/repo";
+    const remoteUrl = "https://gitea.example.test/team/repo.git";
+    f.github.bindRepository.mockResolvedValue(repository);
+    f.github.gitRemote.mockResolvedValue(remoteUrl);
+    f.github.canAutomaticallyMerge.mockResolvedValue(false);
+    f.verifier.verify.mockImplementation(async ({ run }: { run: WorkflowRun }) =>
+      f.evidence.map(item => ({ ...item, runId: run.id })));
+
+    await expect(workflow.run(workspaceOpen, goal)).resolves.toMatchObject({ status: "awaiting-human" });
+    await expect(workflow.resumePr(workspaceOpen, goal)).resolves.toMatchObject({ status: "awaiting-human" });
+
+    expect(f.github.waitForChecks).toHaveBeenCalledTimes(2);
+    expect(f.github.waitForChecks).toHaveBeenLastCalledWith({
+      workspace: workspaceOpen, branch: "goal/goal_1", prNumber: 1, headSha: HEAD,
+    });
+    expect(f.github.gitRemote).toHaveBeenLastCalledWith(repository, "/tmp/worktree");
+    expect(f.git.push).toHaveBeenCalledWith(expect.objectContaining({ remoteUrl }));
+    expect(f.git.remoteHead.mock.calls).toEqual(Array.from({ length: 3 }, () => ["goal/goal_1", "/tmp/worktree", remoteUrl]));
+    expect(f.github.merge).not.toHaveBeenCalled();
+    expect(await store.read("effects", "goal_1-merge")).toBeNull();
+    expect(await store.read("goals", goal.id)).toMatchObject({ status: "pr-open" });
+  });
+
+  it.each(["merged", "changed-head", "interrupted", "merged-during-branch-lookup"] as const)(
+    "reconciles a manual PR merge with a deleted goal branch (%s)",
+    async outcome => {
+      const f = fixtures();
+      const workflow = pipeline(f, async () => "PASS");
+      const goal = await seed();
+      const repository = "gitea.example.test/team/repo";
+      f.github.bindRepository.mockResolvedValue(repository);
+      f.github.canAutomaticallyMerge.mockResolvedValue(false);
+      f.verifier.verify.mockImplementation(async ({ run }: { run: WorkflowRun }) =>
+        f.evidence.map(item => ({ ...item, runId: run.id })));
+      const { runId } = await workflow.run(workspaceA, goal);
+      const run = (await store.read<WorkflowRun>("runs", runId))!;
+      const mergedAt = new Date(Date.parse(now()) - 1000).toISOString();
+      await store.write("runs", runId, { ...run, baseBranch: "frozen-base" });
+      f.git.remoteHead.mockClear().mockRejectedValue(new DomainError("EFFECT_UNKNOWN", "Remote branch not found: goal/goal_1"));
+      f.github.inspectPr.mockResolvedValue({
+        exists: true, state: "MERGED", headSha: outcome === "changed-head" ? BASE : HEAD, mergedSha: BASE, mergedAt,
+      });
+      if (outcome === "merged-during-branch-lookup") {
+        f.github.inspectPr.mockResolvedValueOnce({ exists: true, state: "OPEN", headSha: HEAD });
+      }
+
+      if (outcome === "changed-head") {
+        await expect(workflow.resumePr(workspaceA, goal)).rejects.toMatchObject({ code: "HEAD_CHANGED" });
+        expect(await store.read("effects", "goal_1-merge")).toBeNull();
+      } else if (outcome === "interrupted") {
+        const compareAndSwap = store.compareAndSwap.bind(store);
+        vi.spyOn(store, "compareAndSwap").mockImplementation(async (collection, id, predicate, next) => {
+          if (collection === "goals") {
+            expect(next).toMatchObject({ status: "merged" });
+            expect(await store.read("effects", "goal_1-merge")).toMatchObject({ status: "confirmed" });
+            throw new Error("interrupted before the Goal update");
+          }
+          return compareAndSwap(collection, id, predicate, next);
+        });
+        await expect(workflow.resumePr(workspaceA, goal)).rejects.toThrow("interrupted before the Goal update");
+        vi.mocked(store.compareAndSwap).mockRestore();
+        expect(await store.read("goals", goal.id)).toMatchObject({ status: "pr-open" });
+        await recoverState({ store, deliveries: async () => ({ git: f.git as never, github: f.github as never }), now });
+      } else {
+        await expect(workflow.resumePr(workspaceA, goal)).resolves.toMatchObject({ status: "merged", runId });
+      }
+
+      expect(f.github.inspectPr).toHaveBeenCalledWith(1, undefined, { branch: "goal/goal_1", base: "frozen-base" });
+      expect(f.git.remoteHead).toHaveBeenCalledTimes(outcome === "merged-during-branch-lookup" ? 1 : 0);
+      expect(f.github.waitForChecks).not.toHaveBeenCalled();
+      expect(f.github.merge).not.toHaveBeenCalled();
+      if (outcome !== "changed-head") {
+        expect(await store.read("effects", "goal_1-merge")).toMatchObject({ status: "confirmed", sha: BASE, repository, mergedAt });
+        expect(await store.read("goals", goal.id)).toMatchObject({ status: "merged", mergedSha: BASE, mergedAt });
+        expect(await store.read("runs", runId)).toMatchObject({ status: "merged", currentStep: "done", finishedAt: mergedAt });
+      }
+    },
+  );
+
+  it.each(["create", "merge"] as const)("blocks a Project pause at the initial Git provider %s boundary", async action => {
+    const f = fixtures();
+    let current = workspaceOpen;
+    const goal = await seed();
+    f.verifier.verify.mockImplementation(async ({ run }: { run: WorkflowRun }) =>
+      f.evidence.map(item => ({ ...item, runId: run.id })));
+    const provider = action === "create" ? f.github.createPr : f.github.merge;
+    provider.mockImplementation(async ({ beforeWrite }) => {
+      current = { ...workspaceOpen, paused: true };
+      await beforeWrite();
+      throw new Error("The provider must not write");
+    });
+    await expect(pipeline(f, async () => "PASS", async () => current).run(workspaceOpen, goal))
+      .rejects.toThrow("no longer permits delivery writes");
+    expect(await store.read("effects", action === "create" ? "goal_1-pr" : "goal_1-merge")).toMatchObject({ status: "pending" });
+  });
+
+  it("blocks a Project pause at the initial Git push boundary", async () => {
+    const f = fixtures();
+    let current = workspaceA;
+    const goal = await seed();
+    f.git.push.mockImplementation(async ({ beforePush }) => {
+      current = { ...workspaceA, paused: true };
+      await beforePush();
+      throw new Error("Git must not push");
+    });
+    await expect(pipeline(f, async () => "PASS", async () => current).run(workspaceA, goal))
+      .rejects.toThrow("no longer permits delivery writes");
+    expect(await store.read("effects", "goal_1-push")).toMatchObject({ status: "pending" });
+    expect(f.github.createPr).not.toHaveBeenCalled();
+  });
+
+  it("rejects a resumed PR when its stored repository differs from the push", async () => {
+    const f = fixtures();
+    const workflow = pipeline(f, async () => "PASS");
+    const goal = await seed();
+    f.github.bindRepository.mockResolvedValue("gitea.example.test/team/repo");
+    await workflow.run(workspaceA, goal);
+    const effect = (await store.read<Effect>("effects", "goal_1-pr"))!;
+    await store.write("effects", effect.id, { ...effect, repository: "gitea.example.test/team/other" });
+    f.github.gitRemote.mockClear();
+    f.git.remoteHead.mockClear();
+
+    await expect(workflow.resumePr(workspaceA, goal)).rejects.toThrow("bound to different repositories");
+
+    expect(f.github.gitRemote).not.toHaveBeenCalled();
+    expect(f.git.remoteHead).not.toHaveBeenCalled();
+    expect(f.github.waitForChecks).not.toHaveBeenCalled();
+  });
+
   it("restores the full veto window for a record without a deadline", async () => {
     const f = fixtures();
     const run = WorkflowRunSchema.parse({ schemaVersion: 1, id: "run_1", goalId: "goal_1", attempt: 1, status: "pr-open", baseSha: HEAD, headSha: HEAD, worktreePath: "/tmp/worktree", agentIds: [], startedAt: now(), currentStep: "checks" });
@@ -782,6 +1198,310 @@ describe("WorkflowPipeline CI and veto window", () => {
     expect(f.git.changedPaths).not.toHaveBeenCalled();
     expect(evaluateMerge).toHaveBeenCalledWith(expect.objectContaining({ changedPaths: ["src/export.ts"], reviewedSha: HEAD }));
   });
+});
+
+describe("WorkflowPipeline push recovery", () => {
+  const branch = "goal/goal_1";
+  const effectId = "goal_1-push";
+  const branchAbsent = () => new DomainError("EFFECT_UNKNOWN", `Remote branch not found: ${branch}`);
+
+  async function failedPush(requireActiveProject?: (scope: string) => Promise<ProjectConfig>) {
+    const f = fixtures();
+    const acceptance = AcceptanceCriterionSchema.parse({
+      id: "export", description: "Export succeeds", kind: "objective_gate", command: ["npm", "test"], required: true,
+    });
+    const goal = GoalRecordSchema.parse({ ...await seed("approved", [acceptance]), specHash: "reviewed_spec" });
+    await store.write("goals", goal.id, goal);
+    f.verifier.verify.mockImplementation(async ({ run }: { run: WorkflowRun }) => [
+      { ...f.evidence[0], kind: "command", criterionId: acceptance.id, runId: run.id },
+    ]);
+    const reviewer = vi.fn().mockResolvedValue("PASS");
+    const workflow = pipeline(f, reviewer, requireActiveProject);
+    f.git.push.mockRejectedValueOnce(new Error("temporary push failure"));
+    await expect(workflow.run(workspaceA, goal)).rejects.toThrow("temporary push failure");
+    const [source] = await store.list<WorkflowRun>("runs");
+    expect(source).toMatchObject({ currentStep: "push", status: "failed", headSha: HEAD, finishedAt: now() });
+    expect(await store.read("effects", effectId)).toMatchObject({ status: "pending", branch, sha: HEAD });
+    const recovery = new GoalRecoveryService({ store, now });
+    const reconcile = () => reconcileGoalEffects({
+      store, goalId: goal.id, deliveries: async () => ({ git: f.git as never, github: f.github as never }), now,
+    });
+    const request = async (sourceRunId = source.id) => {
+      const input = { workspaceId: SCOPE_A, goalId: goal.id, action: "retry-delivery" as const, requestId: `retry_${sourceRunId}`, sourceRunId };
+      await expect(recovery.assertRequestCanBeReconciled(input)).resolves.toBe(true);
+      f.git.remoteHead.mockRejectedValueOnce(branchAbsent());
+      await expect(reconcile()).resolves.toMatchObject({ verifiedAbsent: [effectId], blocked: [] });
+      return recovery.request(input);
+    };
+    return { f, goal, source, workflow, reviewer, recovery, request, reconcile };
+  }
+
+  it("reconciles the pending push and retries only delivery on the same branch and reviewed SHA", async () => {
+    const { f, source, workflow, reviewer, request } = await failedPush();
+    const requested = await request();
+    f.git.remoteHead.mockImplementationOnce(async () => {
+      expect(await store.read("effects", effectId)).toMatchObject({ status: "pending" });
+      expect(await store.list("effect-history")).toContainEqual(expect.objectContaining({
+        runId: source.id, reconciliation: { result: "verified-absent", at: now(), reason: expect.any(String) },
+      }));
+      throw branchAbsent();
+    });
+    f.github.preflight.mockImplementationOnce(async () => {
+      expect(await store.read("effects", effectId)).toMatchObject({
+        status: "failed", reconciliation: { result: "verified-absent" },
+      });
+    });
+
+    const result = await workflow.recoverRequested(workspaceA, requested);
+
+    expect(result.status).toBe("awaiting-human");
+    expect(f.github.preflight).toHaveBeenCalledTimes(2);
+    expect(f.github.preflight).toHaveBeenLastCalledWith(workspaceA, source.worktreePath);
+    expect(f.git.push).toHaveBeenCalledTimes(2);
+    expect(f.git.push).toHaveBeenLastCalledWith(expect.objectContaining({
+      branch, sha: HEAD, createOnly: true, run: expect.objectContaining({
+        id: result.runId, currentStep: "push", baseSha: source.baseSha, headSha: HEAD,
+        specHash: source.specHash, worktreePath: source.worktreePath, verificationEvidenceIds: source.verificationEvidenceIds,
+      }),
+    }));
+    expect(f.executor.startRun).toHaveBeenCalledOnce();
+    expect(f.executor.resumeRun).not.toHaveBeenCalled();
+    expect(f.executor.retryImplementation).not.toHaveBeenCalled();
+    expect(f.verifier.verify).toHaveBeenCalledOnce();
+    expect(reviewer).toHaveBeenCalledOnce();
+    expect(f.github.createPr).toHaveBeenCalledOnce();
+    expect(f.github.merge).not.toHaveBeenCalled();
+    expect(await store.read("effects", effectId)).toMatchObject({ runId: result.runId, status: "confirmed", branch, sha: HEAD });
+    expect(await store.list("effect-history")).toContainEqual(expect.objectContaining({
+      runId: source.id, status: "failed", reconciliation: { result: "verified-absent", at: now(), reason: expect.any(String) },
+    }));
+  });
+
+  it("leaves a competing remote branch untouched for reconciliation", async () => {
+    const { f, workflow, request, reconcile } = await failedPush();
+    const requested = await request();
+    f.git.remoteHead.mockResolvedValue(BASE);
+
+    await expect(workflow.recoverRequested(workspaceA, requested)).rejects.toThrow(/different commit after reconciliation/i);
+
+    expect(f.git.push).toHaveBeenCalledOnce();
+    expect(f.github.createPr).not.toHaveBeenCalled();
+    expect(await store.read("effects", effectId)).toMatchObject({ status: "pending", branch, sha: HEAD });
+    await expect(reconcile()).resolves.toMatchObject({ confirmed: [], blocked: [{ effectId, kind: "push" }] });
+  });
+
+  it("continues to the PR when the reviewed SHA appeared on the remote without issuing another push", async () => {
+    const { f, workflow, request } = await failedPush();
+    const requested = await request();
+
+    await expect(workflow.recoverRequested(workspaceA, requested)).resolves.toMatchObject({ status: "awaiting-human" });
+
+    expect(f.git.push).toHaveBeenCalledOnce();
+    expect(f.github.createPr).toHaveBeenCalledOnce();
+    expect(await store.read("effects", effectId)).toMatchObject({ status: "confirmed", branch, sha: HEAD });
+  });
+
+  it("uses the pinned repository and explicit remote through push retry and PR creation", async () => {
+    const { f, workflow, request } = await failedPush();
+    const requested = await request();
+    const repository = "gitea.example.test/team/repo";
+    const remoteUrl = "https://gitea.example.test/team/repo.git";
+    const absent = await store.read("effects", effectId);
+    await store.write("effects", effectId, { ...(absent as object), repository });
+    f.github.gitRemote.mockResolvedValue(remoteUrl);
+    f.git.remoteHead.mockRejectedValueOnce(branchAbsent());
+
+    await expect(workflow.recoverRequested(workspaceA, requested)).resolves.toMatchObject({ status: "awaiting-human" });
+
+    expect(f.github.bindRepository).toHaveBeenCalledWith(repository, "/tmp/worktree");
+    expect(f.github.gitRemote).toHaveBeenCalledWith(repository, "/tmp/worktree");
+    expect(f.git.push).toHaveBeenLastCalledWith(expect.objectContaining({ remoteUrl, createOnly: true }));
+    expect(f.git.remoteHead).toHaveBeenLastCalledWith(branch, "/tmp/worktree", remoteUrl);
+    expect(await store.read("effects", effectId)).toMatchObject({ status: "confirmed", repository });
+    expect(await store.read("effects", "goal_1-pr")).toMatchObject({ status: "confirmed", repository });
+  });
+
+  it("checks the live project after reading the recovered PR branch and before creation", async () => {
+    let current = workspaceA;
+    const { f, workflow, request } = await failedPush(async () => current);
+    const requested = await request();
+    f.git.remoteHead.mockRejectedValueOnce(branchAbsent()).mockImplementationOnce(async () => {
+      current = { ...workspaceA, paused: true };
+      return HEAD;
+    });
+
+    await expect(workflow.recoverRequested(workspaceA, requested)).rejects.toThrow("no longer permits delivery writes");
+
+    expect(f.github.createPr).not.toHaveBeenCalled();
+    expect(await store.read("effects", effectId)).toMatchObject({ status: "confirmed" });
+    expect(await store.read("effects", "goal_1-pr")).toMatchObject({ status: "pending" });
+  });
+
+  it.each([
+    { automationMode: "observe" as const }, { repoPath: "/moved" }, { baseBranch: "other" }, { scope: projectScope("other") },
+  ])("blocks a retry when preflight changes the live project to %o", async change => {
+    let current = workspaceA;
+    const { f, request, workflow } = await failedPush(async () => current);
+    const requested = await request();
+    f.github.preflight.mockImplementationOnce(async () => { current = { ...workspaceA, ...change }; });
+    f.git.remoteHead.mockRejectedValueOnce(branchAbsent());
+
+    await expect(workflow.recoverRequested(workspaceA, requested)).rejects.toThrow(/project/i);
+
+    expect(f.git.push).toHaveBeenCalledOnce();
+    expect(f.github.createPr).not.toHaveBeenCalled();
+  });
+
+  it("rechecks tracked cleanliness when the final diff lookup modifies the worktree", async () => {
+    const { f, request, workflow } = await failedPush();
+    const requested = await request();
+    f.git.remoteHead.mockRejectedValueOnce(branchAbsent());
+    f.git.diffPaths.mockResolvedValueOnce(["src/export.ts"]).mockImplementationOnce(async () => {
+      f.git.hasTrackedChanges.mockResolvedValue(true);
+      return ["src/export.ts"];
+    });
+
+    await expect(workflow.recoverRequested(workspaceA, requested)).rejects.toMatchObject({ code: "HEAD_CHANGED" });
+
+    expect(f.git.push).toHaveBeenCalledOnce();
+    expect(f.github.createPr).not.toHaveBeenCalled();
+  });
+
+  it.each(["startup", "same-request", "new-request"] as const)("recovers an interrupted pending PR through %s", async recoveryPath => {
+    const { f, source, workflow, request, reconcile, recovery } = await failedPush();
+    const requested = await request();
+    const intent = requested.recoveryRequest!;
+    const target = {
+      ...source, id: intent.targetRunId, attempt: 2, retryOfRunId: source.id,
+      recoveryAction: "retry-delivery" as const, finishedAt: undefined, stopReason: undefined, status: "pr-open", currentStep: "pr",
+    };
+    await store.write("runs", target.id, target);
+    await store.write("effects", effectId, {
+      schemaVersion: 1, id: effectId, goalId: source.goalId, runId: target.id, kind: "push", status: "confirmed", branch, sha: HEAD,
+    });
+    const prId = `${source.goalId}-pr`;
+    await store.write("effects", prId, {
+      schemaVersion: 1, id: prId, goalId: source.goalId, runId: target.id, kind: "pr", status: "pending", branch, sha: HEAD,
+    });
+    await recoverState({ store, deliveries: async () => ({ git: f.git as never, github: f.github as never }), now });
+    let admitted = requested;
+    if (recoveryPath !== "startup") {
+      await store.write("goals", requested.id, { ...requested, status: "failed" });
+      await store.write("runs", target.id, { ...target, status: "failed", stopReason: "Interrupted while creating the PR" });
+      const input = {
+        workspaceId: SCOPE_A, goalId: requested.id, action: "retry-delivery" as const,
+        requestId: recoveryPath === "same-request" ? intent.id : "retry_after_interrupted_pr",
+        sourceRunId: recoveryPath === "same-request" ? source.id : target.id,
+      };
+      await expect(recovery.assertRequestCanBeReconciled(input)).resolves.toBe(true);
+      await expect(reconcile()).resolves.toMatchObject({ verifiedAbsent: [prId], blocked: [] });
+      admitted = await recovery.request(input);
+      expect(admitted.recoveryRequest?.targetRunId === target.id).toBe(recoveryPath === "same-request");
+    }
+
+    await expect(workflow.recoverRequested(workspaceA, admitted)).resolves.toMatchObject({ status: "awaiting-human" });
+
+    expect(f.git.push).toHaveBeenCalledOnce();
+    expect(f.github.createPr).toHaveBeenCalledOnce();
+    expect(await store.read("effects", prId)).toMatchObject({ status: "confirmed", branch, sha: HEAD });
+    const resumed = await store.read<WorkflowRun>("runs", admitted.recoveryRequest!.targetRunId);
+    expect(resumed).toMatchObject({ status: "pr-open" });
+    expect(resumed).not.toHaveProperty("stopReason");
+  });
+
+  it.each([
+    "VERIFICATION_FAILED", "EFFECT_UNKNOWN",
+  ] as const)("uses the original evidence on a second retry after a failed create-only push (%s)", async code => {
+    const { f, source, workflow, reviewer, request } = await failedPush();
+    const requested = await request();
+    f.git.remoteHead.mockRejectedValueOnce(branchAbsent());
+    f.git.push.mockImplementationOnce(async input => {
+      expect(input.createOnly).toBe(true);
+      throw new DomainError(code, "push outcome requires reconciliation");
+    });
+
+    await expect(workflow.recoverRequested(workspaceA, requested)).rejects.toMatchObject({ code });
+    expect(f.github.createPr).not.toHaveBeenCalled();
+    expect(await store.read("effects", effectId)).toMatchObject({ status: "pending", branch, sha: HEAD });
+
+    const targetId = requested.recoveryRequest!.targetRunId;
+    if (code === "EFFECT_UNKNOWN") {
+      const target = (await store.read<WorkflowRun>("runs", targetId))!;
+      await store.write("runs", target.id, { ...target, finishedAt: undefined });
+    }
+    const next = await request(targetId);
+    f.git.remoteHead.mockRejectedValueOnce(branchAbsent());
+    const result = await workflow.recoverRequested(workspaceA, next);
+
+    expect(result.status).toBe("awaiting-human");
+    expect(await store.read<WorkflowRun>("runs", result.runId)).toMatchObject({ verificationEvidenceIds: source.verificationEvidenceIds });
+    expect(f.verifier.verify).toHaveBeenCalledOnce();
+    expect(reviewer).toHaveBeenCalledOnce();
+    expect(f.github.createPr).toHaveBeenCalledOnce();
+  });
+
+  it("requires fresh RPC reconciliation when an admitted push retry restarts with a pending intent", async () => {
+    const { f, source, workflow, request, recovery, reconcile } = await failedPush();
+    const requested = await request();
+    const intent = requested.recoveryRequest!;
+    const target = {
+      ...source, id: intent.targetRunId, attempt: 2, retryOfRunId: source.id,
+      recoveryAction: "retry-delivery" as const, finishedAt: undefined, status: "pr-open",
+    };
+    await store.write("runs", target.id, target);
+    await store.write("effects", effectId, {
+      schemaVersion: 1, id: effectId, goalId: source.goalId, runId: target.id, kind: "push", status: "pending", branch, sha: HEAD,
+    });
+    f.git.remoteHead.mockRejectedValueOnce(branchAbsent());
+    await recoverState({ store, deliveries: async () => ({ git: f.git as never, github: f.github as never }), now });
+
+    await expect(workflow.recoverRequested(workspaceA, requested)).rejects.toThrow("requires fresh remote reconciliation");
+    expect(f.git.push).toHaveBeenCalledOnce();
+    expect(await store.read("runs", target.id)).toMatchObject({ status: "failed", currentStep: "push" });
+
+    const input = {
+      workspaceId: SCOPE_A, goalId: source.goalId, action: "retry-delivery" as const,
+      requestId: intent.id, sourceRunId: source.id,
+    };
+    await expect(recovery.assertRequestCanBeReconciled(input)).resolves.toBe(true);
+    f.git.remoteHead.mockRejectedValueOnce(branchAbsent());
+    await expect(reconcile()).resolves.toMatchObject({ verifiedAbsent: [effectId], blocked: [] });
+    const admitted = await recovery.request(input);
+    f.git.remoteHead.mockRejectedValueOnce(branchAbsent());
+    await expect(workflow.recoverRequested(workspaceA, admitted)).resolves.toMatchObject({ status: "awaiting-human", runId: target.id });
+    expect(f.git.push).toHaveBeenCalledTimes(2);
+    expect(f.git.push).toHaveBeenLastCalledWith(expect.objectContaining({ branch, sha: HEAD, createOnly: true }));
+  });
+
+  it.each(["preflight", "dirty", "spec", "base", "evidence", "effect"] as const)(
+    "blocks the push retry when %s no longer permits delivery",
+    async changed => {
+      const { f, source, workflow, request } = await failedPush();
+      const requested = await request();
+      f.github.preflight.mockImplementationOnce(async () => {
+        if (changed === "preflight") throw new Error("PR routing unavailable");
+        if (changed === "dirty") f.git.hasTrackedChanges.mockResolvedValue(true);
+        if (changed === "spec") {
+          const current = (await store.read<GoalRecord>("goals", requested.id))!;
+          await store.write("goals", current.id, { ...current, specHash: "changed" });
+        }
+        if (changed === "base") await store.write("runs", source.id, { ...source, baseSha: BASE });
+        if (changed === "evidence") await store.delete("evidence", source.verificationEvidenceIds![1]);
+        if (changed === "effect") {
+          const current = await store.read<Effect>("effects", effectId);
+          await store.write("effects", effectId, { ...current, status: "unknown" });
+        }
+      });
+      f.git.remoteHead.mockRejectedValueOnce(branchAbsent());
+
+      await expect(workflow.recoverRequested(workspaceA, requested)).rejects.toThrow();
+
+      expect(f.git.push).toHaveBeenCalledOnce();
+      expect(f.github.createPr).not.toHaveBeenCalled();
+      const status = changed === "preflight" ? "failed" : changed === "effect" ? "unknown" : "pending";
+      expect(await store.read("effects", effectId)).toMatchObject({ status });
+    },
+  );
 });
 
 describe("WorkflowPipeline pull request delivery", () => {

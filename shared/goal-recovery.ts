@@ -111,7 +111,7 @@ export function canRetryGoal(goal: GoalRecoveryFacts, action: GoalRecoveryAction
     return { ok: false, reason: "A recorded worktree and commit SHA are required to retry verification." };
   }
   if (action === "retry-delivery" && run?.recoveryDeliveryAvailable !== true) {
-    return { ok: false, reason: "A confirmed push and complete review evidence are required to retry delivery." };
+    return { ok: false, reason: "Delivery retry requires a recorded push attempt and complete review evidence for the same commit." };
   }
   return { ok: true };
 }

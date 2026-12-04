@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { GoalRecordSchema, type GoalRecord, type WorkflowRun } from "../shared/model";
+import { GoalRecordSchema, type Effect, type GoalRecord, type WorkflowRun } from "../shared/model";
+import type { ProjectConfig } from "../shared/project";
+import { diagnoseRunFailure } from "./execution/failure";
 import { transitionGoal } from "./goals/lifecycle";
+import { GoalRecoveryService } from "./goals/recovery";
+import { settleConfirmedMergeReceipt, settleStoppedRun } from "./recovery";
 import { StateStore } from "./state/store";
 
 export type SchedulerServices = {
@@ -48,10 +52,11 @@ export type SchedulerOptions = {
   runLeaseMs?: number;
   /** Delay before a settled Goal is dispatched again. Defaults to the tick interval. */
   retryMs?: number;
+  pendingStoppedRunSettlements?: readonly string[];
 };
 
 /** A bound Project scope and its pause state, read from the persisted configuration. */
-type ProjectEntry = { scope: string; paused?: boolean };
+type ProjectEntry = Pick<ProjectConfig, "scope" | "paused" | "automationMode" | "conflictReason">;
 /**
  * Goals the scheduler may dispatch.
  *
@@ -90,11 +95,13 @@ export class Scheduler {
   private tickMs: number;
   private runLeaseMs: number;
   private retryMs: number;
+  private pendingStoppedRunSettlements: Set<string>;
 
-  constructor({ store, services, isWorkspaceAvailable, isWorkspaceExecutable, now = () => new Date().toISOString(), tickMs = 30_000, runLeaseMs = 3_600_000, retryMs }: SchedulerOptions) {
+  constructor({ store, services, isWorkspaceAvailable, isWorkspaceExecutable, now = () => new Date().toISOString(), tickMs = 30_000, runLeaseMs = 3_600_000, retryMs, pendingStoppedRunSettlements }: SchedulerOptions) {
     this.store = store; this.services = services; this.isWorkspaceAvailable = isWorkspaceAvailable;
     this.isWorkspaceExecutable = isWorkspaceExecutable; this.now = now; this.tickMs = tickMs;
     this.runLeaseMs = runLeaseMs; this.retryMs = retryMs ?? tickMs;
+    this.pendingStoppedRunSettlements = new Set(pendingStoppedRunSettlements);
   }
 
   async start(): Promise<void> {
@@ -165,7 +172,9 @@ export class Scheduler {
       try {
         await this.services.run(workspaceId, eligible.goal);
       } catch (error) {
-        await this.failGoal(eligible.goal, lock, error);
+        if (!await this.settleConfirmedMerge(eligible.goal, lock)) {
+          await this.failGoal(eligible.goal, lock, error);
+        }
         return;
       }
       await this.settleGoal(eligible.goal, lock);
@@ -236,6 +245,18 @@ export class Scheduler {
     await this.writeLock(goal.id, settled);
   }
 
+  /**
+   * Finishes local bookkeeping after delivery persisted a merge receipt. A failed write or
+   * concurrent update leaves the dispatch pending so the next tick can retry from the receipt.
+   */
+  private async settleConfirmedMerge(goal: GoalRecord, lock?: ExecutionLock, knownReceipt?: Effect): Promise<boolean> {
+    const receipt = knownReceipt ?? await this.store.read<Effect>("effects", `${goal.id}-merge`);
+    if (receipt?.kind !== "merge" || receipt.status !== "confirmed" || receipt.goalId !== goal.id) return false;
+    const settled = await settleConfirmedMergeReceipt(this.store, goal, receipt, this.now);
+    if (settled && lock && (lock.status === "pending" || lock.status === "unknown")) await this.settleGoal(goal, lock);
+    return true;
+  }
+
   private async failGoal(goal: GoalRecord, lock: ExecutionLock, error: unknown): Promise<void> {
     // A failed dispatch releases the lease as well: the Workspace must not stay reserved for a
     // run that no longer exists.
@@ -244,6 +265,10 @@ export class Scheduler {
     if (current && !["paused", "canceled", "rejected", "merged", "failed", "blocked"].includes(current.status)) {
       try {
         const failed = transitionGoal(current, { type: "fail", reason: String(error) });
+        const request = current.recoveryRequest;
+        if (request?.automaticRepair && !await this.store.read<WorkflowRun>("runs", request.targetRunId)) {
+          delete failed.recoveryRequest;
+        }
         await this.store.compareAndSwap<GoalRecord>("goals", goal.id,
           stored => stored?.status === current.status && stored.revision === current.revision,
           failed);
@@ -254,6 +279,7 @@ export class Scheduler {
     const runs = (await this.store.list<WorkflowRun>("runs"))
       .filter(run => run.goalId === goal.id).sort((left, right) => right.attempt - left.attempt);
     const run = runs[0];
+    if (goal.recoveryRequest?.automaticRepair && run?.id !== goal.recoveryRequest.targetRunId) return;
     const uncertainStop = (error as { code?: string })?.code === "EFFECT_UNKNOWN";
     if (!run || run.finishedAt && !uncertainStop) return;
     const settledGoal = await this.store.read<GoalRecord>("goals", goal.id);
@@ -262,7 +288,10 @@ export class Scheduler {
     const finishedAt = uncertainStop || settledGoal?.status === "paused" || settledGoal?.status === "blocked" && /permission/i.test(settledGoal.blockedReason ?? "")
       ? undefined
       : this.now();
-    const settledRun = { ...run, status: stopped ? settledGoal!.status : "failed", stopReason: reason };
+    const settledRun: WorkflowRun = { ...run, status: stopped ? settledGoal!.status : "failed", stopReason: reason };
+    if (settledRun.status === "failed") {
+      settledRun.failureDiagnosis ??= await diagnoseRunFailure(this.store, settledRun, reason);
+    }
     const knownAgentId = reason.match(/(?:Late )?Agent ([^\s]+)/)?.[1];
     if (knownAgentId) settledRun.agentIds = [...new Set([...(settledRun.agentIds ?? []), knownAgentId])];
     if (finishedAt) settledRun.finishedAt = finishedAt;
@@ -280,20 +309,29 @@ export class Scheduler {
    * for an execution that is not running.
    */
   private async writeLock(goalId: string, lock: ExecutionLock): Promise<boolean> {
-    const current = await this.store.read<ExecutionLock>("locks", goalId);
-    if (!current || current.executionId !== lock.executionId) return false;
-    await this.store.write("locks", goalId, lock);
-    return true;
+    return this.store.compareAndSwap<ExecutionLock>("locks", goalId,
+      current => current?.executionId === lock.executionId, lock);
   }
 
   async tick(): Promise<void> {
     if (this.running) return;
     this.running = true;
     try {
+      for (const goalId of this.pendingStoppedRunSettlements) {
+        if (this.queued.has(goalId)) continue;
+        const settled = await settleStoppedRun(this.store, goalId, this.now).catch(() => false);
+        if (settled) this.pendingStoppedRunSettlements.delete(goalId);
+      }
       const goals = await this.store.list<GoalRecord>("goals");
       const configs = await this.store.list<ProjectEntry>("project-configs");
       const configById = new Map(configs.map((config) => [config.scope, config]));
       const locks = await this.store.list<ExecutionLock>("locks");
+      let repairCandidates: Map<string, WorkflowRun> | undefined;
+      const mergeReceipts = new Map<string, Effect>();
+      for (const effect of await this.store.list<Effect>("effects")) {
+        if (effect.kind !== "merge" || effect.status !== "confirmed") continue;
+        if (!mergeReceipts.has(effect.goalId) || effect.id === `${effect.goalId}-merge`) mergeReceipts.set(effect.goalId, effect);
+      }
       const workspaceByGoal = new Map<string, string>();
       const activeGoalIds = new Set<string>();
       for (const goal of goals) {
@@ -318,16 +356,39 @@ export class Scheduler {
         return result;
       };
       for (const stored of goals) {
+        const own = locks.find((lock) => lock.goalId === stored.id);
+        const receipt = mergeReceipts.get(stored.id);
+        const hadDispatch = own?.status === "pending" || own?.status === "unknown";
+        if (receipt && stored.workspaceId && !this.queued.has(stored.id)
+          && (hadDispatch || ["verifying", "reviewing", "pr-open", "merging", "merged", "blocked"].includes(stored.status))) {
+          const settlingMerge = await this.settleConfirmedMerge(stored, own, receipt).catch(() => true);
+          if (settlingMerge) continue;
+        }
+        const config = stored.workspaceId ? configById.get(stored.workspaceId) : undefined;
+        if (stored.status === "failed" && !stored.automaticRepairSourceRunId && !stored.archivedAt && !stored.deletedAt && !receipt
+          && config?.automationMode === "auto-low-risk" && !config.paused && !config.conflictReason
+          && !this.queued.has(stored.id) && own?.status !== "pending" && (!own || !this.holdsDispatch(own))) {
+          if (!repairCandidates) {
+            repairCandidates = new Map();
+            for (const run of (await this.store.list<WorkflowRun>("runs")).sort((left, right) => right.attempt - left.attempt)) {
+              if (!repairCandidates.has(run.goalId)) repairCandidates.set(run.goalId, run);
+            }
+          }
+          const source = repairCandidates.get(stored.id);
+          if (source?.failureDiagnosis?.repairCandidate && source.finishedAt) {
+            const recovery = new GoalRecoveryService({ store: this.store, now: this.now });
+            await recovery.requestAutomaticRepair(config.scope, stored.id, source.id).catch(() => undefined);
+          }
+          continue;
+        }
         if (!isDispatchable(stored) || stored.archivedAt || stored.deletedAt) continue;
         const goal = GoalRecordSchema.parse(stored);
         const workspaceId = goal.workspaceId;
         // Unmapped Goals (no Workspace owner, or no persisted Workspace config) are skipped
         // without any lock write — a lock confirmed without execution is a false success.
         if (!workspaceId) continue;
-        const config = configById.get(workspaceId);
         if (!config || config.paused) continue;
         if (!(await available(workspaceId)) || !(await canExecute(workspaceId))) continue;
-        const own = locks.find((lock) => lock.goalId === goal.id);
         if (own && this.holdsDispatch(own)) continue;
         if (this.queued.has(goal.id)) continue;
         // One active Goal per Workspace: any live lease for another active Goal means that

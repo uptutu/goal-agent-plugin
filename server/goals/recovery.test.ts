@@ -348,6 +348,46 @@ describe("GoalRecoveryService", () => {
     })).resolves.toMatchObject({ recoveryRequest: { action: "retry-delivery" } });
   });
 
+  it.each(["push", "wrong-branch", "wrong-head", "unreconciled", "pending", "unknown", "missing-review", "later-effect", "later-step"] as const)(
+    "requires a verified-absent push and complete source evidence (%s)",
+    async scenario => {
+      const { goal, run, store, service } = await setup({}, {
+        currentStep: scenario === "later-step" ? "pr" : "push",
+        verificationEvidenceIds: ["evidence_1", "review_1"],
+      });
+      await store.write("effects", `${goal.id}-push`, {
+        schemaVersion: 1, id: `${goal.id}-push`, goalId: goal.id, kind: "push",
+        status: scenario === "pending" || scenario === "unknown" ? scenario : "failed",
+        branch: scenario === "wrong-branch" ? "goal/other" : `goal/${goal.id}`,
+        sha: scenario === "wrong-head" ? run.baseSha : run.headSha,
+        ...(scenario === "unreconciled" ? {} : { reconciliation: { result: "verified-absent" } }),
+      });
+      if (scenario === "later-effect") {
+        await store.write("effects", `${goal.id}-pr`, {
+          schemaVersion: 1, id: `${goal.id}-pr`, goalId: goal.id,
+          kind: "pr", status: "confirmed", sha: run.headSha, prNumber: 42,
+        });
+      }
+      const binding = { schemaVersion: 1, goalId: goal.id, runId: run.id, status: "passed", observedSha: run.headSha, required: true };
+      await store.write("evidence", "evidence_1", {
+        ...binding, id: "evidence_1", criterionId: "ac_export", kind: "command", label: "verification",
+      });
+      if (scenario !== "missing-review") {
+        await store.write("evidence", "review_1", { ...binding, id: "review_1", kind: "review", label: "Independent review" });
+      }
+
+      const requested = service.request({
+        workspaceId: scope, goalId: goal.id, action: "retry-delivery", requestId: `delivery_${scenario}`, sourceRunId: run.id,
+      });
+      if (scenario === "push") {
+        await expect(requested).resolves.toMatchObject({ status: "pr-open", recoveryRequest: { action: "retry-delivery" } });
+      } else {
+        const code = scenario === "pending" || scenario === "unknown" ? "EFFECT_UNKNOWN" : "INVALID_TRANSITION";
+        await expect(requested).rejects.toMatchObject({ code });
+      }
+    },
+  );
+
   it.each(["approved", "ready"] as const)("returns a paused pre-execution %s goal to its original queue", async (resumeStatus) => {
     const queued = await setup({ status: "paused", resumeStatus });
     await queued.store.delete("runs", queued.run.id);

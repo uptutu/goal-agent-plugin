@@ -3,11 +3,11 @@ import { join } from "node:path";
 
 import type { EventRow, EvidenceRow, ExecutionRow, GoalSnapshot, LessonRow, NightlyReportRow, ProposalRow, RunSummary } from "../shared/snapshot";
 import type { ProjectSummary } from "../shared/project";
-import type { ClarificationMessage, ClarificationQuestionnaire, ClarificationAnswer, GoalRecord, GoalUnderstanding } from "../shared/model";
+import type { ClarificationMessage, ClarificationQuestionnaire, ClarificationAnswer, GoalRecord, GoalUnderstanding, WorkflowRun } from "../shared/model";
 import { goalDisplayTitle } from "../shared/goal-title";
 import { RsiPolicySchema, type MaintenanceRun, type MemoryRecord, type PolicySuggestion, type RsiOpportunity, type RsiPolicy, type RsiReport, type SkillProposal } from "../shared/rsi-model";
 import { DomainError } from "./errors";
-import { hasConfirmedDeliveryRecoverySource } from "./goals/recovery-eligibility";
+import { deliveryEvidenceRun, hasConfirmedDeliveryRecoverySource } from "./goals/recovery-eligibility";
 
 /**
  * The daemon sets PASEO_HOME for plugin processes, so the plugin reads the same
@@ -266,6 +266,7 @@ export function readSnapshot(options: SnapshotOptions): GoalSnapshot {
     goalId: string;
     kind: string;
     status: string;
+    branch?: string;
     sha?: string;
     prNumber?: number;
     reconciliation?: { result?: string };
@@ -299,19 +300,18 @@ export function readSnapshot(options: SnapshotOptions): GoalSnapshot {
       required: true,
     })),
   } as unknown as GoalRecord));
-  const executions = ownedByVisibleGoal(readJsonDir<ExecutionRow & {
-    baseSha?: string | null;
-    verificationEvidenceIds?: string[];
-  }>(join(home, "runs")).map(run => ({
-    ...run,
-    specHash: run.specHash ?? null,
-    recoveryDeliveryAvailable: hasConfirmedDeliveryRecoverySource(
-      recoveryGoals.find(goal => goal.id === run.goalId) ?? { id: run.goalId, acceptance: [], spec: undefined } as unknown as GoalRecord,
-      run,
-      effects.filter(effect => effect.goalId === run.goalId),
-      recoveryEvidence,
-    ),
-  })));
+  const storedRuns = ownedByVisibleGoal(readJsonDir<ExecutionRow & WorkflowRun>(join(home, "runs")));
+  const executions = storedRuns.map(run => {
+    const goal = recoveryGoals.find(item => item.id === run.goalId);
+    const evidenceRun = deliveryEvidenceRun(run, storedRuns);
+    return {
+      ...run,
+      specHash: run.specHash ?? null,
+      recoveryDeliveryAvailable: Boolean(goal && evidenceRun && hasConfirmedDeliveryRecoverySource(
+        goal, run, effects.filter(effect => effect.goalId === run.goalId), recoveryEvidence, true, evidenceRun.id,
+      )),
+    };
+  });
   const lessons = ownedByWorkspace(readJsonDir<LessonRow & WorkspaceScoped>(join(home, "lessons")));
   const nightlyReports = ownedByWorkspace(readJsonDir<NightlyReportRow & WorkspaceScoped>(join(home, "nightly")));
   const events = ownedEvents(readJsonDir<EventRow>(join(home, "events")));

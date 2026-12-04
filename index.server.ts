@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { PaseoApi } from "./server/paseo-types";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
-import { GoalRecordSchema, type GoalRecord, type GoalSpec, type WorkflowRun } from "./shared/model";
+import { GoalRecordSchema, type Effect, type GoalRecord, type GoalSpec, type WorkflowRun } from "./shared/model";
 import { stateSettings } from "./shared/settings";
 import { AgentLanguagePreferenceSchema, agentLanguageSyncRpc, AppLocaleSchema } from "./shared/agent-language";
 import { goalSnapshotRpc } from "./shared/snapshot";
@@ -24,7 +24,7 @@ import { ExecutionCheckpointService, asCheckpointStore } from "./server/executio
 import { applyBlockedRecovery, planGoalExecution, prepareMergeRecovery } from "./server/execution/recovery";
 import { Verifier } from "./server/verification/verifier";
 import { buildIndependentReviewPrompt, enforceReviewOutput, reviewCriteria } from "./server/verification/review";
-import { GitDelivery, GitHubDelivery } from "./server/delivery";
+import { createPullRequestDelivery, GitDelivery } from "./server/delivery";
 import { RsiScanCoordinator } from "./server/rsi/coordinator";
 import { NightlyRunner, localDateKey } from "./server/learning/nightly";
 import { reconcileGoalEffects, recoverState, type RecoveryDeliveries } from "./server/recovery";
@@ -660,10 +660,7 @@ export default function contribute(server: PluginServerContext) {
         goalId: input.goalId,
         deliveries: async () => ({
           git: new GitDelivery({ cwd: config.repoPath }),
-          github: new GitHubDelivery({
-            command: (argv, options) => runGitHub(argv, config.repoPath, options),
-            repoPath: config.repoPath,
-          }),
+          github: pullRequestDeliveryFor(config.repoPath),
           baseBranch: config.baseBranch,
         }),
       });
@@ -1110,7 +1107,11 @@ export default function contribute(server: PluginServerContext) {
       if (!currentGoal.workspaceId || run.ownerWorkspaceId !== currentGoal.workspaceId) {
         throw new DomainError("INVALID_INPUT", "The run owner no longer matches the Goal Workspace");
       }
-      await requireActiveProject(currentGoal.workspaceId);
+      const project = await requireActiveProject(currentGoal.workspaceId);
+      if (run.automaticRepair && (project.automationMode !== "auto-low-risk" || run.baseBranch !== project.baseBranch
+        || (await store!.list<Effect>("effects")).some(effect => effect.goalId === goalId))) {
+        throw new DomainError("INVALID_TRANSITION", "The Project or delivery state changed before the automatic repair");
+      }
     };
     const executor = new PaseoExecutor({ paseo: paseo!, checkpoint: asCheckpointStore(checkpoints), workflowBranchStore: store!, agentLocale: readAgentLocale, claimExecution: async workspace => {
       await projectRegistry!.claimExecution(workspace);
@@ -1165,8 +1166,10 @@ export default function contribute(server: PluginServerContext) {
     // verified repository to reconcile against, and guessing one would push, open, or merge in the
     // wrong repository.
     const gitFor = (repo: string) => new GitDelivery({ cwd: repo });
-    const githubFor = (repo: string) => new GitHubDelivery({ command: (argv, options) => runGitHub(argv, repo, options), repoPath: repo });
-    const pipelineFor = (workspace: ProjectConfig) => new WorkflowPipeline({ store: store!, executor, verifier, git: gitFor(workspace.repoPath), github: githubFor(workspace.repoPath), reviewer });
+    const pipelineFor = (workspace: ProjectConfig) => new WorkflowPipeline({
+      store: store!, executor, verifier, git: gitFor(workspace.repoPath), github: pullRequestDeliveryFor(workspace.repoPath),
+      reviewer, requireActiveProject,
+    });
     const deliveriesFor = async (goalId: string): Promise<RecoveryDeliveries> => {
       const goal = await store!.read<GoalRecord>("goals", goalId);
       const ownerId = goal?.workspaceId;
@@ -1174,9 +1177,9 @@ export default function contribute(server: PluginServerContext) {
       if (!project) throw new DomainError("NOT_FOUND", `No project binding for goal ${goalId}`);
       const latest = (await store!.list<WorkflowRun>("runs")).filter(run => run.goalId === goalId)
         .sort((left, right) => right.attempt - left.attempt)[0];
-      return { git: gitFor(project.repoPath), github: githubFor(project.repoPath), baseBranch: latest?.baseBranch ?? project.baseBranch };
+      return { git: gitFor(project.repoPath), github: pullRequestDeliveryFor(project.repoPath), baseBranch: latest?.baseBranch ?? project.baseBranch };
     };
-    await recoverState({ store, deliveries: deliveriesFor, now: () => new Date().toISOString() });
+    const recovery = await recoverState({ store, deliveries: deliveriesFor, now: () => new Date().toISOString() });
     const opportunities = new OpportunityService({ store });
     const analysis = new AnalysisEngine({ analyzeDimension: input => analyzeWithAgent(paseo!, input, readAgentLocale) });
     const headShaFor = (workspace: ProjectConfig) => async () => {
@@ -1274,7 +1277,7 @@ export default function contribute(server: PluginServerContext) {
       dream: "Review failures and repeated corrections before adding more automation.",
       candidates: [], doneRight: events.filter((event) => event.result === "ok").slice(-5).map((event) => `${event.action}: ${event.goalId ?? "project"}`),
     }));
-    const scheduler = new Scheduler({ store, services: {
+    const scheduler = new Scheduler({ store, pendingStoppedRunSettlements: recovery.pendingStoppedRunSettlements, services: {
       run: async (workspaceId, goal) => {
         let workspace = await requireActiveProject(workspaceId);
         // What a Goal may do next is decided by its own state, not by the status alone: an
@@ -1445,4 +1448,8 @@ export default function contribute(server: PluginServerContext) {
 import { runCommand } from "./server/security/command";
 async function runGitHub(argv: string[], cwd: string, options?: { timeoutMs?: number }) {
   return runCommand(argv, { ...options, cwd });
+}
+
+function pullRequestDeliveryFor(repoPath: string) {
+  return createPullRequestDelivery({ repoPath, giteaOrigin: process.env.GOAL_AGENT_GITEA_ORIGIN });
 }
