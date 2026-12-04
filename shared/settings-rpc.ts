@@ -1,5 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
+import { AgentLanguagePreferenceSchema } from "./agent-language";
 import { ProjectDefaultsSchema, ProjectScopeSchema, ProjectSettingsPatchSchema, ProjectSettingsSchema } from "./project";
 
 /**
@@ -20,6 +21,7 @@ export const settingsSaveRpc = defineRpc({
     stateDir: z.string(), defaultBranch: z.string().min(1),
     /** Canonical Host-level policy for newly bound Projects; replaces the deprecated top-level fields. */
     workspaceDefaults: ProjectDefaultsSchema,
+    agentLanguage: AgentLanguagePreferenceSchema.optional(),
     globalMemoryDir: z.string().optional(), globalMemoryMode: z.enum(["off", "read-only", "propose"]).optional(),
     deepReviewIntervalDays: z.number().int().positive().optional(), weeklyMaintenanceDay: z.number().int().min(0).max(6).optional(), monthlyMaintenanceDay: z.number().int().min(1).max(28).optional(), dailySecurityScan: z.boolean().optional(), trustedVerificationCommands: z.array(z.array(z.string())).optional(),
   }).strict() }),

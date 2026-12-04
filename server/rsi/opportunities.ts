@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { RsiOpportunitySchema, rsiOwnerId, type RsiOpportunity, type RsiOpportunityStatus } from "../../shared/rsi-model";
+import { RsiOpportunitySchema, rsiFindingKey, rsiOwnerId, type RsiOpportunity, type RsiOpportunityStatus } from "../../shared/rsi-model";
 import { DomainError } from "../errors";
 import { StateStore } from "../state/store";
 
@@ -33,6 +33,18 @@ function isUnlinkedCandidate(opportunity: RsiOpportunity): boolean {
 
 function pathSet(paths: string[]): string[] {
   return [...new Set(paths)].sort();
+}
+
+function sameEvidenceAnchor(left: string, right: string): boolean {
+  if (left === right) return true;
+  const location = (ref: string) => {
+    const match = ref.match(/^(.*):(\d+)(?::\d+)?(?:-(\d+)(?::\d+)?)?$/);
+    return match ? { path: match[1]!, start: Number(match[2]), end: Number(match[3] ?? match[2]) } : undefined;
+  };
+  const leftLocation = location(left);
+  const rightLocation = location(right);
+  if (!leftLocation || !rightLocation || leftLocation.path !== rightLocation.path) return false;
+  return leftLocation.start <= rightLocation.end + 5 && rightLocation.start <= leftLocation.end + 5;
 }
 
 function sameSnapshot(left: RsiOpportunity, right: RsiOpportunity): boolean {
@@ -79,17 +91,25 @@ export class OpportunityService {
     const title = input.title.toLowerCase().trim();
     const paths = pathSet(input.paths);
     const fingerprint = createHash("sha256").update(JSON.stringify([input.workspaceId, input.dimension, input.type, title, paths])).digest("hex");
-    const matches = existing.filter((item) => rsiOwnerId(item) === input.workspaceId
-      && item.dimension === input.dimension && item.type === input.type && isDeepStrictEqual(pathSet(item.paths ?? []), paths));
-    const duplicate = matches.find((item) => item.fingerprint === fingerprint || item.title.toLowerCase().trim() === title)
-      ?? matches.find((item) => similarity(`${item.title} ${item.summary}`, `${input.title} ${input.summary}`) >= 0.8);
+    const owned = existing.filter((item) => rsiOwnerId(item) === input.workspaceId);
+    const matches = owned.filter((item) =>
+      item.dimension === input.dimension && item.type === input.type && isDeepStrictEqual(pathSet(item.paths ?? []), paths));
+    const textMatches = input.findingKey?.startsWith("legacy:") ? [] : matches.filter(item => !input.findingKey || !item.findingKey);
+    const duplicate = owned.find((item) => input.findingKey === rsiFindingKey(item)
+      && item.evidence.some(previous => input.evidence.some(current => {
+        return current.kind === previous.kind && sameEvidenceAnchor(current.ref, previous.ref);
+      }))
+    )
+      ?? textMatches.find((item) => item.fingerprint === fingerprint || item.title.toLowerCase().trim() === title)
+      ?? textMatches.find((item) => similarity(`${item.title} ${item.summary}`, `${input.title} ${input.summary}`) >= 0.8);
     if (duplicate) {
       const opportunity = await this.refreshDuplicate(RsiOpportunitySchema.parse(duplicate), input);
       await this.audit("rsi.opportunity.duplicate-observation", opportunity, "goal-agent");
       return { opportunity, duplicateOf: duplicate.id };
     }
     const now = this.now();
-    const base = RsiOpportunitySchema.parse({ ...input, id: this.id(), fingerprint, status: "discovered", createdAt: now, updatedAt: now });
+    const findingKey = input.findingKey?.startsWith("legacy:") ? undefined : input.findingKey;
+    const base = RsiOpportunitySchema.parse({ ...input, id: this.id(), fingerprint, findingKey, status: "discovered", createdAt: now, updatedAt: now });
     const score = this.score(base);
     const opportunity = { ...base, score: score.total, scoreBreakdown: score.breakdown };
     const created = await this.options.store.compareAndSwap<RsiOpportunity>("opportunities", opportunity.id, (stored) => stored === null, opportunity);

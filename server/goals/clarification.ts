@@ -11,7 +11,7 @@ export type WorkflowPlan = { steps: Array<{ id: string; title: string; outcome: 
  * The summary rule the agent is asked to follow, and the rule the parser enforces: a specific
  * semantic title in the user's language, at most 35 Unicode characters, never padded.
  */
-const SUMMARY_RULE = "The summary is a specific semantic title of the outcome in the user's own language, at most 35 Unicode characters, with no filler and no padding.";
+const SUMMARY_RULE = "The summary is a specific semantic title of the outcome in the selected response language, or the goal author's language when no preference is set, at most 35 Unicode characters, with no filler and no padding.";
 
 /**
  * The shape of a proposal's `spec`, stated for the agent.
@@ -44,6 +44,11 @@ const QUESTIONNAIRE_PROTOCOL = [
 /** A minimal, valid proposal. The agent copies the shape, not the content. */
 const PROPOSAL_EXAMPLE = '{"kind":"proposal","summary":"导出月度账本 CSV","restatement":"The ledger can be downloaded as a CSV file","spec":{"title":"Export the ledger as CSV","problem":"The ledger can only be read in the app","desiredOutcome":"A monthly CSV export of the ledger","nonGoals":[],"users":[],"constraints":[],"acceptanceCriteria":[{"id":"ac1","description":"The downloaded CSV contains every ledger entry for the selected month and excludes entries from other months.","kind":"objective_gate","command":["npm","test"],"expectedExitCode":0,"requiredArtifacts":[],"appliesToPaths":[],"required":true}],"allowedPaths":[],"forbiddenPaths":[],"requiredEvidence":[],"manualApprovalTriggers":[]},"assumptions":[]}';
 
+const WORKFLOW_BOOTSTRAP_PROTOCOL = [
+  "If project workflow files are missing, the proposal may initialize them as a separate maintenance Goal first. Set workflowBootstrap to true and preserve the canonical spec object below verbatim, including its English prose. Use the selected response language for summary, restatement and assumptions. Keep feature work out of this Goal.",
+  `Canonical workflow bootstrap proposal: ${JSON.stringify({ kind: "proposal", workflowBootstrap: true, summary: "Initialize project agent workflow", restatement: "Initialize missing project workflow files from repository evidence without overwriting existing decisions", spec: workflowBootstrapSpec(), assumptions: [] })}`,
+].join("\n");
+
 /** A minimal, valid option. */
 const OPTION_EXAMPLE = '{"id":"local","label":"Run it locally","benefits":"Fast feedback","costs":"No remote access","risks":"Limited evidence"}';
 
@@ -61,8 +66,7 @@ export function buildClarificationPrompt(goal: GoalRecord, projectContext: strin
     SPEC_PROTOCOL,
     SUMMARY_RULE,
     `Example proposal: ${PROPOSAL_EXAMPLE}`,
-    "If project workflow files are missing, the proposal may initialize them as a separate maintenance Goal first. To use that contract, set workflowBootstrap to true and use the canonical specification below exactly; do not mix feature work into that Goal.",
-    `Canonical workflow bootstrap proposal: ${JSON.stringify({ kind: "proposal", summary: "Initialize project agent workflow", restatement: "Initialize missing project workflow files from repository evidence without overwriting existing decisions", spec: workflowBootstrapSpec(), assumptions: [] })}`,
+    WORKFLOW_BOOTSTRAP_PROTOCOL,
     "Do not implement anything.",
   ].join("\n");
 }
@@ -78,9 +82,8 @@ export function buildUnderstandingPrompt(goal: GoalRecord, questionnaire: Clarif
     SPEC_PROTOCOL,
     SUMMARY_RULE,
     `Example proposal: ${PROPOSAL_EXAMPLE}`,
-    "If project workflow files are missing, the proposal may initialize them as a separate maintenance Goal first. To use that contract, set workflowBootstrap to true and use the canonical specification below exactly; do not mix feature work into that Goal.",
-    `Canonical workflow bootstrap proposal: ${JSON.stringify({ kind: "proposal", summary: "Initialize project agent workflow", restatement: "Initialize missing project workflow files from repository evidence without overwriting existing decisions", spec: workflowBootstrapSpec(), assumptions: [] })}`,
-    "Restate the desired outcome, scope and observable result in the user's language. Include every unresolved assumption explicitly; never invent user decisions. Do not ask more questions and do not implement anything.",
+    WORKFLOW_BOOTSTRAP_PROTOCOL,
+    "Restate the desired outcome, scope and observable result in the response language. Include every unresolved assumption explicitly; never invent user decisions. Do not ask more questions and do not implement anything.",
   ].join("\n");
 }
 

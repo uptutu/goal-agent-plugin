@@ -9,11 +9,13 @@ import { waitForAgentFinish } from "./wait";
 import { resolveAgentLaunch, type AgentLaunch } from "../provider";
 import type { ExecutionCheckpoint, ExecutionCheckpointStore, ExecutionCheckpointUpdate, PendingMemoryInjection } from "./checkpoint";
 import { PROJECT_WORKFLOW_CONTRACT } from "../prompts/workflow";
+import { withAgentLanguage } from "../prompts/user-facing";
 import { readHeadCommit, requireBaseCommit } from "../projects/base-branch";
 import { ensureWorkflowBranches } from "../projects/workflow-branches";
 import { assertWorkflowBootstrapSpec, workflowBootstrapIncludesBranches } from "../projects/workflow";
 import type { StateStore } from "../state/store";
 import { beginWorkflowBranchReview, completeWorkflowBranchInitialization } from "../projects/workflow-branch-review";
+import { configureAgentCommitIdentity } from "./git-identity";
 
 export type Notifier = (input: { title: string; body: string; goalId: string }) => Promise<void>;
 export type PreparedMemoryContext = { context: string; references: RunMemoryTraceEntry[]; onInjected: () => Promise<void> };
@@ -49,7 +51,7 @@ const STOPPED_AGENT_STATUSES = new Set(["idle", "error", "closed"]);
 
 export class PaseoExecutor {
   private injectedContexts = new WeakSet<PreparedMemoryContext>();
-  constructor(private options: { paseo: PaseoApi; notifier?: Notifier; command?: CommandRunner; isStopped?: (goalId: string) => Promise<boolean>; assertMayContinue?: (goalId: string, runId: string) => Promise<void>; claimExecution?: (workspace: ProjectConfig) => Promise<void>; workflowBranchStore?: StateStore; memoryContext?: MemoryContextBuilder; recoverMemoryInjection?: (goal: GoalRecord, run: WorkflowRun, pending: PendingMemoryInjection) => Promise<void>; checkpoint?: CheckpointHook; workspaceFor?: WorkspaceResolver; beforeAgentLaunch?: (goal: GoalRecord, run?: WorkflowRun) => Promise<void>; workflowGate?: (workspace: ProjectConfig, goal: GoalRecord) => Promise<void> }) {}
+  constructor(private options: { paseo: PaseoApi; notifier?: Notifier; command?: CommandRunner; isStopped?: (goalId: string) => Promise<boolean>; assertMayContinue?: (goalId: string, runId: string) => Promise<void>; claimExecution?: (workspace: ProjectConfig) => Promise<void>; workflowBranchStore?: StateStore; memoryContext?: MemoryContextBuilder; recoverMemoryInjection?: (goal: GoalRecord, run: WorkflowRun, pending: PendingMemoryInjection) => Promise<void>; checkpoint?: CheckpointHook; workspaceFor?: WorkspaceResolver; beforeAgentLaunch?: (goal: GoalRecord, run?: WorkflowRun) => Promise<void>; workflowGate?: (workspace: ProjectConfig, goal: GoalRecord) => Promise<void>; agentLocale?: () => Promise<string | undefined> }) {}
 
   private async checkpoint(run: WorkflowRun, update: ExecutionCheckpointUpdate): Promise<void> {
     await this.options.checkpoint?.record(run, update);
@@ -281,20 +283,29 @@ export class PaseoExecutor {
 
   private async createPlanner(handle: ExecutionWorkspaceHandle, goal: GoalRecord, run: WorkflowRun, launch: AgentLaunch, memoryContext: string, workspace?: ProjectConfig | null): Promise<PaseoAgentHandle> {
     await this.assertNotStopped(goal);
+    const worktreePath = handle.directory ?? run.worktreePath;
+    if (!worktreePath) throw new DomainError("EFFECT_UNKNOWN", "Execution worktree path is unavailable; Git identity was not configured");
+    await configureAgentCommitIdentity(worktreePath, launch.provider, this.options.command);
     await this.options.beforeAgentLaunch?.(goal);
+    const language = await this.options.agentLocale?.();
     await this.assertNotStopped(goal);
+    const prompt = `${PROJECT_WORKFLOW_CONTRACT}\n${this.workflowExecutionContext(workspace ?? null, goal, run)}\nCreate an implementation plan for confirmed goal ${goal.id}. Spec: ${JSON.stringify(goal.spec)}. ${memoryContext} Return only JSON {steps:[{id,title,outcome,dependsOn,acceptanceIds,stopCondition}]}. Do not edit code.`;
     return this.launchAgent(handle, goal, run, "planner",
-      () => handle.agents.create({ title: `Plan ${goal.id}`, background: true, config: { ...launch }, prompt: `${PROJECT_WORKFLOW_CONTRACT}\n${this.workflowExecutionContext(workspace ?? null, goal, run)}\nCreate an implementation plan for confirmed goal ${goal.id}. Spec: ${JSON.stringify(goal.spec)}. ${memoryContext} Return only JSON {steps:[{id,title,outcome,dependsOn,acceptanceIds,stopCondition}]}. Do not edit code.` }),
+      () => handle.agents.create({ title: `Plan ${goal.id}`, background: true, config: { ...launch }, prompt: withAgentLanguage(prompt, language, "plan") }),
       { runId: run.id, goalId: goal.id, ownerWorkspaceId: run.ownerWorkspaceId, executionWorkspaceId: run.workspaceId, worktreePath: run.worktreePath, providerLaunch: launch, stage: "planning" });
   }
 
   private async createImplementation(handle: ExecutionWorkspaceHandle, goal: GoalRecord, run: WorkflowRun, launch: AgentLaunch, memoryContext: string, recoveryContext = "", workspace?: ProjectConfig | null): Promise<PaseoAgentHandle> {
     await this.assertNotStopped(goal, run.id);
+    const worktreePath = handle.directory ?? run.worktreePath;
+    if (!worktreePath) throw new DomainError("EFFECT_UNKNOWN", "Execution worktree path is unavailable; Git identity was not configured");
+    await configureAgentCommitIdentity(worktreePath, launch.provider, this.options.command);
     await this.options.beforeAgentLaunch?.(goal, run);
+    const language = await this.options.agentLocale?.();
     await this.assertNotStopped(goal, run.id);
     const prompt = `${PROJECT_WORKFLOW_CONTRACT}\n${this.workflowExecutionContext(workspace ?? null, goal, run)}\nImplement only the confirmed goal ${goal.id}, spec hash ${goal.specHash}.\nSpec: ${JSON.stringify(goal.spec)}\nApproved workflow: ${JSON.stringify(run.plan)}\n${recoveryContext}\n${memoryContext}\nAllowed paths: ${goal.boundaries.allowPaths.join(", ") || "repository default"}\nForbidden paths: ${goal.boundaries.forbidPaths.join(", ")}\nDo not weaken acceptance, expand scope, commit secrets, or answer permission requests. Report exact tests run and Not run checks.`;
     return this.launchAgent(handle, goal, run, "implementation",
-      () => handle.agents.create({ title: `Goal ${goal.id}`, background: true, config: { ...launch }, prompt }),
+      () => handle.agents.create({ title: `Goal ${goal.id}`, background: true, config: { ...launch }, prompt: withAgentLanguage(prompt, language, "implement") }),
       { runId: run.id, goalId: goal.id, ownerWorkspaceId: run.ownerWorkspaceId, executionWorkspaceId: run.workspaceId, worktreePath: run.worktreePath, providerLaunch: launch, stage: "implementing" });
   }
 
@@ -532,6 +543,22 @@ export class PaseoExecutor {
       await this.checkpoint(run, { runId: run.id, goalId: goal.id, memoryInjection: null });
     }
     const workspace = await this.workspaceFor(goal, run);
+    if (run.worktreePath) {
+      let identityProvider = checkpoint?.providerLaunch?.provider;
+      if (!identityProvider && workspace) {
+        try {
+          identityProvider = (await resolveAgentLaunch(
+            this.options.paseo,
+            workspace.repoPath,
+            goal.provider ?? workspace.provider,
+          )).provider;
+        } catch {
+          const configuredProvider = goal.provider ?? workspace.provider;
+          identityProvider = configuredProvider === "automatic" ? "recovered-agent" : configuredProvider;
+        }
+      }
+      await configureAgentCommitIdentity(run.worktreePath, identityProvider ?? "recovered-agent", this.options.command);
+    }
     if (checkpoint?.implementationAgentId) return this.continueAgent(goal, run, checkpoint.implementationAgentId);
     if (checkpoint?.plannerAgentId) return this.continuePlanner(goal, run, checkpoint.plannerAgentId, checkpoint, workspace);
     // A run that was interrupted before the checkpoint existed still recorded the agents it

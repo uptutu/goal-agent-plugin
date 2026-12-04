@@ -284,6 +284,7 @@ export class ProjectRsiService {
         });
       const analyzed = await this.options.analysis.run({
         workspace, trigger, goals: scopedGoals, budget: policy, headSha, analysisMode, recentOutcomes,
+        knownFindings: [...scopedOpportunities].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt)),
         since: trigger === "incremental" ? prior.find(item => item.status === "complete")?.finishedAt : undefined,
         priorCoverage,
       });

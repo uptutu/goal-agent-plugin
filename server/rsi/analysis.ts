@@ -7,8 +7,9 @@ export type DimensionAnalysis = { dimension: RsiDimension; summary: string; oppo
 export type AnalysisMode = "git" | "directory";
 export type PriorCoverage = Partial<Record<RsiDimension, string>>;
 export type RecentOutcome = { dimension: RsiDimension; opportunityId?: string; title: string; status: string; reason?: string; mergeSha?: string };
-export type AnalyzeDimensionInput = { workspace: ProjectConfig; trigger: RsiTrigger; since?: string; goals: GoalRecord[]; dimension: RsiDimension; budget: Pick<RsiPolicy, "maxAgentCallsPerScan" | "maxScanDurationMs">; headSha?: string; analysisMode?: AnalysisMode; recentOutcomes?: RecentOutcome[]; signal: AbortSignal };
-export type RunAnalysisInput = { workspace: ProjectConfig; trigger: RsiTrigger; since?: string; goals: GoalRecord[]; budget?: Partial<RsiPolicy>; headSha?: string; analysisMode?: AnalysisMode; priorCoverage?: PriorCoverage; recentOutcomes?: RecentOutcome[] };
+type KnownFinding = Pick<RsiOpportunity, "id" | "findingKey" | "dimension" | "title" | "summary" | "paths" | "evidence">;
+export type AnalyzeDimensionInput = { workspace: ProjectConfig; trigger: RsiTrigger; since?: string; goals: GoalRecord[]; dimension: RsiDimension; budget: Pick<RsiPolicy, "maxAgentCallsPerScan" | "maxScanDurationMs">; headSha?: string; analysisMode?: AnalysisMode; recentOutcomes?: RecentOutcome[]; knownFindings?: KnownFinding[]; signal: AbortSignal };
+export type RunAnalysisInput = { workspace: ProjectConfig; trigger: RsiTrigger; since?: string; goals: GoalRecord[]; budget?: Partial<RsiPolicy>; headSha?: string; analysisMode?: AnalysisMode; priorCoverage?: PriorCoverage; recentOutcomes?: RecentOutcome[]; knownFindings?: KnownFinding[] };
 
 const dimensions = RsiDimensionSchema.options;
 const dailySecurityDimensions = ["security", "dependencies"] as const;
@@ -58,9 +59,10 @@ export class AnalysisEngine {
         agentCalls++;
         try {
           const recentOutcomes = input.recentOutcomes?.filter((outcome) => outcome.dimension === dimension).slice(0, recentOutcomeLimit);
+          const knownFindings = input.knownFindings?.filter(finding => finding.dimension === dimension).slice(0, 15);
           const result = await Promise.race([this.options.analyzeDimension({
             workspace: input.workspace, trigger: input.trigger, since: input.since, goals: input.goals,
-            dimension, budget, headSha: input.headSha, analysisMode: input.analysisMode, recentOutcomes, signal: controller.signal,
+            dimension, budget, headSha: input.headSha, analysisMode: input.analysisMode, recentOutcomes, knownFindings, signal: controller.signal,
           }), deadlineReached]);
           if (result instanceof Error || isPastDeadline()) throw deadlineError;
           reports.push({ dimension, status: result.unavailable.length ? "incomplete" : "complete", summary: result.summary, unavailable: result.unavailable });

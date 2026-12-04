@@ -1,11 +1,40 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import { rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { PaseoExecutor } from "./paseo";
+import { runCommand } from "../security/command";
 import type { ExecutionCheckpoint, ExecutionCheckpointUpdate } from "./checkpoint";
 import type { GoalRecord, WorkflowRun } from "../../shared/model";
 import { ProjectConfigSchema, type ProjectConfig, projectScope } from "../../shared/project";
 import { PROJECT_WORKFLOW_CONTRACT } from "../prompts/workflow";
 
-const command = vi.fn().mockResolvedValue({ exitCode: 0, stdout: "a".repeat(40), stderr: "", timedOut: false, durationMs: 1 });
+const testGitRoot = join(tmpdir(), `goal-agent-test-${randomUUID()}`);
+const worktreeGitDirs = new Map<string, string>();
+
+const command = vi.fn(async (argv: string[], options?: { cwd?: string }) => {
+  if (argv[0] === "git" && argv[1] === "rev-parse" && argv.includes("--git-common-dir")) {
+    return { exitCode: 0, stdout: tmpdir(), stderr: "", timedOut: false, durationMs: 1 };
+  }
+  if (argv[0] === "git" && argv[1] === "rev-parse" && argv.includes("--git-dir")) {
+    const cwd = options?.cwd ?? "";
+    let gitDir = worktreeGitDirs.get(cwd);
+    if (!gitDir) {
+      gitDir = join(testGitRoot, String(worktreeGitDirs.size));
+      worktreeGitDirs.set(cwd, gitDir);
+    }
+    return { exitCode: 0, stdout: gitDir, stderr: "", timedOut: false, durationMs: 1 };
+  }
+  if (argv[0] === "git" && argv[1] === "config" && argv.includes("--file")) return runCommand(argv);
+  if (argv[0] === "git" && argv[1] === "config") {
+    const readsConfig = argv.includes("--get") || argv.includes("--get-all") || argv.includes("--get-regexp");
+    return { exitCode: readsConfig ? 1 : 0, stdout: "", stderr: "", timedOut: false, durationMs: 1 };
+  }
+  return { exitCode: 0, stdout: "a".repeat(40), stderr: "", timedOut: false, durationMs: 1 };
+});
+
+afterAll(async () => rm(testGitRoot, { recursive: true, force: true }));
 
 const workspaceA: ProjectConfig = ProjectConfigSchema.parse({
   schemaVersion: 3, scope: projectScope("proj_a"), projectId: "paseo_a", repoPath: "/repo-a", baseBranch: "main",

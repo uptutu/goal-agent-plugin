@@ -5,6 +5,9 @@ import { describe, expect, it, vi } from "vitest";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import contribute from "../index.server";
 import { GoalRecordSchema, type GoalRecord, type GoalSpec } from "../shared/model";
+import { agentLanguageSyncRpc } from "../shared/agent-language";
+import { goalCreateRpc } from "../shared/rpc";
+import { settingsReadRpc, settingsSaveRpc } from "../shared/settings-rpc";
 import { StateStore } from "./state/store";
 import type { PaseoApi } from "./paseo-types";
 
@@ -167,6 +170,87 @@ const values = (root: string) => ({
 });
 
 describe("clarification runs in the background", () => {
+  it("sends the synced language to new Agents and remembers it across restarts and overrides", async () => {
+    const root = await mkdtemp(join(tmpdir(), "goal-agent-language-"));
+    const hostValues = values(root);
+    const observed = { status: "idle", lastMessage: JSON.stringify({ kind: "questions", questions: ["Which scope?"] }) };
+    const paseo = deferredPaseo(root, [observed, observed, observed, observed]);
+    const context = { paseo: paseo.api };
+    let plugin = await boot(root, hostValues, paseo.api);
+    const promptForNewGoal = async (index: number) => {
+      const create = plugin.handled.get(goalCreateRpc.name)!;
+      const goal = await create({ workspaceId: scope, rawInput: "Ship the export" } as never, context) as GoalRecord;
+      const store = new StateStore(root);
+      await waitUntil(async () => (await store.read<GoalRecord>("goals", goal.id))?.clarificationPhase === "answering", "the language test goal did not finish clarifying");
+      return paseo.prompts[index].prompt;
+    };
+    const saveLanguage = async (agentLanguage: "auto" | "en") => {
+      const read = plugin.handled.get(settingsReadRpc.name)!;
+      const save = plugin.handled.get(settingsSaveRpc.name)!;
+      const current = await read({} as never, context) as { revision: string };
+      const input = settingsSaveRpc.input.parse({
+        revision: current.revision,
+        values: { ...hostValues, agentLanguage },
+      });
+      await save(input as never, context);
+    };
+    try {
+      const sync = plugin.handled.get(agentLanguageSyncRpc.name)!;
+      await sync({ locale: "zh-CN" } as never, context);
+      expect(await promptForNewGoal(0)).toContain("请一律使用简体中文");
+
+      await plugin.dispose();
+      plugin = await boot(root, hostValues, paseo.api);
+      expect(await promptForNewGoal(1)).toContain("请一律使用简体中文");
+
+      await saveLanguage("en");
+      await plugin.handled.get(agentLanguageSyncRpc.name)!({ locale: "zh-TW" } as never, context);
+      expect(await promptForNewGoal(2)).toContain("Use English");
+
+      await saveLanguage("auto");
+      expect(await promptForNewGoal(3)).toContain("請一律使用繁體中文");
+    } finally {
+      await plugin.dispose();
+    }
+  });
+
+  it("uses the latest app language after the schema correction launch check", async () => {
+    const root = await mkdtemp(join(tmpdir(), "goal-correction-language-"));
+    const proposal = { kind: "proposal", restatement: "导出账本", spec, assumptions: [] };
+    const paseo = deferredPaseo(root, [undefined, { status: "idle", lastMessage: JSON.stringify(proposal) }]);
+    const { handled, dispose } = await boot(root, values(root), paseo.api);
+    const context = { paseo: paseo.api };
+    let releaseLookup!: () => void;
+    const lookupRelease = new Promise<void>(resolve => { releaseLookup = resolve; });
+    try {
+      const sync = handled.get(agentLanguageSyncRpc.name)!;
+      await sync({ locale: "en" } as never, context);
+      const goal = await handled.get(goalCreateRpc.name)!({ workspaceId: scope, rawInput: "Export the ledger" } as never, context) as GoalRecord;
+      await waitUntil(async () => paseo.prompts.length === 1, "the original prompt was not sent");
+      expect(paseo.prompts[0].prompt).toContain("Use English (en)");
+
+      let checkingProject = false;
+      const listProjects = paseo.api.projects.list.bind(paseo.api.projects);
+      vi.spyOn(paseo.api.projects, "list").mockImplementationOnce(async (...args) => {
+        checkingProject = true;
+        await lookupRelease;
+        return listProjects(...args);
+      });
+      paseo.settle({ status: "idle", lastMessage: JSON.stringify({ ...proposal, spec: { ...spec, title: "" } }) });
+      await waitUntil(async () => checkingProject, "the correction launch check did not start");
+      await sync({ locale: "zh-CN" } as never, context);
+      releaseLookup();
+      const store = new StateStore(root);
+      await waitUntil(async () => (await store.read<GoalRecord>("goals", goal.id))?.clarificationPhase === "ready", "the corrected proposal was not saved");
+      expect(paseo.prompts[1].prompt).toContain("请一律使用简体中文");
+      expect(paseo.prompts[1].prompt).toContain("did not match the required proposal schema");
+      expect(paseo.prompts[1].prompt).not.toContain("Use English (en)");
+    } finally {
+      releaseLookup();
+      await dispose();
+    }
+  });
+
   it("returns the claimed goal while the model is still answering", async () => {
     const root = await mkdtemp(join(tmpdir(), "goal-async-claim-"));
     const paseo = deferredPaseo(root);

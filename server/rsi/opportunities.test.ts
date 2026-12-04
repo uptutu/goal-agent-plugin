@@ -2,7 +2,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { RsiAcceptanceCriterionSchema, RsiOpportunitySchema } from "../../shared/rsi-model";
+import { RsiAcceptanceCriterionSchema, RsiOpportunitySchema, rsiFindingKey } from "../../shared/rsi-model";
 import { StateStore } from "../state/store";
 import { OpportunityService, type NewOpportunity } from "./opportunities";
 
@@ -57,6 +57,53 @@ describe("OpportunityService", () => {
     const second = await service.create(newOpportunity());
     expect(second.duplicateOf).toBe(first.opportunity.id);
     expect(await store.list("opportunities")).toHaveLength(1);
+  });
+
+  it.each([undefined, "export.empty-input.failure"])("deduplicates translated findings by key (%s)", async findingKey => {
+    const first = await service.create(newOpportunity({
+      findingKey, evidence: [{ kind: "source", ref: "src/export.ts:40", summary: "empty input handling" }],
+    }));
+    const translated = await service.create(newOpportunity({
+      findingKey: rsiFindingKey(first.opportunity), title: "修复导出边界", summary: "输入为空时导出失败",
+      evidence: [{ kind: "source", ref: "src/export.ts:43", summary: "已复现导出问题" }],
+    }));
+    expect(translated.duplicateOf).toBe(first.opportunity.id);
+
+    const distinct = await service.create(newOpportunity({
+      findingKey: "export.slow-serializer", title: findingKey ? first.opportunity.title : "加快序列化",
+      summary: "写入大量记录时序列化耗时过长",
+    }));
+    expect(distinct.duplicateOf).toBeUndefined();
+
+    if (!findingKey) {
+      const unrelated = await service.create(newOpportunity({
+        findingKey: rsiFindingKey(first.opportunity), title: "修复 CSV 分隔符", summary: "引号内分隔符被错误切分",
+        evidence: [{ kind: "test", ref: "test:csv-separator", summary: "已复现分隔符问题" }],
+      }));
+      expect(unrelated).toMatchObject({ opportunity: { findingKey: undefined } });
+      expect(unrelated.duplicateOf).toBeUndefined();
+    }
+  });
+
+  it("requires matching evidence anchors even when finding keys match", async () => {
+    const first = await service.create(newOpportunity({
+      findingKey: "export.boundary.failure",
+      evidence: [{ kind: "source", ref: "src/export.ts:40", summary: "empty input handling" }],
+    }));
+    const unrelated = await service.create(newOpportunity({
+      findingKey: "export.boundary.failure", title: "CSV separator handling",
+      evidence: [{ kind: "source", ref: "src/export.ts:240", summary: "quoted separators are split" }],
+    }));
+
+    expect(unrelated.duplicateOf).toBeUndefined();
+    expect(await store.list("opportunities")).toHaveLength(2);
+    expect(first.opportunity.findingKey).toBe("export.boundary.failure");
+
+    const moved = await service.create(newOpportunity({
+      findingKey: "export.boundary.failure", dimension: "performance", type: "performance",
+      paths: ["src/export-v2.ts"], evidence: [{ kind: "source", ref: "src/export.ts:40", summary: "empty input handling" }],
+    }));
+    expect(moved.duplicateOf).toBe(first.opportunity.id);
   });
 
   it("deduplicates simultaneous observations through the same store", async () => {

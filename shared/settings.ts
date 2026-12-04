@@ -1,5 +1,6 @@
 import { defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
+import { AgentLanguagePreferenceSchema } from "./agent-language";
 import { WorkspaceDefaultsSchema } from "./workspace";
 
 /** Fields a previous single-project Host setting maps into a Workspace's initial policy. */
@@ -62,6 +63,7 @@ export const stateSettings = defineSettings({
     /** Host-level policy applied when a Workspace is bound for the first time. */
     workspaceDefaults: WorkspaceDefaultsSchema.default(WorkspaceDefaultsSchema.parse({})),
     globalMemoryDir: z.string().default(""),
+    agentLanguage: AgentLanguagePreferenceSchema.default("auto"),
     globalMemoryMode: z.enum(["off", "read-only", "propose"]).default("read-only"),
     deepReviewIntervalDays: z.number().int().positive().max(30).default(7),
     weeklyMaintenanceDay: z.number().int().min(0).max(6).default(0),

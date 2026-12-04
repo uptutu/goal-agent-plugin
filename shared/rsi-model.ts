@@ -49,6 +49,8 @@ export const RsiAcceptanceCriterionSchema = z.object({
 });
 export type RsiAcceptanceCriterion = z.infer<typeof RsiAcceptanceCriterionSchema>;
 
+export const RsiFindingKeySchema = z.string().regex(/^[a-z0-9][a-z0-9_.:-]{0,159}$/i);
+
 export const RsiOpportunitySchema = z.object({
   schemaVersion: z.literal(1), id: shortId,
   /** Workspace owner; absent on pre-migration records that only carry the legacy `projectId`. */
@@ -63,6 +65,7 @@ export const RsiOpportunitySchema = z.object({
   value: z.number().min(0).max(1), urgency: z.number().min(0).max(1), effort: z.number().min(0).max(1),
   goalAlignment: z.number().min(0).max(1), dependencies: z.array(shortId).default([]),
   baselineSha: z.string().optional(), sourceGoalId: shortId.optional(), goalRevision: z.number().optional(), evidenceAt: iso,
+  findingKey: RsiFindingKeySchema.optional(),
   fingerprint: z.string(), score: z.number().default(0), scoreBreakdown: z.record(z.string(), z.number()).default({}),
   duplicateOf: shortId.optional(), revalidationRequired: z.boolean().default(false),
   decisionReason: z.string().optional(), approvedBy: z.enum(["goal-agent", "paseo-client"]).optional(),
@@ -70,6 +73,10 @@ export const RsiOpportunitySchema = z.object({
   createdAt: iso, updatedAt: iso,
 });
 export type RsiOpportunity = z.infer<typeof RsiOpportunitySchema>;
+
+export function rsiFindingKey(record: Pick<RsiOpportunity, "id" | "findingKey">): string {
+  return record.findingKey ?? `legacy:${record.id}`;
+}
 
 /** Runtime RSI ownership; legacy `projectId` is migration-only and never a Workspace identity. */
 export function rsiOwnerId(record: { workspaceId?: string; projectId?: string }): string | undefined {

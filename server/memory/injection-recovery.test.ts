@@ -7,6 +7,7 @@ import { ProjectConfigSchema } from "../../shared/project";
 import { MemoryRecordSchema } from "../../shared/rsi-model";
 import { asCheckpointStore, EXECUTION_CHECKPOINT_COLLECTION, ExecutionCheckpointService } from "../execution/checkpoint";
 import { PaseoExecutor, type MemoryContextBuilder } from "../execution/paseo";
+import { runCommand } from "../security/command";
 import { StateStore } from "../state/store";
 import { formatMemoryContext, retrieveMemories } from "./retrieval";
 import { MemoryStore } from "./store";
@@ -48,7 +49,20 @@ describe("confirmed injection recovery", () => {
       refresh: vi.fn(async () => ({ agent: { status: "idle" } })), lastUsage: null,
     };
     const createAgent = vi.fn(async () => worker);
-    const command = vi.fn(async () => ({ exitCode: 0, stdout: "a".repeat(40), stderr: "", timedOut: false, durationMs: 1 }));
+    const gitDir = await mkdtemp(join(tmpdir(), "injection-recovery-git-"));
+    const command = vi.fn(async (argv: string[], options?: { cwd?: string; timeoutMs?: number; exactStdout?: boolean }) => {
+      if (argv[1] === "rev-parse" && argv.includes("--git-dir")) {
+        return { exitCode: 0, stdout: gitDir, stderr: "", timedOut: false, durationMs: 1 };
+      }
+      if (argv[1] === "rev-parse") {
+        return { exitCode: 0, stdout: "a".repeat(40), stderr: "", timedOut: false, durationMs: 1 };
+      }
+      if (argv[1] === "config" && argv.includes("--file")) return runCommand(argv, options);
+      if (argv[1] === "config" && argv.includes("--get-all")) {
+        return { exitCode: 1, stdout: "", stderr: "", timedOut: false, durationMs: 1 };
+      }
+      return { exitCode: 0, stdout: "", stderr: "", timedOut: false, durationMs: 1 };
+    });
     const paseo = {
       workspaces: { ref: vi.fn(() => ({ agents: { create: createAgent } })) },
       agents: { ref: vi.fn(() => worker) },
@@ -112,7 +126,7 @@ describe("confirmed injection recovery", () => {
     }).resumeRun(goal, persistedRun!)).resolves.toMatchObject({ status: "idle" });
     expect(rebuild).not.toHaveBeenCalled();
     expect(createAgent).toHaveBeenCalledTimes(1);
-    expect(command).toHaveBeenCalledTimes(1);
+    expect(command.mock.calls.filter(([argv]) => argv[1] === "rev-parse" && argv.includes("--git-dir")).length).toBeGreaterThanOrEqual(2);
     expect((await memoryStore.read("m1", "project"))?.usageCount).toBe(1);
     expect(await store.list(MEMORY_USAGE_COLLECTION)).toHaveLength(1);
     expect((await store.read<WorkflowRun>("runs", run.id))?.memoryTrace?.entries).toEqual([

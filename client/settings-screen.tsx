@@ -4,6 +4,7 @@ import { Icon, SettingsAction, SettingsInput, SettingsSection, SettingsSelect, T
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 
+import { AgentLanguagePreferenceSchema } from "../shared/agent-language";
 import { automaticProvider, ProjectDefaultsSchema, type ProjectDefaults } from "../shared/project";
 import type { RsiPolicy } from "../shared/rsi-model";
 import { projectSettingsReadRpc, projectSettingsSaveRpc, settingsReadRpc, settingsSaveRpc } from "../shared/settings-rpc";
@@ -131,6 +132,7 @@ export function SettingsScreen({ theme, i18n, embedded = false, mode = "wide", o
           }),
           globalMemoryDir: hostScalars.globalMemoryDir ?? "",
           globalMemoryMode: (hostScalars.globalMemoryMode as "off" | "read-only" | "propose") ?? "read-only",
+          agentLanguage: AgentLanguagePreferenceSchema.parse(hostScalars.agentLanguage ?? "auto"),
         },
       });
       const { workspaceDefaults, ...scalars } = result.values;
@@ -554,6 +556,18 @@ export function SettingsScreen({ theme, i18n, embedded = false, mode = "wide", o
           ) : (
             <>
               <SettingsSection title={t("project.settings.runtime")}>
+                <SettingsSelect
+                  label={t("project.settings.agentLanguage")}
+                  hint={t("project.settings.agentLanguageHint")}
+                  value={hostScalars.agentLanguage ?? "auto"}
+                  options={[
+                    { label: t("project.settings.agentLanguageAuto"), value: "auto" },
+                    { label: "English", value: "en" },
+                    { label: "简体中文", value: "zh-CN" },
+                    { label: "繁體中文", value: "zh-TW" },
+                  ]}
+                  onValueChange={set("agentLanguage")}
+                />
                 <SettingsInput
                   label={t("project.settings.stateDirectory")}
                   hint={t("project.settings.stateDirectoryHint")}

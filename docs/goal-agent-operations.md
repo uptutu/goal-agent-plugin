@@ -132,7 +132,13 @@ read-only RSI analysis, but never enters code execution or auto-implementation.
    `workspaceId` (the actual execution Workspace). The Project root is never modified directly. The delivery
    collects everything the implementation left in that worktree — commits the agent made itself, staged and
    unstaged edits, deletions and new files — into one commit, and checks the path boundaries against the final
-   diff. A worktree that is already clean is delivered as it is: no empty commit is written.
+   diff. Before either execution agent starts, the worktree gets a Git author name derived from the selected
+   `provider/model` and a matching `@localhost` email in a managed identity file under that worktree's
+   Git directory. The file is written atomically, then included through an exact `includeIf.gitdir`
+   rule in the repository's local config. This avoids enabling Git's shared `extensions.worktreeConfig`
+   setting, so existing worktree configs remain inactive and the identity applies only to the execution
+   worktree. A managed identity file can be updated on retry. A worktree
+   that is already clean is delivered as it is: no empty commit is written.
 5. Objective, Red, Break and real-use criteria may specify a trusted argv and expected exit code.
    Every required artifact must be a file inside the execution worktree. A required failure or
    `not_run` result stops delivery.
